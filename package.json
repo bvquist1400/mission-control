@@ -52,6 +52,7 @@
     "test:mcp-oauth": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-mcp-oauth.mjs",
     "test:mcp-intelligence-artifacts": "node scripts/test-mcp-intelligence-artifact-routing.mjs",
     "test:mcp-contract": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-mcp-contract.mjs",
+    "test:mcp-task-edits": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-mcp-task-edits.mjs",
     "gen:types": "supabase gen types typescript --linked > src/types/supabase.generated.ts",
     "test:types-drift": "node scripts/test-types-drift.mjs",
     "test:notes": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-notes.mjs",
