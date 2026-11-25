@@ -49,6 +49,7 @@ interface IssueLike {
   maximum?: number | bigint;
   inclusive?: boolean;
   format?: string;
+  pattern?: string;
   keys?: string[];
 }
 
@@ -103,6 +104,39 @@ function alternativesOf(issue: IssueLike): string[] | null {
     return issue.values.map((value) => (typeof value === 'string' ? JSON.stringify(value) : String(value)));
   }
   return null;
+}
+
+/** Words for zod's string formats (an unknown one is named as it is). */
+const FORMAT_WORDS: Record<string, string> = {
+  uuid: 'a UUID',
+  guid: 'a UUID',
+  email: 'an email address',
+  url: 'a URL',
+  datetime: 'an ISO date-time (e.g. 2026-11-25T17:00:00Z)',
+  date: 'a date YYYY-MM-DD',
+  time: 'a time HH:MM',
+};
+
+/** Patterns whose meaning has plain words (the section dates' /^\d{4}-\d{2}-\d{2}$/). */
+const PATTERN_WORDS: Record<string, string> = {
+  '/^\\d{4}-\\d{2}-\\d{2}$/': 'a date YYYY-MM-DD',
+};
+
+/**
+ * A regex or format failure says what format the param takes: plain words for a known
+ * format or pattern, else the schema's own message (when the schema set one), else the
+ * pattern itself, so the line never loses what the base error carried.
+ */
+function formatText(issue: IssueLike): string {
+  if (issue.format === 'regex') {
+    const known = issue.pattern ? PATTERN_WORDS[issue.pattern] : undefined;
+    if (known) return `expected ${known}`;
+    const message = issue.message ?? '';
+    if (message && !message.startsWith('Invalid string: must match pattern')) return message;
+    return issue.pattern ? `expected text matching ${issue.pattern}` : 'expected a valid value';
+  }
+  if (issue.format) return `expected ${FORMAT_WORDS[issue.format] ?? `a ${issue.format}`}`;
+  return 'expected a valid value';
 }
 
 function sizeText(issue: IssueLike, bound: 'min' | 'max'): string {
@@ -162,7 +196,7 @@ function formatIssue(issue: IssueLike, prefix: PathKey[]): string[] {
     case 'too_big':
       return [`${where}: ${sizeText(issue, 'max')}, got ${gotSize(issue)}`];
     case 'invalid_format':
-      return [`${where}: expected ${issue.format ? `a ${issue.format}` : 'a valid value'}, got ${renderInput(issue.input)}`];
+      return [`${where}: ${formatText(issue)}, got ${renderInput(issue.input)}`];
     case 'not_multiple_of':
       return [`${where}: ${issue.message ?? 'invalid number'}, got ${renderInput(issue.input)}`];
     case 'unrecognized_keys':

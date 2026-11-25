@@ -37,6 +37,9 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 
 // Record every tool's zod shape as the route registers it (same module instance
 // the route imports), so the schema walk sees the real zod types, not JSON.
+// Both ways to register a tool are recorded (mcp.tool and mcp.registerTool,
+// slice 1 review L2), and a test below fails when tools/list shows a tool the
+// walk never saw, so a third way can't slip past either.
 const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
 const registeredShapes = new Map();
 const originalTool = McpServer.prototype.tool;
@@ -44,6 +47,11 @@ McpServer.prototype.tool = function patchedTool(name, ...rest) {
   const shape = rest.find((value) => value && typeof value === "object" && !Array.isArray(value) && typeof value !== "function");
   if (!registeredShapes.has(name)) registeredShapes.set(name, shape ?? null);
   return originalTool.call(this, name, ...rest);
+};
+const originalRegisterTool = McpServer.prototype.registerTool;
+McpServer.prototype.registerTool = function patchedRegisterTool(name, config, ...rest) {
+  if (!registeredShapes.has(name)) registeredShapes.set(name, config?.inputSchema ?? null);
+  return originalRegisterTool.call(this, name, config, ...rest);
 };
 
 // The helper is new in this slice; load it softly so the run on the old code
@@ -170,13 +178,38 @@ function walkBooleans(schema, path, out, seen = new Set()) {
   }
 }
 
+/** Walk recorded tool inputs: a raw shape ({ key: zod }) from mcp.tool, or that or a zod object from registerTool. */
+function collectBooleans(shapes) {
+  const out = { plain: [], helper: [] };
+  for (const [name, shape] of shapes) {
+    if (!shape) continue;
+    if (shape._zod) walkBooleans(shape, name, out);
+    else for (const [key, value] of Object.entries(shape)) walkBooleans(value, `${name}.${key}`, out);
+  }
+  return out;
+}
+
+await test("the walk sees every tool the server lists (however it was registered)", () => {
+  const unseen = toolList.map((tool) => tool.name).filter((name) => !registeredShapes.has(name));
+  assert.deepEqual(unseen, [], `tools the boolean walk never saw: ${unseen.join(", ")}`);
+});
+
+await test("a tool registered with registerTool and a plain z.boolean() is caught (raw shape or z.object)", () => {
+  const probe = new McpServer({ name: "probe", version: "1" });
+  probe.registerTool("probe_raw_shape", { description: "probe", inputSchema: { flag: z.boolean().optional() } }, async () => ({ content: [] }));
+  probe.registerTool("probe_object", { description: "probe", inputSchema: z.object({ rows: z.array(z.object({ done: z.boolean() })) }) }, async () => ({ content: [] }));
+  try {
+    const out = collectBooleans(new Map([...registeredShapes].filter(([name]) => name.startsWith("probe_"))));
+    assert.deepEqual(out.plain.sort(), ["probe_object.rows[].done", "probe_raw_shape.flag"]);
+  } finally {
+    registeredShapes.delete("probe_raw_shape");
+    registeredShapes.delete("probe_object");
+  }
+});
+
 await test("every boolean param in every MCP tool uses the shared text-boolean helper (a plain z.boolean() fails here)", () => {
   assert.ok(registeredShapes.size >= 80, `expected the full tool set, saw ${registeredShapes.size}`);
-  const out = { plain: [], helper: [] };
-  for (const [name, shape] of registeredShapes) {
-    if (!shape) continue;
-    for (const [key, value] of Object.entries(shape)) walkBooleans(value, `${name}.${key}`, out);
-  }
+  const out = collectBooleans(registeredShapes);
   assert.deepEqual(out.plain, [], `plain booleans left: ${out.plain.join(", ")}`);
   // 41 boolean params + the boolean half of update_task's cascade.
   assert.ok(out.helper.length >= 42, `expected at least 42 helper booleans, found ${out.helper.length}`);
@@ -273,6 +306,21 @@ await test("error lines: cascade union, rejected boolean words, missing required
   assert.deepEqual(await lineFor("update_task", { task_id: "t1", status: "done" }), ['status: expected "Backlog", "Planned", "In Progress", "Blocked/Waiting", "Parked", "Missed" or "Done", got "done"']);
   assert.deepEqual(await lineFor("update_task_checklist", { task_id: "t1", items: [{ id: "i1", is_done: "maybe" }] }), ['items[0].is_done: expected true or false, got "maybe"']);
   assert.deepEqual(await lineFor("update_task", { task_id: "t1", tags: "personal" }), ['tags: expected a list, got "personal"']);
+});
+
+await test("regex / format errors say the format: a date YYYY-MM-DD, a UUID (slice 1 review L1)", async () => {
+  const lineFor = async (tool, args) => {
+    const result = await callTool(tool, args);
+    assert.equal(result.isError, true, `${tool} should refuse ${JSON.stringify(args)}`);
+    return textOf(result).split("\n").slice(1);
+  };
+  assert.deepEqual(await lineFor("update_project_section", { section_id: "s1", planned_start: "tomorrow" }), ['planned_start: expected a date YYYY-MM-DD, got "tomorrow"']);
+  assert.deepEqual(await lineFor("create_project_section", { project_id: "p1", name: "S", planned_end: "12/4" }), ['planned_end: expected a date YYYY-MM-DD, got "12/4"']);
+  assert.deepEqual(await lineFor("get_note", { note_id: "nope" }), ['note_id: expected a UUID, got "nope"']);
+  // Any other pattern keeps the pattern; a schema's own message is used as it is.
+  const { z: zod } = await import("zod");
+  const issues = zod.object({ a: zod.string().regex(/^[a-z]+$/), b: zod.string().regex(/^x$/, "use the letter x") }).safeParse({ a: "1", b: "y" }, { reportInput: true }).error.issues;
+  assert.deepEqual(helpers.formatMcpInputIssues(issues), ['a: expected text matching /^[a-z]+$/, got "1"', 'b: use the letter x, got "y"']);
 });
 
 // ── 4. Compact list_tasks ─────────────────────────────────────────────────
