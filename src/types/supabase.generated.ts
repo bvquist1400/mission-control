@@ -4303,6 +4303,15 @@ export type Database = {
         }
         Returns: Json
       }
+      set_task_parent: {
+        Args: {
+          p_check_only?: boolean
+          p_parent_task_id: string
+          p_task_id: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
       sync_today_tasks: {
         Args: { p_task_ids: string[]; p_today?: string; p_user_id: string }
         Returns: {
