@@ -43,6 +43,12 @@ import type { TaskStatus, TaskType, EstimateSource, BlockedReason } from '@/type
 import { normalizeTaskOwner, parseTaskOwnerFields, TASK_OWNERS } from '@/lib/task-owner';
 import { normalizeUnitCount, normalizeWorkType } from '@/lib/pace';
 import { parseInitialChecklist } from '@/lib/checklist-input';
+import {
+  CLOSED_PARENT_STATUSES,
+  parentRefusal,
+  parseParentTaskIdInput,
+  setTaskParent,
+} from '@/lib/task-parent';
 
 const VALID_STATUSES: TaskStatus[] = ['Backlog', 'Planned', 'In Progress', 'Blocked/Waiting', 'Parked', 'Missed', 'Done'];
 const VALID_TASK_TYPES: TaskType[] = ['Task', 'Ticket', 'MeetingPrep', 'FollowUp', 'Admin', 'Build'];
@@ -91,6 +97,7 @@ const CREATE_PART_FAILED: Record<string, string> = {
     'The task could not be linked to blocked_by_task_id, so it was not created. Nothing was saved; try again.',
   initial_comment: 'The task\'s initial_comment could not be saved, so the task was not created. Nothing was saved; try again.',
   initial_checklist: 'The task\'s initial_checklist could not be saved, so the task was not created. Nothing was saved; try again.',
+  parent_task_id: 'The task could not be put under parent_task_id, so it was not created. Nothing was saved; try again.',
 };
 const CREATE_PART_ROLLBACK_FAILED: Record<string, string> = {
   'blocked_by_task_id link':
@@ -99,6 +106,8 @@ const CREATE_PART_ROLLBACK_FAILED: Record<string, string> = {
     'The task was created, but its initial_comment could not be saved and the task could not be removed. Add the comment with add_task_comment, or delete the task.',
   initial_checklist:
     'The task was created, but its initial_checklist could not be saved and the task could not be removed. Add the items with update_task_checklist, or delete the task.',
+  parent_task_id:
+    'The task was created, but it could not be put under parent_task_id and could not be removed. Set the parent with update_task, or delete the task.',
 };
 
 // GET /api/tasks - List tasks with optional filters
@@ -400,6 +409,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: ownerFields.error }, { status: 400 });
     }
 
+    // Child tasks (077): parent_task_id puts the new task under a parent (null or "" = none).
+    let parentTaskId: string | null = null;
+    if ('parent_task_id' in body && body.parent_task_id !== undefined) {
+      const parsedParent = parseParentTaskIdInput(body.parent_task_id);
+      if (!parsedParent.ok) {
+        return NextResponse.json({ error: parsedParent.error }, { status: 400 });
+      }
+      parentTaskId = parsedParent.value;
+    }
+
     // Pace tracking (migration 059): task-level units, work type, sample flag.
     // Craft S4 (G): rows as text or { text, unit_count?, work_type? }, all checked before the task is made.
     const initialChecklistInput = parseInitialChecklist(body.initial_checklist);
@@ -571,6 +590,32 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // The parent, read before anything is written so the usual refusals create nothing. 077's
+    // set_task_parent re-checks everything under its locks after the insert; a refusal there removes
+    // the new task again (failCreate). Owner inherit (Brent 11/25): no owner given = the parent's owner.
+    if (parentTaskId) {
+      const { data: parentTask, error: parentError } = await supabase
+        .from('tasks')
+        .select('id, owner, status, is_recurring_template')
+        .eq('id', parentTaskId)
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (parentError) throw parentError;
+      const refuse = (reason: string) => {
+        const refusal = parentRefusal(reason);
+        return NextResponse.json({ error: refusal.error, reason }, { status: refusal.status });
+      };
+      if (!parentTask) return refuse('parent_not_found');
+      if (parentTask.is_recurring_template) return refuse('recurring_template');
+      if (CLOSED_PARENT_STATUSES.includes(String(parentTask.status)) && !CLOSED_PARENT_STATUSES.includes(status)) {
+        return refuse('parent_closed');
+      }
+      const parentOwner = normalizeTaskOwner(parentTask.owner);
+      if (ownerFields.value.owner === undefined && parentOwner) {
+        ownerFields.value.owner = parentOwner;
+      }
+    }
+
     const stakeholderMentions = toStringArray(body.stakeholder_mentions);
     const highPriorityStakeholderNames = await getHighPriorityStakeholderNames(supabase, userId);
     const priorityBoosts = calculatePriorityBoosts(
@@ -673,8 +718,16 @@ export async function POST(request: NextRequest) {
     // failed write removes the new task (nothing else has been written for it,
     // and its link/comment/checklist rows go with it) and reports the error, so a
     // retry is clean and never leaves a task silently missing what was asked for.
-    const failCreate = async (what: string, writeError: unknown): Promise<NextResponse> => {
-      console.error(`Failed to save ${what} for a new task:`, writeError);
+    const failCreate = async (
+      what: string,
+      writeError: unknown,
+      refusal?: { status: number; error: string; reason: string }
+    ): Promise<NextResponse> => {
+      if (refusal) {
+        console.warn(`A new task's ${what} was refused (${refusal.reason}); removing the task.`);
+      } else {
+        console.error(`Failed to save ${what} for a new task:`, writeError);
+      }
       const { error: rollbackError } = await supabase
         .from('tasks')
         .delete()
@@ -692,6 +745,13 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      if (refusal) {
+        return NextResponse.json(
+          { error: `${refusal.error} The task was not created; nothing was saved.`, reason: refusal.reason },
+          { status: refusal.status }
+        );
+      }
+
       return NextResponse.json(
         {
           error: CREATE_PART_FAILED[what] ?? `The task's ${what} could not be saved, so the task was not created. Nothing was saved; try again.`,
@@ -699,6 +759,21 @@ export async function POST(request: NextRequest) {
         { status: 500 }
       );
     };
+
+    // The parent first (077, its own transaction under the task-graph lock): a refusal or an error
+    // removes the new task, so a refused parent never leaves a task behind.
+    if (parentTaskId && data) {
+      let parentResult: Awaited<ReturnType<typeof setTaskParent>>;
+      try {
+        parentResult = await setTaskParent(supabase, userId, data.id, parentTaskId);
+      } catch (parentError) {
+        return failCreate('parent_task_id', parentError);
+      }
+      if (!parentResult.ok) {
+        return failCreate('parent_task_id', null, parentResult);
+      }
+      (data as Record<string, unknown>).parent_task_id = parentTaskId;
+    }
 
     if (blockedByTaskId && data) {
       const { error: linkError } = await supabase.from('task_dependencies').insert({

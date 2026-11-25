@@ -66,6 +66,7 @@ import type { Task, TaskStatus, TaskType, BlockedReason } from '@/types/database
 import { parseTaskOwnerFields } from '@/lib/task-owner';
 import { normalizeUnitCount, normalizeWorkType } from '@/lib/pace';
 import { loadTaskSteps } from '@/lib/break-into-tasks-service';
+import { parseParentTaskIdInput, setTaskParent } from '@/lib/task-parent';
 
 const VALID_STATUSES: TaskStatus[] = ['Backlog', 'Planned', 'In Progress', 'Blocked/Waiting', 'Parked', 'Missed', 'Done'];
 const VALID_TASK_TYPES: TaskType[] = ['Task', 'Ticket', 'MeetingPrep', 'FollowUp', 'Admin', 'Build'];
@@ -251,6 +252,17 @@ export async function PATCH(
       return NextResponse.json({ error: ownerFields.error }, { status: 400 });
     }
 
+    // Child tasks (077): parent_task_id sets, moves or (null) clears the parent through set_task_parent,
+    // never through the UPDATE below (066's guard would refuse it). The FamCal key can't send it.
+    let parentInput: { value: string | null } | null = null;
+    if (!isFamcalKey && 'parent_task_id' in body && body.parent_task_id !== undefined) {
+      const parsedParent = parseParentTaskIdInput(body.parent_task_id);
+      if (!parsedParent.ok) {
+        return NextResponse.json({ error: parsedParent.error }, { status: 400 });
+      }
+      parentInput = { value: parsedParent.value };
+    }
+
     const updates: Record<string, unknown> = { ...ownerFields.value };
     for (const field of allowedFields) {
       if (!(field in body)) {
@@ -329,7 +341,7 @@ export async function PATCH(
       }
     }
 
-    if (Object.keys(updates).length === 0) {
+    if (Object.keys(updates).length === 0 && !parentInput) {
       return NextResponse.json({ error: 'No valid fields to update' }, { status: 400 });
     }
 
@@ -655,6 +667,35 @@ export async function PATCH(
       updates.estimate_source = 'manual';
     }
 
+    // The parent: with nothing else to save it is the whole PATCH (one call, then the task as saved).
+    // With other fields, every 077 check runs first (check only, nothing written), so a refused parent
+    // saves nothing; the parent is then set right after the other fields save (below).
+    if (parentInput) {
+      if (Object.keys(updates).length === 0) {
+        const result = await setTaskParent(supabase, userId, id, parentInput.value);
+        if (!result.ok) {
+          return NextResponse.json({ error: result.error, reason: result.reason }, { status: result.status });
+        }
+        const { data: saved, error: readError } = await supabase
+          .from('tasks')
+          .select(TASK_WITH_RELATIONS_SELECT)
+          .eq('id', id)
+          .eq('user_id', userId)
+          .single();
+        if (readError) {
+          if (readError.code === 'PGRST116') {
+            return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+          }
+          throw readError;
+        }
+        return NextResponse.json(normalizeTaskWithRelations(saved as Record<string, unknown>));
+      }
+      const check = await setTaskParent(supabase, userId, id, parentInput.value, { checkOnly: true });
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error, reason: check.reason }, { status: check.status });
+      }
+    }
+
     let updateQuery = supabase
       .from('tasks')
       .update(updates)
@@ -889,6 +930,32 @@ export async function PATCH(
           console.error('Flagging the project for the edited task failed after the task saved:', flagError);
         }
       }
+    }
+
+    // The parent, now that the other fields (and any cascade) are saved (checked above). Refused only
+    // by a change that landed in between (the parent deleted or closed, a loop made by another edit):
+    // the reply says the other changes stand and the parent didn't change.
+    if (parentInput) {
+      let parentResult: Awaited<ReturnType<typeof setTaskParent>>;
+      try {
+        parentResult = await setTaskParent(supabase, userId, id, parentInput.value);
+      } catch (parentError) {
+        console.error('Setting the parent failed after the task saved:', parentError);
+        parentResult = { ok: false, reason: 'error', status: 500, error: 'The parent could not be changed.' };
+      }
+      if (!parentResult.ok) {
+        return NextResponse.json(
+          {
+            error: `Your other changes were saved, but parent_task_id was not changed: ${parentResult.error}`,
+            reason: parentResult.reason,
+            task: cascadeReply
+              ? { ...normalizeTaskWithRelations(data as Record<string, unknown>), cascade: cascadeReply }
+              : normalizeTaskWithRelations(data as Record<string, unknown>),
+          },
+          { status: parentResult.status === 500 ? 500 : 409 }
+        );
+      }
+      (data as Record<string, unknown>).parent_task_id = parentInput.value;
     }
 
     if (isFamcalKey) {

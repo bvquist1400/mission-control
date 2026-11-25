@@ -1013,6 +1013,17 @@
           "description": "Task UUID this new task waits on. If the link can't be saved, the task is not created and an error is returned.",
           "type": "string"
         },
+        "parent_task_id": {
+          "description": "Parent task UUID: makes this a child task (subtask) of that task. With no owner given, the child takes the parent's owner. Null or omitted: no parent.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "initial_comment": {
           "description": "Creates first comment on the task",
           "type": "string"
@@ -4108,6 +4119,17 @@
         "cascade_confirm": {
           "description": "Required (true) when the cascade would move more than 25 tasks",
           "type": "boolean"
+        },
+        "parent_task_id": {
+          "description": "Parent task UUID: makes this task a child task (subtask) of that one, or moves it to another parent; null clears it (no parent). Refused: the task itself, one of its own children (a loop), another user's task, a chain of more than 10, a repeating template, an open task under a Done/Missed/Parked parent, and moving a Break into tasks step away from the task it was broken out of. Changing the parent never changes the owner or adds waits-on links.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
