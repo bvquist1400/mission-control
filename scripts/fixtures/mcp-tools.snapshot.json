@@ -2147,6 +2147,10 @@
           "type": "number",
           "minimum": 0,
           "maximum": 5000
+        },
+        "compact": {
+          "description": "Short rows: id, title, status, due_at, owner, priority_score, project_id, section_id, parent_task_id only (default false: full rows)",
+          "type": "boolean"
         }
       }
     }

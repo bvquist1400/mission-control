@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { getAllowedCorsOrigin, applyCorsHeaders } from '@/lib/cors';
 import { getCanonicalAppUrl, getUpstreamApiUrl, isMcpDeployment } from '@/lib/mcp/config';
+import { compactTaskList, installPlainInputErrors, mcpBoolean } from '@/lib/mcp/input-schemas';
 import { fetchMissionControlItemById, searchMissionControlData } from '@/lib/mcp/search';
 import { PROJECT_STAGE_VALUES } from '@/lib/project-stage';
 import { isRefusedCollidingMachineKey } from '@/lib/machine-keys';
@@ -300,6 +301,8 @@ function createMcpServer(): McpServer {
     { name: 'mission-control', version: '1.0.0' },
     { capabilities: { tools: {} } }
   );
+  // One plain line per bad param when a tool's input fails validation.
+  installPlainInputErrors(mcp);
 
   // ── GET BRIEFING ──────────────────────────────────────────────────────
   mcp.tool(
@@ -396,7 +399,7 @@ function createMcpServer(): McpServer {
     date: z.string().optional().describe('Brief date YYYY-MM-DD (ET). Defaults to today ET.'),
     mode: z.enum(['refresh']).optional().describe('Leave out for a normal save. "refresh" rebuilds an existing brief in place: every content field is replaced by what you send (the old content is kept in Baseline\'s history), every existing item keeps its number and state untouched, new items are appended, and no second notice is sent. A refresh when the brief does not exist yet is a normal first save (with the notice), unless force is true (then it is refused).'),
     refresh_reason: z.string().optional().describe('mode "refresh" only: one short line on why, shown on the page as "Refreshed 8:45 AM: <reason>", e.g. "AM work digest added" or "late meeting notes added". At most 200 characters.'),
-    force: z.boolean().optional().describe('mode "refresh" only: true = a rebuild on command ("rebuild am" / "rebuild eod"), even when brief_status found nothing new. Same refresh rules (every item keeps its number and state, the old content is kept in Baseline\'s history, no notice is sent). The brief must already exist: a forced rebuild of a brief that does not exist is refused (409) and nothing is saved; build it with a normal save instead. Without refresh_reason the page says "Rebuilt on request".'),
+    force: mcpBoolean().optional().describe('mode "refresh" only: true = a rebuild on command ("rebuild am" / "rebuild eod"), even when brief_status found nothing new. Same refresh rules (every item keeps its number and state, the old content is kept in Baseline\'s history, no notice is sent). The brief must already exist: a forced rebuild of a brief that does not exist is refused (409) and nothing is saved; build it with a normal save instead. Without refresh_reason the page says "Rebuilt on request".'),
     content: z.record(z.string(), z.unknown()).describe('Read-only page content: heading, narrative, first_moves[], stats[{key,label,value}] (in display order; the ready notice quotes the stat with key "done" if there is one, else the first stat, e.g. {key:"due",label:"due today"} first on a morning), next{label, agenda[{time,title,free?,choice_item?}]} (free=true for a free-time line; choice_item = 0-based position of a choice item in items; Baseline links that agenda line to the choice), meetings[{id?,title,short?,start,end?,url?,has_notes,prep?,task_ids?}] for the day timeline (a meeting that starts after the save draws as upcoming: prep = one or two lines on how to go in, task_ids = Brent\'s tasks that prepare for it), tiles[{key,type:"narrative"|"list",label,value?,suffix?,summary?,text?,list?,list_label?,groups[{label?,rows[{title,meta?,task_id?}]}],footnote?,href?}] (href links the tile to another brief page and must be "/briefs/<CODE>", e.g. "/briefs/EOD-0925"; anything else is dropped), footnote (keep it under about 400 characters; the cap is 1,200), work_digest_note_ids[] (the work digest note ids this brief read, even ones that produced no items), work_digest_note_versions{<note id>: <that note\'s updated_at as get_brief_digest gave it>} (the version of each note you read, so a note re-filed between your read and your save still counts as new; left out = the note\'s version at save time).'),
     covered_meeting_ids: z.array(z.string()).optional().describe('Granola ids of every meeting read for this brief, including ones that produced no items'),
     items: z.array(z.object({
@@ -419,7 +422,7 @@ function createMcpServer(): McpServer {
       options: z.array(z.object({
         key: z.string().describe('Stable lowercase key, e.g. bootcamp'),
         label: z.string(),
-        recommended: z.boolean().optional(),
+        recommended: mcpBoolean().optional(),
       })).optional().describe('choice: 2-6 options'),
     })).describe('Items to decide, in display order. Numbers (#n) are assigned by Baseline.'),
   };
@@ -537,7 +540,7 @@ function createMcpServer(): McpServer {
     'Get the structured weekly review snapshot with shipped work, stalled work, pending decisions, health scores, and next-week suggestions.',
     {
       date: z.string().optional().describe('ISO date (YYYY-MM-DD). Defaults to today ET and reviews the current week-to-date.'),
-      persist: z.boolean().optional().describe('When true, also persist the weekly snapshot for later monthly review.'),
+      persist: mcpBoolean().optional().describe('When true, also persist the weekly snapshot for later monthly review.'),
     },
     async ({ date, persist }) => {
       const url = new URL('/api/briefing/weekly-review', 'https://mission-control-orpin-chi.vercel.app');
@@ -558,7 +561,7 @@ function createMcpServer(): McpServer {
     'Get a structured monthly review built from stored weekly reviews and project status updates.',
     {
       date: z.string().optional().describe('ISO date (YYYY-MM-DD). Defaults to today ET and reviews the current month-to-date.'),
-      persist: z.boolean().optional().describe('When true, also persist the monthly snapshot.'),
+      persist: mcpBoolean().optional().describe('When true, also persist the monthly snapshot.'),
     },
     async ({ date, persist }) => {
       const url = new URL('/api/briefing/monthly-review', 'https://mission-control-orpin-chi.vercel.app');
@@ -576,10 +579,10 @@ function createMcpServer(): McpServer {
   // ── LIST TASKS ────────────────────────────────────────────────────────
   mcp.tool(
     'list_tasks',
-    'List active tasks with optional filters, sorted by priority. Done, Parked, and Missed are excluded by default. Recurring instances expose recurring_template_id and templates expose is_recurring_template/latest_instance_id; use list_recurring_tasks for the paired series view.',
+    'List or find active tasks (look up tasks by status, owner, tag, project, section, sprint or due soon) with optional filters, sorted by priority. Done, Parked, and Missed are excluded by default. Pass compact:true for short rows (id, title, status, due_at, owner, priority_score, project_id, section_id, parent_task_id) when the full list is long. Recurring instances expose recurring_template_id and templates expose is_recurring_template/latest_instance_id; use list_recurring_tasks for the paired series view.',
     {
       status: z.enum(['Backlog', 'Planned', 'In Progress', 'Blocked/Waiting', 'Parked', 'Missed', 'Done']).optional().describe('Filter by status'),
-      needs_review: z.boolean().optional().describe('Only tasks flagged for review'),
+      needs_review: mcpBoolean().optional().describe('Only tasks flagged for review'),
       tag: z.string().optional().describe('Filter to tasks containing this lowercase tag'),
       owner: TASK_OWNER_INPUT_SCHEMA.optional().describe('Filter by owner: "brent" = tasks waiting on Brent to act, "agent" = tasks an agent holds'),
       implementation_id: z.string().optional().describe('Filter by application UUID'),
@@ -588,12 +591,13 @@ function createMcpServer(): McpServer {
       sprint_id: z.string().optional().describe('Filter by sprint UUID'),
       external_source_system: z.string().optional().describe('Filter by external source namespace'),
       external_source_id: EXTERNAL_SOURCE_ID_INPUT_SCHEMA.optional().describe('Filter by external source identifier'),
-      due_soon: z.boolean().optional().describe('Due within 48 hours, excluding Done, Parked, and Missed'),
-      include_done: z.boolean().optional().describe('Include completed tasks (default: excluded)'),
-      include_parked: z.boolean().optional().describe('Include parked tasks (default: excluded)'),
-      include_missed: z.boolean().optional().describe('Include missed recurring occurrences (default: excluded)'),
+      due_soon: mcpBoolean().optional().describe('Due within 48 hours, excluding Done, Parked, and Missed'),
+      include_done: mcpBoolean().optional().describe('Include completed tasks (default: excluded)'),
+      include_parked: mcpBoolean().optional().describe('Include parked tasks (default: excluded)'),
+      include_missed: mcpBoolean().optional().describe('Include missed recurring occurrences (default: excluded)'),
       limit: z.number().min(1).max(500).optional().describe('Max results (default 100)'),
       offset: z.number().min(0).max(5000).optional().describe('Result offset for pagination'),
+      compact: mcpBoolean().optional().describe('Short rows: id, title, status, due_at, owner, priority_score, project_id, section_id, parent_task_id only (default false: full rows)'),
     },
     async (args) => {
       const url = new URL('/api/tasks', 'https://mission-control-orpin-chi.vercel.app');
@@ -618,7 +622,7 @@ function createMcpServer(): McpServer {
         headers: { 'X-Mission-Control-Key': process.env.MISSION_CONTROL_API_KEY! },
       });
       const data = await res.json();
-      return toMcpResponse(data);
+      return toMcpResponse(args.compact ? compactTaskList(data) : data);
     }
   );
 
@@ -694,7 +698,7 @@ function createMcpServer(): McpServer {
   // ── GET TASK ──────────────────────────────────────────────────────────
   mcp.tool(
     'get_task',
-    'Get a single task by ID, including implementation details and explicit recurring template/instance linkage fields. Also returns its dependencies: blocked_by (what this task waits on: dependency_id, type task/commitment, id, title, status, due_at, unresolved) and blocks (the tasks waiting on it: dependency_id, id, title, status, due_at). Change them with add_task_dependency / remove_task_dependency. unblocked_at is set while the task shows "Now unblocked" (the last item it waited on became Done; cleared when it is started, finished, parked, re-dated or blocked again).',
+    'Get (look up, open, view) a single task by ID, including implementation details and explicit recurring template/instance linkage fields. Also returns its dependencies: blocked_by (what this task waits on: dependency_id, type task/commitment, id, title, status, due_at, unresolved) and blocks (the tasks waiting on it: dependency_id, id, title, status, due_at). Change them with add_task_dependency / remove_task_dependency. unblocked_at is set while the task shows "Now unblocked" (the last item it waited on became Done; cleared when it is started, finished, parked, re-dated or blocked again). A step made by Break into tasks has parent_task_id and part_of (its umbrella task); an umbrella lists step_tasks and steps_progress.',
     {
       task_id: z.string().describe('Task UUID'),
     },
@@ -711,7 +715,7 @@ function createMcpServer(): McpServer {
   // ── CREATE TASK ───────────────────────────────────────────────────────
   mcp.tool(
     'create_task',
-    'Create a new task. Only title is required.',
+    'Create a new task (add a task or to-do). Only title is required. New tasks default to owner "agent".',
     {
       title: z.string().describe('Task title (required)'),
       description: z.string().optional().describe('Task description'),
@@ -723,8 +727,8 @@ function createMcpServer(): McpServer {
       due_at: z.string().optional().describe('Due date as ISO string'),
       follow_up_at: z.string().optional().describe('Follow-up date as ISO string'),
       priority_score: z.number().min(0).max(100).optional().describe('Priority 0-100'),
-      blocker: z.boolean().optional().describe('Is this a blocker?'),
-      needs_review: z.boolean().optional().describe('Flag for review'),
+      blocker: mcpBoolean().optional().describe('Is this a blocker?'),
+      needs_review: mcpBoolean().optional().describe('Flag for review'),
       waiting_on: z.string().optional().describe('Who/what is this waiting on'),
       blocked_reason: z.enum(['prerequisite', 'need_info', 'decision', 'approval', 'external', 'other']).optional().describe('Structured category for why the task is blocked'),
       implementation_id: z.string().optional().describe('Application UUID to link to. Ignored when project_id is set and that project has an application — the task inherits the project\'s application.'),
@@ -743,7 +747,7 @@ function createMcpServer(): McpServer {
       status_line: z.string().max(STATUS_LINE_MAX_LENGTH).optional().describe(TASK_STATUS_LINE_DESCRIPTION),
       unit_count: z.number().min(0).optional().describe('Pace tracking: units for the whole task when its checklist rows carry none (e.g. 970 stitches for a border round)'),
       work_type: z.string().optional().describe(WORK_TYPE_DESCRIPTION),
-      is_sample: z.boolean().optional().describe('Pace tracking: true for a swatch / test piece / prototype; its speeds are labelled as sample speeds'),
+      is_sample: mcpBoolean().optional().describe('Pace tracking: true for a swatch / test piece / prototype; its speeds are labelled as sample speeds'),
       blocked_by_task_id: z.string().optional().describe('Task UUID this new task waits on. If the link can\'t be saved, the task is not created and an error is returned.'),
       initial_comment: z.string().optional().describe('Creates first comment on the task'),
       initial_checklist: z.array(z.union([
@@ -772,7 +776,7 @@ function createMcpServer(): McpServer {
   // ── UPDATE TASK ───────────────────────────────────────────────────────
   mcp.tool(
     'update_task',
-    'Update an existing task. Provide task_id and any fields to change. Moving due_at LATER also moves the tasks that wait on this one (cascade): cascade_mode "same_gap" (default) moves them by the same number of working days (Mon-Fri, ET); "only_collisions" moves only a task that would now be due before a task it waits on, to that day. Pass cascade:false to move only this task, or cascade:"preview" to see what would move without saving anything. Done tasks stop the walk (nothing after them moves); Missed and recurring tasks never move; Parked and undated tasks never move but the walk goes past them. Moving a date earlier never moves other tasks. More than 25 moves are refused (nothing saved, the preview comes back) unless cascade_confirm:true. The reply\'s cascade object says which mode ran and lists every task that moved (old and new due date), what was left alone and why, and any project now past its target date (its RAG goes Green to Yellow; this task counts too: moving it past its own project\'s target turns the project Yellow even with cascade:false, and the reply then has a cascade_id to undo). Each moved task gets a comment saying why. To take a date change back, call undo_date_cascade with the reply\'s cascade.cascade_id.',
+    'Update an existing task: edit any field, reschedule (move, shift or change due date / start date), rename (title), reassign (owner, owner_label), change status, priority, project or section. Provide task_id and any fields to change. Moving due_at LATER also moves the tasks that wait on this one (cascade): cascade_mode "same_gap" (default) moves them by the same number of working days (Mon-Fri, ET); "only_collisions" moves only a task that would now be due before a task it waits on, to that day. Pass cascade:false to move only this task, or cascade:"preview" to see what would move without saving anything. Done tasks stop the walk (nothing after them moves); Missed and recurring tasks never move; Parked and undated tasks never move but the walk goes past them. Moving a date earlier never moves other tasks. More than 25 moves are refused (nothing saved, the preview comes back) unless cascade_confirm:true. The reply\'s cascade object says which mode ran and lists every task that moved (old and new due date), what was left alone and why, and any project now past its target date (its RAG goes Green to Yellow; this task counts too: moving it past its own project\'s target turns the project Yellow even with cascade:false, and the reply then has a cascade_id to undo). Each moved task gets a comment saying why. To take a date change back, call undo_date_cascade with the reply\'s cascade.cascade_id.',
     {
       task_id: z.string().describe('Task UUID'),
       title: z.string().optional(),
@@ -784,8 +788,8 @@ function createMcpServer(): McpServer {
       actual_minutes: z.number().int().min(0).nullable().optional(),
       start_at: z.string().nullable().optional().describe(`${TASK_START_AT_DESCRIPTION} Null clears it.`),
       due_at: z.string().nullable().optional(),
-      needs_review: z.boolean().optional(),
-      blocker: z.boolean().optional(),
+      needs_review: mcpBoolean().optional(),
+      blocker: mcpBoolean().optional(),
       waiting_on: z.string().nullable().optional(),
       blocked_reason: z.enum(['prerequisite', 'need_info', 'decision', 'approval', 'external', 'other']).nullable().optional().describe('Structured category for why the task is blocked'),
       follow_up_at: z.string().nullable().optional(),
@@ -797,7 +801,7 @@ function createMcpServer(): McpServer {
       stakeholder_mentions: z.array(z.string()).optional().describe('Replace the stakeholder name mentions on the task'),
       priority_score: z.number().min(0).max(100).optional().describe('New base priority 0-100; urgency/stakeholder/due-date boosts are applied on top'),
       pinned_excerpt: z.string().nullable().optional(),
-      pinned: z.boolean().optional(),
+      pinned: mcpBoolean().optional(),
       owner: TASK_OWNER_INPUT_SCHEMA.optional().describe(TASK_OWNER_DESCRIPTION),
       owner_label: z.string().max(OWNER_LABEL_MAX_LENGTH).nullable().optional().describe(`${TASK_OWNER_LABEL_DESCRIPTION} Null clears it.`),
       status_line: z.string().max(STATUS_LINE_MAX_LENGTH).nullable().optional().describe(`${TASK_STATUS_LINE_DESCRIPTION} Null clears it.`),
@@ -807,10 +811,10 @@ function createMcpServer(): McpServer {
       external_source_id: EXTERNAL_SOURCE_ID_INPUT_SCHEMA.nullable().optional().describe('Identifier within the external source system, or null to clear'),
       unit_count: z.number().min(0).nullable().optional().describe('Pace tracking: units for the whole task when its checklist rows carry none; null clears'),
       work_type: z.string().nullable().optional().describe(`${WORK_TYPE_DESCRIPTION} Null clears.`),
-      is_sample: z.boolean().optional().describe('Pace tracking: true for a swatch / test piece / prototype'),
-      cascade: z.union([z.boolean(), z.literal('preview')]).optional().describe('When due_at moves later: true (default) moves the tasks that wait on this one too; false moves only this task; "preview" saves nothing and returns what would move'),
+      is_sample: mcpBoolean().optional().describe('Pace tracking: true for a swatch / test piece / prototype'),
+      cascade: z.union([mcpBoolean(), z.literal('preview')]).optional().describe('When due_at moves later: true (default) moves the tasks that wait on this one too; false moves only this task; "preview" saves nothing and returns what would move'),
       cascade_mode: z.enum(['same_gap', 'only_collisions']).optional().describe('How later tasks move: "same_gap" (default) by the same number of working days; "only_collisions" only those that would be due before a task they wait on'),
-      cascade_confirm: z.boolean().optional().describe('Required (true) when the cascade would move more than 25 tasks'),
+      cascade_confirm: mcpBoolean().optional().describe('Required (true) when the cascade would move more than 25 tasks'),
     },
     async ({ task_id, ...updates }) => {
       const res = await fetch(
@@ -836,7 +840,7 @@ function createMcpServer(): McpServer {
     {
       task_id: z.string().describe('UUID of the task whose due date was changed'),
       cascade_id: z.string().describe('cascade.cascade_id from the update_task reply'),
-      restore_task: z.boolean().optional().describe('Also put the changed task back on its previous date (default true)'),
+      restore_task: mcpBoolean().optional().describe('Also put the changed task back on its previous date (default true)'),
     },
     async ({ task_id, cascade_id, restore_task }) => {
       const res = await fetch(
@@ -881,7 +885,7 @@ function createMcpServer(): McpServer {
     'Delete a task by ID. A task with ticked craft rows or logged sittings is refused (nothing deleted; the reply says how many) unless force is true: deleting it takes those ticks and sittings off the craft screen and out of the pace numbers. To change a craft task\'s rows, edit them with update_task_checklist instead of deleting and recreating the task.',
     {
       task_id: z.string().describe('Task UUID'),
-      force: z.boolean().optional().describe('Delete even when the task has ticked craft rows or sittings (default false)'),
+      force: mcpBoolean().optional().describe('Delete even when the task has ticked craft rows or sittings (default false)'),
     },
     async ({ task_id, force }) => {
       const res = await fetch(
@@ -906,7 +910,7 @@ function createMcpServer(): McpServer {
       next_due: z.string().optional().describe('Next scheduled date YYYY-MM-DD. Defaults from task due date or today.'),
       day_of_week: z.number().int().min(0).max(6).optional().describe('For weekly/biweekly schedules, 0=Sunday through 6=Saturday'),
       day_of_month: z.number().int().min(1).max(31).optional().describe('For monthly schedules, preferred day of month'),
-      auto_mark_missed: z.boolean().optional().describe('When true, older unfinished occurrences become Missed as the series advances; defaults to false and preserves the existing value when omitted'),
+      auto_mark_missed: mcpBoolean().optional().describe('When true, older unfinished occurrences become Missed as the series advances; defaults to false and preserves the existing value when omitted'),
     },
     async ({ task_id, ...recurrence }) => {
       const res = await fetch(
@@ -930,7 +934,7 @@ function createMcpServer(): McpServer {
     'Stop future generation for a recurring template. Optionally mark the template Done so it does not remain as an orphaned parked task. Existing instances and linkage history are preserved.',
     {
       task_id: z.string().describe('Task UUID'),
-      mark_done: z.boolean().optional().describe('Also mark the former template Done (default false for backward compatibility)'),
+      mark_done: mcpBoolean().optional().describe('Also mark the former template Done (default false for backward compatibility)'),
     },
     async ({ task_id, mark_done }) => {
       const url = new URL(
@@ -1111,7 +1115,7 @@ function createMcpServer(): McpServer {
       task_id: z.string().describe('Task UUID'),
       items: z.array(z.object({
         id: z.string().describe('Checklist item UUID'),
-        is_done: z.boolean().optional().describe('Whether the item is done'),
+        is_done: mcpBoolean().optional().describe('Whether the item is done'),
         text: z.string().min(1).optional().describe('New text for the row (the craft link stays)'),
         sort_order: z.number().int().optional().describe('New sort position (rows are shown by sort_order)'),
         unit_count: z.number().min(0).nullable().optional().describe('Units on this row (e.g. stitches); null clears'),
@@ -1121,10 +1125,10 @@ function createMcpServer(): McpServer {
         text: z.string().min(1).describe('Row text, e.g. "Row 12 · k2, p2 → 30"'),
         unit_count: z.number().min(0).nullable().optional().describe('Units on this row; omit or null for none'),
         work_type: z.string().nullable().optional().describe(WORK_TYPE_DESCRIPTION),
-        is_done: z.boolean().optional().describe('Add it already ticked (default false)'),
+        is_done: mcpBoolean().optional().describe('Add it already ticked (default false)'),
       })).max(500).optional().describe('Rows to add, in order'),
       after_item_id: z.string().optional().describe('Insert the added rows right after this row (an item of this task); the rows after it move down'),
-      at_start: z.boolean().optional().describe('Insert the added rows before the first row (instead of at the end)'),
+      at_start: mcpBoolean().optional().describe('Insert the added rows before the first row (instead of at the end)'),
       delete_item_ids: z.array(z.string()).max(500).optional().describe('Checklist item UUIDs to delete'),
     },
     async ({ task_id, items, add, after_item_id, at_start, delete_item_ids }) => {
@@ -1272,11 +1276,11 @@ function createMcpServer(): McpServer {
       minutes: z.number().int().min(1).max(1440).optional().describe('Minutes worked; required unless start and end are both given'),
       rows: z.string().optional().describe('Rows covered, e.g. "11-15", "11, 12" or "row 10"'),
       item_ids: z.array(z.string()).optional().describe('Checklist item UUIDs covered (in addition to rows)'),
-      mark_items_done: z.boolean().optional().describe('Tick the covered rows done (default true)'),
+      mark_items_done: mcpBoolean().optional().describe('Tick the covered rows done (default true)'),
       extra_units: z.number().min(0).optional().describe('Units done that have no checklist row, e.g. half a row (90 stitches)'),
       extra_work_type: z.string().optional().describe(`Work type of extra_units (default: the task's). ${WORK_TYPE_DESCRIPTION}`),
       note: z.string().max(2000).optional().describe('Free note'),
-      exclude_from_stats: z.boolean().optional().describe('True = real time, but not a fair measure of speed'),
+      exclude_from_stats: mcpBoolean().optional().describe('True = real time, but not a fair measure of speed'),
       exclude_reason: z.string().max(200).optional().describe('Why it is excluded: learning, reading-instructions, interrupted, frogged …'),
       idempotency_key: z.string().min(1).max(190).optional().describe('Optional key unique to this sitting (e.g. the chat message id). Retrying with the same key returns the first session instead of logging it twice (duplicate: true).'),
     },
@@ -1328,7 +1332,7 @@ function createMcpServer(): McpServer {
       extra_units: z.number().min(0).nullable().optional(),
       extra_work_type: z.string().nullable().optional().describe(WORK_TYPE_DESCRIPTION),
       note: z.string().max(2000).nullable().optional(),
-      exclude_from_stats: z.boolean().optional(),
+      exclude_from_stats: mcpBoolean().optional(),
       exclude_reason: z.string().max(200).nullable().optional(),
     },
     async ({ session_id, ...updates }) => {
@@ -1394,7 +1398,7 @@ function createMcpServer(): McpServer {
     'list_applications',
     'List all applications/implementations. Use with_stats for blocker counts, next action, and risk signals.',
     {
-      with_stats: z.boolean().optional().describe('Include blockers_count and next_action'),
+      with_stats: mcpBoolean().optional().describe('Include blockers_count and next_action'),
     },
     async ({ with_stats }) => {
       const url = new URL('/api/applications', 'https://mission-control-orpin-chi.vercel.app');
@@ -1537,7 +1541,7 @@ function createMcpServer(): McpServer {
       application_id: z.string().describe('Application UUID'),
       note: z.string().min(1).describe('Status update text to store in the application log'),
       created_by: z.enum(['Brent', 'Assistant']).optional().describe('Who authored the status update; defaults to Assistant for MCP-created notes'),
-      sync_status_summary: z.boolean().optional().describe('When true or omitted, also update application.status_summary to the same note'),
+      sync_status_summary: mcpBoolean().optional().describe('When true or omitted, also update application.status_summary to the same note'),
     },
     async ({ application_id, note, created_by, sync_status_summary }) => {
       const res = await fetch(
@@ -1566,7 +1570,7 @@ function createMcpServer(): McpServer {
     'Generate a Teams-ready status update snippet for an application and optionally save it to the application status update log.',
     {
       application_id: z.string().describe('Application UUID'),
-      save_to_log: z.boolean().optional().describe('When true or omitted, save the generated snippet to the application status update log'),
+      save_to_log: mcpBoolean().optional().describe('When true or omitted, save the generated snippet to the application status update log'),
     },
     async ({ application_id, save_to_log }) => {
       const res = await fetch(
@@ -1593,7 +1597,7 @@ function createMcpServer(): McpServer {
     'List projects, optionally filtered by application. Use with_stats=true for open, completed, total, and blocker task counts.',
     {
       implementation_id: z.string().optional().describe('Filter by application UUID'),
-      with_stats: z.boolean().optional().describe('Include task counts, blocker count, and linked application info'),
+      with_stats: mcpBoolean().optional().describe('Include task counts, blocker count, and linked application info'),
     },
     async ({ implementation_id, with_stats }) => {
       const url = new URL('/api/projects', 'https://mission-control-orpin-chi.vercel.app');
@@ -1969,7 +1973,7 @@ function createMcpServer(): McpServer {
       role: z.string().optional(),
       organization: z.string().optional(),
       notes: z.string().optional(),
-      is_high_priority: z.boolean().optional().describe('Boosts priority_score for tasks that mention this stakeholder'),
+      is_high_priority: mcpBoolean().optional().describe('Boosts priority_score for tasks that mention this stakeholder'),
     },
     async (args) => {
       const res = await fetch('https://mission-control-orpin-chi.vercel.app/api/stakeholders', {
@@ -1996,7 +2000,7 @@ function createMcpServer(): McpServer {
       role: z.string().nullable().optional(),
       organization: z.string().nullable().optional(),
       notes: z.string().nullable().optional(),
-      is_high_priority: z.boolean().optional().describe('Boosts priority_score for tasks that mention this stakeholder'),
+      is_high_priority: mcpBoolean().optional().describe('Boosts priority_score for tasks that mention this stakeholder'),
       context: STAKEHOLDER_CONTEXT_SCHEMA.optional().describe('Structured stakeholder memory to merge into existing context'),
     },
     async ({ stakeholder_id, ...updates }) => {
@@ -2101,7 +2105,7 @@ function createMcpServer(): McpServer {
     {
       note_type: z.enum(NOTE_TYPE_VALUES).optional(),
       status: z.enum(NOTE_STATUS_VALUES).optional(),
-      pinned: z.boolean().optional(),
+      pinned: mcpBoolean().optional(),
       entity_type: z.enum(NOTE_LINK_ENTITY_TYPE_VALUES).optional(),
       entity_id: z.string().optional().describe('Entity id for task, implementation, project, stakeholder, commitment, sprint, or encoded calendar entity id'),
       link_role: z.enum(NOTE_LINK_ROLE_VALUES).optional(),
@@ -2154,7 +2158,7 @@ function createMcpServer(): McpServer {
       body_markdown: z.string().optional(),
       note_type: z.enum(NOTE_TYPE_VALUES).optional(),
       status: z.enum(NOTE_STATUS_VALUES).optional(),
-      pinned: z.boolean().optional(),
+      pinned: mcpBoolean().optional(),
       last_reviewed_at: z.string().nullable().optional(),
     },
     async (args) => {
@@ -2180,7 +2184,7 @@ function createMcpServer(): McpServer {
       body_markdown: z.string().optional(),
       note_type: z.enum(NOTE_TYPE_VALUES).optional(),
       status: z.enum(NOTE_STATUS_VALUES).optional(),
-      pinned: z.boolean().optional(),
+      pinned: mcpBoolean().optional(),
       last_reviewed_at: z.string().nullable().optional(),
     },
     async ({ note_id, ...updates }) => {
@@ -2225,7 +2229,7 @@ function createMcpServer(): McpServer {
       implementation_id: z.string().nullable().optional(),
       project_id: z.string().nullable().optional(),
       body_markdown: z.string().optional(),
-      pinned: z.boolean().optional(),
+      pinned: mcpBoolean().optional(),
     },
     async (args) => {
       const res = await fetch(`${LEGACY_APP_ORIGIN}/api/notes/meeting`, {
@@ -2326,8 +2330,8 @@ function createMcpServer(): McpServer {
       due_at: z.string().nullable().optional(),
       start_at: z.string().nullable().optional().describe(TASK_START_AT_DESCRIPTION),
       priority_score: z.number().int().min(0).max(100).optional(),
-      blocker: z.boolean().optional(),
-      needs_review: z.boolean().optional(),
+      blocker: mcpBoolean().optional(),
+      needs_review: mcpBoolean().optional(),
       waiting_on: z.string().nullable().optional(),
       relationship_type: z.enum(NOTE_TASK_RELATIONSHIP_VALUES).optional(),
     },
@@ -2398,7 +2402,7 @@ function createMcpServer(): McpServer {
     'get_focus',
     'Get the active focus directive and optionally recent history.',
     {
-      include_history: z.boolean().optional().describe('Include recent directives'),
+      include_history: mcpBoolean().optional().describe('Include recent directives'),
     },
     async ({ include_history }) => {
       const url = new URL('/api/focus', 'https://mission-control-orpin-chi.vercel.app');
@@ -2720,7 +2724,7 @@ function createMcpServer(): McpServer {
 
   mcp.tool(
     'search',
-    'Search Mission Control records using a single free-text query. Returns up to 10 results with stable URLs.',
+    'Search (find) Mission Control records using a single free-text query: task titles, descriptions and waiting-on text, notes, applications, projects, sprints, stakeholders, commitments, emails and calendar events. Returns up to 10 results across all kinds with stable URLs; a task result id is record:task:<task_id> (use that task_id with get_task or update_task).',
     {
       query: z.string().min(1).describe('Free-text query'),
     },

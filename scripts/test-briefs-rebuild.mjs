@@ -728,7 +728,7 @@ await test("A5 an unforced refresh with no brief is still a normal first save (w
 await test("A6 the MCP tools and the API expose force the same way as mode: save_brief and save_eod_brief take force (boolean), the contract snapshot has it", () => {
   const read = (file) => readFileSync(path.join(ROOT, file), "utf8");
   const mcp = read("src/app/api/mcp/route.ts");
-  assert.match(mcp, /force: z\.boolean\(\)\.optional\(\)/);
+  assert.match(mcp, /force: mcpBoolean\(\)\.optional\(\)/);
   const snapshot = JSON.parse(read("scripts/fixtures/mcp-tools.snapshot.json"));
   for (const name of ["save_brief", "save_eod_brief"]) {
     const tool = snapshot.find((entry) => entry.name === name);
