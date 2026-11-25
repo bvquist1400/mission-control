@@ -341,6 +341,60 @@ await test("list_tasks advertises compact as an optional boolean", () => {
   assert.ok(!(schema.required ?? []).includes("compact"));
 });
 
+// ── Slice 2: child tasks (parent_task_id, migration 077) ────────────────
+
+await test("create_task and update_task advertise parent_task_id (a task id or null), not required", () => {
+  for (const tool of ["create_task", "update_task"]) {
+    const schema = toolByName.get(tool).inputSchema;
+    const prop = schema.properties.parent_task_id;
+    assert.ok(prop, `${tool}: parent_task_id is missing`);
+    const types = [prop.type, ...(prop.anyOf ?? []).map((part) => part.type)].flat().filter(Boolean);
+    assert.ok(types.includes("string") && types.includes("null"), `${tool}: ${JSON.stringify(prop)}`);
+    assert.ok(!(schema.required ?? []).includes("parent_task_id"));
+    assert.match(prop.description, /child task|subtask/i, tool);
+  }
+});
+
+await test("create_task / update_task forward parent_task_id (and null) to the API unchanged", async () => {
+  responder = () => json({ id: "t9", parent_task_id: "11111111-1111-4111-8111-111111111111" }, 201);
+  fetchCalls.length = 0;
+  await callTool("create_task", { title: "Child", parent_task_id: "11111111-1111-4111-8111-111111111111" });
+  assert.equal(fetchCalls[0].method, "POST");
+  assert.equal(fetchCalls[0].body.parent_task_id, "11111111-1111-4111-8111-111111111111");
+  assert.equal("owner" in fetchCalls[0].body, false, "no owner is sent, so the API can inherit the parent's");
+  responder = () => json({ id: "t9", parent_task_id: null });
+  fetchCalls.length = 0;
+  await callTool("update_task", { task_id: "t9", parent_task_id: null });
+  assert.equal(fetchCalls[0].method, "PATCH");
+  assert.deepEqual(fetchCalls[0].body, { parent_task_id: null });
+  fetchCalls.length = 0;
+  await callTool("update_task", { task_id: "t9", parent_task_id: "22222222-2222-4222-8222-222222222222" });
+  assert.deepEqual(fetchCalls[0].body, { parent_task_id: "22222222-2222-4222-8222-222222222222" });
+});
+
+await test("a refused parent comes back as an error reply with the API's words", async () => {
+  responder = () => json({ error: "That parent is already under this task (its child or further down), so it would make a loop. Pick another parent.", reason: "loop" }, 400);
+  const result = await callTool("update_task", { task_id: "t9", parent_task_id: "22222222-2222-4222-8222-222222222222" });
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /would make a loop/);
+});
+
+await test("descriptions say how to make a child task / subtask and that the owner is inherited", () => {
+  const create = toolByName.get("create_task").description;
+  assert.match(create, /child task/i);
+  assert.match(create, /subtask/i);
+  assert.match(create, /parent_task_id/);
+  assert.match(create, /parent's owner/);
+  assert.match(create, /does not wait on its children/);
+  const update = toolByName.get("update_task").description;
+  assert.match(update, /parent_task_id/);
+  assert.match(update, /child task \/ subtask/);
+  assert.match(update, /null to clear/);
+  const get = toolByName.get("get_task").description;
+  assert.match(get, /child task \(subtask/i);
+  assert.match(get, /part_of/);
+});
+
 console.log(`\n${passed} passed, ${failures.length} failed`);
 if (failures.length > 0) {
   for (const name of failures) console.log(`  FAILED: ${name}`);
