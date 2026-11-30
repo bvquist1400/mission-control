@@ -210,7 +210,7 @@ try {
   // ── Part 1: 077 ──────────────────────────────────────────────────────────
 
   await test("rights: set_task_parent is SECURITY INVOKER with lock_timeout 5s; authenticated + service_role may run it, anon and PUBLIC may not", async () => {
-    const fn = "set_task_parent(uuid,uuid,uuid,boolean)";
+    const fn = "set_task_parent(uuid,uuid,uuid,boolean,text)";
     assert.equal(psql(`SELECT has_function_privilege('anon', '${fn}', 'EXECUTE');`), "f");
     assert.equal(psql(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), "t");
     assert.equal(psql(`SELECT has_function_privilege('service_role', '${fn}', 'EXECUTE');`), "t");
@@ -444,7 +444,7 @@ try {
       psql(MIGRATION);
       psql(MIGRATION); // idempotent
       assert.equal(psql("SELECT count(*) FROM pg_proc WHERE proname = 'set_task_parent';"), "1");
-      assert.equal(psql(`SELECT has_function_privilege('anon', 'set_task_parent(uuid,uuid,uuid,boolean)', 'EXECUTE');`), "f");
+      assert.equal(psql(`SELECT has_function_privilege('anon', 'set_task_parent(uuid,uuid,uuid,boolean,text)', 'EXECUTE');`), "f");
       psql(`DELETE FROM tasks WHERE id = '${other.id}';`);
       assert.equal(userHash(A.id), before, "re-apply rewrites no row");
     }
@@ -583,6 +583,104 @@ try {
     assert.equal(parentOf(child.id), null);
   });
 
+  // ── Fix round 1 (Fable 73d69a3f, Codex Astra) ─────────────────────────────
+
+  await test("FR1 P2 repro A: an open task with {status: Done, parent: <Done parent>} is judged on Done: both save", async () => {
+    const parent = await insertTask(A, { status: "Done" });
+    const child = await insertTask(A, { status: "Planned" });
+    const r = await patchTask(A, child.id, { status: "Done", parent_task_id: parent.id });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(psql(`SELECT status || '|' || coalesce(parent_task_id::text, '') FROM tasks WHERE id = '${child.id}';`), `Done|${parent.id}`);
+  });
+
+  await test("FR1 P2 repro B: a Done task with {status: Planned, title, parent: <Done parent>} is refused and nothing saves", async () => {
+    const parent = await insertTask(A, { status: "Done" });
+    const child = await insertTask(A, { status: "Done", title: "Unchanged" });
+    const before = psql(`SELECT t::text FROM tasks t WHERE id = '${child.id}';`);
+    const r = await patchTask(A, child.id, { status: "Planned", title: "Changed", parent_task_id: parent.id });
+    assert.deepEqual([r.status, r.body.reason], [409, "parent_closed"], JSON.stringify(r.body));
+    assert.doesNotMatch(r.body.error, /other changes were saved/);
+    assert.equal(psql(`SELECT t::text FROM tasks t WHERE id = '${child.id}';`), before, "the row is byte for byte as it was");
+    // Also with status alone + parent, and reopening to In Progress.
+    const r2 = await patchTask(A, child.id, { status: "In Progress", parent_task_id: parent.id });
+    assert.deepEqual([r2.status, r2.body.reason], [409, "parent_closed"]);
+    assert.equal(psql(`SELECT t::text FROM tasks t WHERE id = '${child.id}';`), before);
+  });
+
+  await test("FR1 P2: set_task_parent's check judges p_status when given (and refuses an unknown status)", async () => {
+    const parent = await insertTask(A, { status: "Parked" });
+    const child = await insertTask(A, { status: "In Progress" });
+    const asDone = await A.client.rpc("set_task_parent", { p_user_id: A.id, p_task_id: child.id, p_parent_task_id: parent.id, p_check_only: true, p_status: "Done" });
+    assert.equal(asDone.data?.ok, true, JSON.stringify(asDone));
+    const asCurrent = await A.client.rpc("set_task_parent", { p_user_id: A.id, p_task_id: child.id, p_parent_task_id: parent.id, p_check_only: true });
+    assert.equal(asCurrent.data?.reason, "parent_closed");
+    const bogus = await A.client.rpc("set_task_parent", { p_user_id: A.id, p_task_id: child.id, p_parent_task_id: parent.id, p_check_only: true, p_status: "Finished" });
+    assert.equal(bogus.error?.code, "22023", JSON.stringify(bogus));
+    // A real write never takes p_status (the status it judges is the row's own).
+    const write = await A.client.rpc("set_task_parent", { p_user_id: A.id, p_task_id: child.id, p_parent_task_id: parent.id, p_check_only: false, p_status: "Done" });
+    assert.equal(write.error?.code, "22023", JSON.stringify(write));
+    assert.equal(parentOf(child.id), null);
+  });
+
+  await test("FR1 201 children (first 200 Done, last open): get_task counts all 201, says so, never all done; Today and Portfolio agree", async () => {
+    const parent = await insertTask(A, { title: "Many children", status: "In Progress", project_id: project.id, due_at: endOf(day(1)) });
+    const base = Date.parse("2026-01-01T00:00:00Z");
+    const rows = Array.from({ length: 201 }, (_, i) => ({
+      user_id: A.id, title: `Child ${i + 1}`, status: i < 200 ? "Done" : "Planned", project_id: project.id,
+      created_at: new Date(base + i * 1000).toISOString(),
+    }));
+    const { data: made, error } = await A.client.from("tasks").insert(rows).select("id");
+    assert.equal(error, null, JSON.stringify(error));
+    // Link them the way the API does (one set_task_parent each), in one SQL pass for speed.
+    psql(made.map((t) => `SELECT set_task_parent('${A.id}', '${t.id}', '${parent.id}');`).join("\n"));
+    assert.equal(psql(`SELECT count(*) FROM tasks WHERE parent_task_id = '${parent.id}';`), "201");
+
+    const got = await getTask(A, parent.id);
+    assert.equal(got.status, 200);
+    assert.deepEqual(
+      { done: got.body.steps_progress.done, total: got.body.steps_progress.total, all_done: got.body.steps_progress.all_done, text: got.body.steps_progress.text },
+      { done: 200, total: 201, all_done: false, text: "200/201 tasks done" }
+    );
+    assert.equal(got.body.step_tasks.length, 200, "the list is bounded");
+    assert.equal(got.body.steps_progress.shown, 200);
+    assert.match(got.body.steps_progress.list_note, /^Showing the first 200 of 201 child tasks/);
+
+    const weekEnd = new Date(Date.parse(endOf(day(10))));
+    const onBoard = (await queries.queryWeeklyBoardTasks(A.client, A.id, weekEnd, 1000)).find((t) => t.id === parent.id);
+    assert.equal(onBoard.step_tasks.length, 201, "Today's embed sees every child");
+    const input = await portfolioQueries.loadPortfolioInput(A.client, A.id, { getForecast: async () => { throw new Error("no pace"); } });
+    assert.deepEqual(input.checklist[parent.id], { done: 200, total: 201 });
+
+    // A few children: no note, everything listed.
+    const small = await insertTask(A);
+    const kid = await insertTask(A);
+    await setOk(A, kid.id, small.id);
+    const few = await getTask(A, small.id);
+    assert.equal(few.body.steps_progress.total, 1);
+    assert.equal(few.body.steps_progress.shown, 1);
+    assert.equal(few.body.steps_progress.list_note, null);
+  });
+
+  await test("FR1 LOW-2 owner inherit: only when neither owner nor owner_label is sent; owner_label alone means an agent", async () => {
+    const brentParent = await insertTask(A, { owner: "brent" });
+    const agentParent = await insertTask(A, { owner: "agent", owner_label: "PM" });
+    const cases = [
+      [brentParent, {}, "brent", null],
+      [brentParent, { owner_label: "Codex" }, "agent", "Codex"],
+      [brentParent, { owner_label: null }, "brent", null],
+      [brentParent, { owner_label: "" }, "brent", null],
+      [brentParent, { owner: "brent", owner_label: "Codex" }, "brent", "Codex"],
+      [agentParent, {}, "agent", null],
+      [agentParent, { owner_label: "Codex" }, "agent", "Codex"],
+      [agentParent, { owner: "brent" }, "brent", null],
+    ];
+    for (const [parent, extra, owner, label] of cases) {
+      const made = await createTask(A, { title: `Owner case ${randomUUID().slice(0, 6)}`, parent_task_id: parent.id, ...extra });
+      assert.equal(made.status, 201, JSON.stringify(made.body));
+      assert.deepEqual([made.body.owner, made.body.owner_label], [owner, label], `${parent === brentParent ? "brent" : "agent"} parent + ${JSON.stringify(extra)}`);
+    }
+  });
+
   await test("display: a child with no checklist row behind it counts once in get_task, Today and the Portfolio", async () => {
     const parent = await insertTask(A, { title: "Display parent", status: "In Progress", project_id: project.id, due_at: endOf(day(1)) });
     // The parent's own checklist (2 rows, 1 ticked): with children, progress counts the children instead (066's rule).
@@ -597,7 +695,7 @@ try {
 
     const got = await getTask(A, parent.id);
     assert.deepEqual(got.body.step_tasks.map((s) => s.id).sort(), [c1.body.id, c2.body.id].sort());
-    assert.deepEqual(got.body.steps_progress, { done: 1, total: 2, all_done: false, text: "1/2 tasks done" });
+    assert.deepEqual(got.body.steps_progress, { done: 1, total: 2, all_done: false, text: "1/2 tasks done", shown: 2, list_note: null });
     const child = await getTask(A, c1.body.id);
     assert.deepEqual(child.body.part_of, { id: parent.id, title: "Display parent", status: "In Progress" });
     assert.equal(child.body.source_checklist_item_id, null);

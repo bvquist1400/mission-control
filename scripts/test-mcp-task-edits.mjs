@@ -434,6 +434,8 @@ await test("descriptions say how to make a child task / subtask and that the own
   assert.match(create, /parent_task_id/);
   assert.match(create, /parent's owner/);
   assert.match(create, /does not wait on its children/);
+  assert.match(create, /no owner and no owner_label/, "fix round 1 LOW-2: the owner rule names owner_label");
+  assert.match(create, /owner_label alone means an agent/);
   const update = toolByName.get("update_task").description;
   assert.match(update, /parent_task_id/);
   assert.match(update, /child task \/ subtask/);
@@ -441,6 +443,8 @@ await test("descriptions say how to make a child task / subtask and that the own
   const get = toolByName.get("get_task").description;
   assert.match(get, /child task \(subtask/i);
   assert.match(get, /part_of/);
+  assert.match(get, /count every child/, "fix round 1: get_task's counts cover every child");
+  assert.match(get, /list_note/);
 });
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

@@ -454,7 +454,7 @@ try {
     const umbrella = await getTask(main.umbrella.id);
     assert.equal(umbrella.status, 200);
     assert.equal(umbrella.body.step_tasks.length, 6);
-    assert.deepEqual(umbrella.body.steps_progress, { done: 4, total: 6, all_done: false, text: "4/6 tasks done" });
+    assert.deepEqual(umbrella.body.steps_progress, { done: 4, total: 6, all_done: false, text: "4/6 tasks done", shown: 6, list_note: null });
     assert.equal(umbrella.body.part_of, null);
     assert.equal(umbrella.body.blocks.length, 1, "the task waiting on the umbrella still does");
     const step = await getTask(mainReply.body.task_ids[5]);
