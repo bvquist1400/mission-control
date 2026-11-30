@@ -4307,6 +4307,7 @@ export type Database = {
         Args: {
           p_check_only?: boolean
           p_parent_task_id: string
+          p_status?: string
           p_task_id: string
           p_user_id: string
         }

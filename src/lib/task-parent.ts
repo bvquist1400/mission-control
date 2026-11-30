@@ -76,15 +76,16 @@ export type SetParentResult = SetParentOk | SetParentRefused;
 
 /**
  * One call to 077's set_task_parent (retried like the cascade calls on a lock timeout / deadlock / MC062).
- * `checkOnly` runs every check under the same locks and writes nothing. A database error that isn't a
- * busy code is thrown (the route's 500).
+ * `checkOnly` runs every check under the same locks and writes nothing; with it, `status` is the status
+ * the caller is about to save (fix round 1: parent_closed judges the end state, not the row as it is).
+ * A database error that isn't a busy code is thrown (the route's 500).
  */
 export async function setTaskParent(
   supabase: SupabaseClient,
   userId: string,
   taskId: string,
   parentTaskId: string | null,
-  options: { checkOnly?: boolean } = {}
+  options: { checkOnly?: boolean; status?: string | null } = {}
 ): Promise<SetParentResult> {
   const { data, error } = await withCascadeRetry(() =>
     supabase.rpc('set_task_parent', {
@@ -93,6 +94,7 @@ export async function setTaskParent(
       // NULL clears; the generated Args type marks every argument non-null.
       p_parent_task_id: parentTaskId ?? (null as unknown as string),
       p_check_only: options.checkOnly === true,
+      ...(options.checkOnly === true && options.status ? { p_status: options.status } : {}),
     })
   );
   if (error) {

@@ -6,6 +6,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 
+DROP FUNCTION IF EXISTS set_task_parent(UUID, UUID, UUID, BOOLEAN, TEXT);
 DROP FUNCTION IF EXISTS set_task_parent(UUID, UUID, UUID, BOOLEAN);
 
 CREATE OR REPLACE FUNCTION tasks_guard_parent_task()

@@ -8,7 +8,8 @@
 -- under a parent. This adds ONE guarded way to set, move or clear a task's parent, and keeps 066's rules
 -- for every other write.
 --
--- 1. set_task_parent(p_user_id, p_task_id, p_parent_task_id, p_check_only DEFAULT false) RETURNS JSONB.
+-- 1. set_task_parent(p_user_id, p_task_id, p_parent_task_id, p_check_only DEFAULT false, p_status DEFAULT NULL)
+--    RETURNS JSONB.
 --    SECURITY INVOKER (RLS applies; a signed-in user may only pass their own id), lock_timeout 5s.
 --    Takes 062's lock protocol (task_date_cascade_lock: the per-user advisory lock that Break into tasks,
 --    the cascade and the dependency loop guard also take, then the projects FOR SHARE, then the task and
@@ -30,7 +31,11 @@
 --                             be on that parent"); it can still be cleared
 --    - The same parent again is { ok: true, changed: false } (no write).
 --    - p_check_only: every check above, under the same locks, and no write (the PATCH route checks before
---      it saves its other fields, then sets the parent).
+--      it saves its other fields, then sets the parent). p_status (check only; fix round 1): the status the
+--      task WILL have once the same PATCH saves, so parent_closed judges the end state ({status: Done,
+--      parent: <Done parent>} on an open task passes; {status: Planned, parent: <Done parent>} on a Done
+--      task is refused before anything saves). NULL = the task's current status. A real write judges the
+--      row as it is (p_status with p_check_only false is a 22023), and an unknown status is a 22023.
 --    The move itself is one UPDATE of parent_task_id with the transaction-local setting
 --    mission_control.set_task_parent = '<task id>><parent id>' (set right before, cleared right after;
 --    no API request can set it, as with 066's setting). source_checklist_item_id is never written.
@@ -51,6 +56,9 @@
 
 BEGIN;
 SET LOCAL lock_timeout = '10s';
+
+-- A local draft of 077 (before fix round 1) had a 4-argument set_task_parent; never on production.
+DROP FUNCTION IF EXISTS set_task_parent(UUID, UUID, UUID, BOOLEAN);
 
 CREATE OR REPLACE FUNCTION tasks_guard_parent_task()
 RETURNS TRIGGER
@@ -127,7 +135,8 @@ CREATE OR REPLACE FUNCTION set_task_parent(
   p_user_id UUID,
   p_task_id UUID,
   p_parent_task_id UUID,
-  p_check_only BOOLEAN DEFAULT false
+  p_check_only BOOLEAN DEFAULT false,
+  p_status TEXT DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -145,12 +154,19 @@ DECLARE
   v_loop BOOLEAN;
   v_up INTEGER;
   v_down INTEGER;
+  v_status TEXT;
 BEGIN
   IF p_user_id IS NULL OR p_task_id IS NULL THEN
     RAISE EXCEPTION 'user id and task id are required' USING ERRCODE = '22023';
   END IF;
   IF auth.uid() IS NOT NULL AND auth.uid() <> p_user_id THEN
     RAISE EXCEPTION 'cannot change another user''s task' USING ERRCODE = '42501';
+  END IF;
+  IF p_status IS NOT NULL AND NOT COALESCE(p_check_only, false) THEN
+    RAISE EXCEPTION 'p_status is only for a check (p_check_only true)' USING ERRCODE = '22023';
+  END IF;
+  IF p_status IS NOT NULL AND p_status NOT IN ('Backlog', 'Planned', 'In Progress', 'Blocked/Waiting', 'Parked', 'Missed', 'Done') THEN
+    RAISE EXCEPTION 'unknown status' USING ERRCODE = '22023';
   END IF;
   IF p_parent_task_id IS NOT NULL AND p_parent_task_id = p_task_id THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'self');
@@ -170,6 +186,8 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'reason', 'not_found');
   END IF;
   v_old := v_task.parent_task_id;
+  -- The status parent_closed judges: the one the caller's PATCH will save (check only), else the row's own.
+  v_status := COALESCE(p_status, v_task.status::TEXT);
 
   -- Clear (066 allows it already; a step keeps its source row id, so the pace forecast still counts the pair once).
   IF p_parent_task_id IS NULL THEN
@@ -198,7 +216,7 @@ BEGIN
   IF v_task.is_recurring_template OR v_parent.is_recurring_template THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'recurring_template');
   END IF;
-  IF v_parent.status::TEXT IN ('Done', 'Missed', 'Parked') AND v_task.status::TEXT NOT IN ('Done', 'Missed', 'Parked') THEN
+  IF v_parent.status::TEXT IN ('Done', 'Missed', 'Parked') AND v_status NOT IN ('Done', 'Missed', 'Parked') THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'parent_closed');
   END IF;
   IF v_task.source_checklist_item_id IS NOT NULL AND NOT EXISTS (
@@ -248,14 +266,14 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION set_task_parent(UUID, UUID, UUID, BOOLEAN) IS
-  'Child tasks (077): set, move or clear (NULL) a task''s parent_task_id under 062''s lock. Refuses another user''s parent, itself, a loop, a chain past 10 tasks, recurring templates, an open task under a closed parent and moving a Break into tasks step away from its source row''s task: {ok:false, reason}. p_check_only checks without writing.';
+COMMENT ON FUNCTION set_task_parent(UUID, UUID, UUID, BOOLEAN, TEXT) IS
+  'Child tasks (077): set, move or clear (NULL) a task''s parent_task_id under 062''s lock. Refuses another user''s parent, itself, a loop, a chain past 10 tasks, recurring templates, an open task under a closed parent and moving a Break into tasks step away from its source row''s task: {ok:false, reason}. p_check_only checks without writing; p_status (check only) is the status the caller will save.';
 
 COMMENT ON COLUMN tasks.parent_task_id IS
   'The parent task (a child task / step). Written by break_task_into_tasks (066) and set_task_parent (077) only; any other UPDATE may only clear it. ON DELETE SET NULL.';
 
-REVOKE ALL ON FUNCTION set_task_parent(UUID, UUID, UUID, BOOLEAN) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION set_task_parent(UUID, UUID, UUID, BOOLEAN) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION set_task_parent(UUID, UUID, UUID, BOOLEAN, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION set_task_parent(UUID, UUID, UUID, BOOLEAN, TEXT) TO authenticated, service_role;
 
 COMMIT;
 

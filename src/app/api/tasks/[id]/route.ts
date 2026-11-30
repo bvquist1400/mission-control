@@ -668,8 +668,9 @@ export async function PATCH(
     }
 
     // The parent: with nothing else to save it is the whole PATCH (one call, then the task as saved).
-    // With other fields, every 077 check runs first (check only, nothing written), so a refused parent
-    // saves nothing; the parent is then set right after the other fields save (below).
+    // With other fields, every 077 check runs first (check only, nothing written) on the status this
+    // PATCH will save (fix round 1), so a refused parent saves nothing; the parent is then set right
+    // after the other fields save (below).
     if (parentInput) {
       if (Object.keys(updates).length === 0) {
         const result = await setTaskParent(supabase, userId, id, parentInput.value);
@@ -690,7 +691,10 @@ export async function PATCH(
         }
         return NextResponse.json(normalizeTaskWithRelations(saved as Record<string, unknown>));
       }
-      const check = await setTaskParent(supabase, userId, id, parentInput.value, { checkOnly: true });
+      const check = await setTaskParent(supabase, userId, id, parentInput.value, {
+        checkOnly: true,
+        status: typeof updates.status === 'string' ? updates.status : null,
+      });
       if (!check.ok) {
         return NextResponse.json({ error: check.error, reason: check.reason }, { status: check.status });
       }
@@ -932,9 +936,10 @@ export async function PATCH(
       }
     }
 
-    // The parent, now that the other fields (and any cascade) are saved (checked above). Refused only
-    // by a change that landed in between (the parent deleted or closed, a loop made by another edit):
-    // the reply says the other changes stand and the parent didn't change.
+    // The parent, now that the other fields (and any cascade) are saved (checked above against the
+    // status just saved). Refused only by another edit that landed in between (the parent deleted or
+    // closed, a loop made by another move): the reply says the other changes stand and the parent
+    // didn't change.
     if (parentInput) {
       let parentResult: Awaited<ReturnType<typeof setTaskParent>>;
       try {
