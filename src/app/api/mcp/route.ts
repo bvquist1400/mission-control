@@ -698,7 +698,7 @@ function createMcpServer(): McpServer {
   // ── GET TASK ──────────────────────────────────────────────────────────
   mcp.tool(
     'get_task',
-    'Get (look up, open, view) a single task by ID, including implementation details and explicit recurring template/instance linkage fields. Also returns its dependencies: blocked_by (what this task waits on: dependency_id, type task/commitment, id, title, status, due_at, unresolved) and blocks (the tasks waiting on it: dependency_id, id, title, status, due_at). Change them with add_task_dependency / remove_task_dependency. unblocked_at is set while the task shows "Now unblocked" (the last item it waited on became Done; cleared when it is started, finished, parked, re-dated or blocked again). A child task (subtask: made by Break into tasks, or given a parent with create_task / update_task parent_task_id) has parent_task_id and part_of (its parent task); a parent task lists its children in step_tasks and steps_progress.',
+    'Get (look up, open, view) a single task by ID, including implementation details and explicit recurring template/instance linkage fields. Also returns its dependencies: blocked_by (what this task waits on: dependency_id, type task/commitment, id, title, status, due_at, unresolved) and blocks (the tasks waiting on it: dependency_id, id, title, status, due_at). Change them with add_task_dependency / remove_task_dependency. unblocked_at is set while the task shows "Now unblocked" (the last item it waited on became Done; cleared when it is started, finished, parked, re-dated or blocked again). A child task (subtask: made by Break into tasks, or given a parent with create_task / update_task parent_task_id) has parent_task_id and part_of (its parent task); a parent task lists its children in step_tasks (the first 200, oldest first) and steps_progress (done / total count every child; list_note says when step_tasks is cut).',
     {
       task_id: z.string().describe('Task UUID'),
     },
@@ -715,7 +715,7 @@ function createMcpServer(): McpServer {
   // ── CREATE TASK ───────────────────────────────────────────────────────
   mcp.tool(
     'create_task',
-    'Create a new task (add a task or to-do). Only title is required. New tasks default to owner "agent". To add a child task (subtask, step) under another task, pass parent_task_id: with no owner given, the child takes its parent\'s owner. A parent does not wait on its children (use blocked_by_task_id or add_task_dependency for that). If the parent is refused (not found, Done/Missed/Parked, a repeating template, a chain of more than 10), the task is not created.',
+    'Create a new task (add a task or to-do). Only title is required. New tasks default to owner "agent". To add a child task (subtask, step) under another task, pass parent_task_id: with no owner and no owner_label given, the child takes its parent\'s owner (an owner_label alone means an agent holds it: owner "agent"). A parent does not wait on its children (use blocked_by_task_id or add_task_dependency for that). If the parent is refused (not found, Done/Missed/Parked, a repeating template, a chain of more than 10), the task is not created.',
     {
       title: z.string().describe('Task title (required)'),
       description: z.string().optional().describe('Task description'),
@@ -749,7 +749,7 @@ function createMcpServer(): McpServer {
       work_type: z.string().optional().describe(WORK_TYPE_DESCRIPTION),
       is_sample: mcpBoolean().optional().describe('Pace tracking: true for a swatch / test piece / prototype; its speeds are labelled as sample speeds'),
       blocked_by_task_id: z.string().optional().describe('Task UUID this new task waits on. If the link can\'t be saved, the task is not created and an error is returned.'),
-      parent_task_id: z.string().nullable().optional().describe('Parent task UUID: makes this a child task (subtask) of that task. With no owner given, the child takes the parent\'s owner. Null or omitted: no parent.'),
+      parent_task_id: z.string().nullable().optional().describe('Parent task UUID: makes this a child task (subtask) of that task. With no owner and no owner_label given, the child takes the parent\'s owner. Null or omitted: no parent.'),
       initial_comment: z.string().optional().describe('Creates first comment on the task'),
       initial_checklist: z.array(z.union([
         z.string(),

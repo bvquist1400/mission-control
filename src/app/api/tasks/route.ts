@@ -593,6 +593,8 @@ export async function POST(request: NextRequest) {
     // The parent, read before anything is written so the usual refusals create nothing. 077's
     // set_task_parent re-checks everything under its locks after the insert; a refusal there removes
     // the new task again (failCreate). Owner inherit (Brent 11/25): no owner given = the parent's owner.
+    // An owner_label sent without an owner names the agent that holds it, so it means owner "agent"
+    // (as for a task with no parent) and nothing is inherited (fix round 1, LOW-2).
     if (parentTaskId) {
       const { data: parentTask, error: parentError } = await supabase
         .from('tasks')
@@ -611,7 +613,8 @@ export async function POST(request: NextRequest) {
         return refuse('parent_closed');
       }
       const parentOwner = normalizeTaskOwner(parentTask.owner);
-      if (ownerFields.value.owner === undefined && parentOwner) {
+      const labelSent = typeof ownerFields.value.owner_label === 'string';
+      if (ownerFields.value.owner === undefined && !labelSent && parentOwner) {
         ownerFields.value.owner = parentOwner;
       }
     }

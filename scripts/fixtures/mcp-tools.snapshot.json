@@ -1014,7 +1014,7 @@
           "type": "string"
         },
         "parent_task_id": {
-          "description": "Parent task UUID: makes this a child task (subtask) of that task. With no owner given, the child takes the parent's owner. Null or omitted: no parent.",
+          "description": "Parent task UUID: makes this a child task (subtask) of that task. With no owner and no owner_label given, the child takes the parent's owner. Null or omitted: no parent.",
           "anyOf": [
             {
               "type": "string"
