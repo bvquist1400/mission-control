@@ -13,7 +13,8 @@ import {
   breakRefusal,
   parseBreakRequest,
   planBreak,
-  stepsDoneText,
+  stepsDoneCountText,
+  stepsListNote,
   type BreakChecklistRow,
   type BreakUmbrella,
 } from './break-into-tasks';
@@ -178,9 +179,16 @@ export interface TaskStepsView {
   part_of: { id: string; title: string; status: string } | null;
   /** This task's steps, when it is an umbrella (empty otherwise). */
   step_tasks: StepTaskSummary[];
-  /** "4/6 tasks done" / "All 6 steps done", or null without steps. */
-  steps_progress: { done: number; total: number; all_done: boolean; text: string } | null;
+  /**
+   * "4/6 tasks done" / "All 6 steps done", or null without steps. done / total count EVERY child (fix
+   * round 1: a parent can have more than the list shows); shown = how many step_tasks lists, list_note
+   * says so when the list is cut ("Showing the first 200 of 201 child tasks …"), else null.
+   */
+  steps_progress: { done: number; total: number; all_done: boolean; text: string; shown: number; list_note: string | null } | null;
 }
+
+/** get_task lists at most this many children (oldest first); the counts cover them all. */
+export const STEP_LIST_LIMIT = 200;
 
 /**
  * The umbrella links of one task, two small reads scoped by user (RLS also
@@ -199,7 +207,12 @@ export async function loadTaskSteps(
     parentId = (data as { parent_task_id?: string | null } | null)?.parent_task_id ?? null;
   }
 
-  const [parentRead, stepsRead] = await Promise.all([
+  const childCount = (doneOnly: boolean) => {
+    let query = supabase.from('tasks').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('parent_task_id', taskId);
+    if (doneOnly) query = query.eq('status', 'Done');
+    return query;
+  };
+  const [parentRead, stepsRead, totalRead, doneRead] = await Promise.all([
     parentId
       ? supabase.from('tasks').select('id, title, status').eq('id', parentId).eq('user_id', userId).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -210,10 +223,14 @@ export async function loadTaskSteps(
       .eq('parent_task_id', taskId)
       .order('created_at', { ascending: true })
       .order('id', { ascending: true })
-      .limit(200),
+      .limit(STEP_LIST_LIMIT),
+    childCount(false),
+    childCount(true),
   ]);
   if (parentRead.error) throw parentRead.error;
   if (stepsRead.error) throw stepsRead.error;
+  if (totalRead.error) throw totalRead.error;
+  if (doneRead.error) throw doneRead.error;
 
   const steps = ((stepsRead.data ?? []) as Array<StepTaskSummary & { created_at?: string }>).map((row) => ({
     id: row.id,
@@ -224,12 +241,22 @@ export async function loadTaskSteps(
     project_id: row.project_id,
     section_id: row.section_id,
   }));
-  const done = steps.filter((step) => step.status === 'Done').length;
+  // Counts from their own reads, never from the (bounded) list; a list longer than the count
+  // (a child added between the reads) still counts what was listed.
+  const total = Math.max(totalRead.count ?? 0, steps.length);
+  const done = Math.min(Math.max(doneRead.count ?? 0, steps.filter((step) => step.status === 'Done').length), total);
   return {
     part_of: (parentRead.data as TaskStepsView['part_of']) ?? null,
     step_tasks: steps,
-    steps_progress: steps.length
-      ? { done, total: steps.length, all_done: done === steps.length, text: stepsDoneText(steps) ?? '' }
+    steps_progress: total
+      ? {
+          done,
+          total,
+          all_done: done === total,
+          text: stepsDoneCountText(done, total) ?? '',
+          shown: steps.length,
+          list_note: stepsListNote(steps.length, total),
+        }
       : null,
   };
 }

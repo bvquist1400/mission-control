@@ -32,7 +32,8 @@ import type { TaskChecklistItem, TaskWithImplementation } from "@/types/database
 export interface TaskStepsData {
   part_of: { id: string; title: string; status: string } | null;
   step_tasks: Array<{ id: string; title: string; status: string; due_at: string | null; owner: string | null; project_id: string | null; section_id: string | null }>;
-  steps_progress: { done: number; total: number; all_done: boolean; text: string } | null;
+  /** Counts cover every child; `list_note` says when step_tasks lists only the first ones (fix round 1). */
+  steps_progress: { done: number; total: number; all_done: boolean; text: string; shown?: number; list_note?: string | null } | null;
 }
 
 const EMPTY_STEPS: TaskStepsData = { part_of: null, step_tasks: [], steps_progress: null };
@@ -115,6 +116,9 @@ export function TaskStepsPanel({ steps, onOpenTask }: { steps: TaskStepsData; on
               </li>
             ))}
           </ul>
+          {steps.steps_progress.list_note ? (
+            <p className="mt-1 text-xs text-muted-foreground">{steps.steps_progress.list_note}</p>
+          ) : null}
         </div>
       ) : null}
     </div>

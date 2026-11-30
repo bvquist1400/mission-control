@@ -582,9 +582,19 @@ export function progressRowsFor(task: {
 
 /** "4/6 tasks done" for the umbrella; null without steps. */
 export function stepsDoneText(steps: ReadonlyArray<StepTaskStatus>): string | null {
-  if (steps.length === 0) return null;
-  const done = steps.filter((step) => step.status === 'Done').length;
-  return done === steps.length ? `All ${steps.length} steps done` : `${done}/${steps.length} tasks done`;
+  return stepsDoneCountText(steps.filter((step) => step.status === 'Done').length, steps.length);
+}
+
+/** The same words from counts (get_task counts every child, not only the ones it lists). */
+export function stepsDoneCountText(done: number, total: number): string | null {
+  if (total <= 0) return null;
+  return done === total ? `All ${total} steps done` : `${done}/${total} tasks done`;
+}
+
+/** "Showing the first 200 of 201 child tasks …" when get_task's list is cut; null when it lists them all. */
+export function stepsListNote(shown: number, total: number): string | null {
+  if (total <= shown) return null;
+  return `Showing the first ${shown} of ${total} child tasks (oldest first); the counts include all ${total}.`;
 }
 
 /**
