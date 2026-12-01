@@ -6,8 +6,11 @@
  * `buildCraftEstimate` (via `GET /api/craft/pace`); nothing is counted here. The estimate is read after the screen
  * and again after a saved row or sitting (the `reload` key), never on a timer; if it fails the screen still works.
  * E4: All projects is the shared time across open craft projects with a due date (`buildSharedTime`, the reply's
- * `shared` when every project is read), read only while that tab is open, with the same `reload` key. E3: "Add rows…"
- * on the sittings with time but no rows opens the screen's Add rows sheet.
+ * `shared` when every project is read). Pace fixes: the same shared time also feeds the Pace header chip (the worst project
+ * on All projects) and the This project Finish fact ("about Dec 22 with time shared"), so the Pace section reads it as soon
+ * as the project's estimate exists, on either tab and even when the section is hidden (a phone), and the Pace sheet reads
+ * its own copy when it opens; each re-reads with the same `reload` key (one extra GET /api/craft/pace per read). E3:
+ * "Add rows…" on the sittings with time but no rows opens the screen's Add rows sheet.
  */
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
@@ -37,7 +40,11 @@ export function useCraftPace(projectId: string, reload: string): CraftEstimate |
   return state?.estimate ?? null;
 }
 
-/** E4: the shared time across craft projects, read only while `enabled` (the All projects tab) and again when `reload` changes. */
+/**
+ * E4 + pace fixes: the shared time across craft projects, read while `enabled` (the Pace section once its project's estimate
+ * exists, whichever tab is open; the sheet whenever it is open) and again when `reload` changes. Nothing is read while
+ * disabled, and never on a timer.
+ */
 export function useSharedTime(enabled: boolean, reload: string): SharedTime | "failed" | null {
   const [state, setState] = useState<{ key: string; shared: SharedTime | "failed" } | null>(null);
   useEffect(() => {

@@ -1085,12 +1085,15 @@ export function computeForecast(input: PaceInput): PaceForecast {
   const daysWithRows = new Set(withRows.map((session) => session.session_date)).size;
   const finishReady = withRows.length >= MIN_SITTINGS_WITH_ROWS_FOR_FINISH && daysWithRows >= MIN_DAYS_WITH_ROWS_FOR_FINISH;
 
+  // The day the work runs out, counting days the way the needed minutes do (above): today is a working day, so work
+  // that takes N days at your pace finishes on the Nth day (today + N - 1), the due date itself included. Work that fits
+  // in a day finishes today. (Pace fixes FR1: this used to be today + N, a day later than the needed minutes assume.)
   const projectedFinish = workLeftMinutes === null || !finishReady
     ? null
     : workLeftMinutes <= 0
       ? today
       : cadence > 0
-        ? addDays(today, daysOfWork(workLeftMinutes, cadence))
+        ? addDays(today, Math.max(0, daysOfWork(workLeftMinutes, cadence) - 1))
         : null;
   const slack = target && projectedFinish ? daysBetween(projectedFinish, target) : null;
 
@@ -1262,8 +1265,11 @@ function projectSections(
     let projectedEnd: string | null = null;
     if (clockKnown && cadence > 0) {
       const start = plannedStart && plannedStart > clock ? plannedStart : clock;
-      projectedEnd = addDays(start, daysOfWork(minutes, cadence));
-      clock = projectedEnd;
+      // Same day counting as the project's finish: the start day is a working day, so N days of work end on start + N - 1
+      // (the planned end is a working day too); the next lane starts the day after.
+      const daysNeeded = daysOfWork(minutes, cadence);
+      projectedEnd = addDays(start, Math.max(0, daysNeeded - 1));
+      clock = addDays(start, daysNeeded);
     } else {
       clockKnown = false;
     }

@@ -86,8 +86,10 @@ const whole = (n: number) => Math.round(n).toLocaleString("en-US");
 const listOf = (names: string[]) => (names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 const allOf = (n: number) => (n === 2 ? "both" : `all ${n}`);
 
-/** Longest plan the day-by-day walk follows (days from today); a project not done by then has no finish date. */
+/** The day-by-day walk follows at least this many days from today, and always through the latest due date (up to the cap). */
 const HORIZON_DAYS = 3660;
+/** The longest the walk ever goes (a hundred years); past it a project not done has no finish date and is not called Short. */
+const MAX_HORIZON_DAYS = 36600;
 
 export interface SimProject {
   id: string;
@@ -101,8 +103,13 @@ export interface SimProject {
   days: number | null;
 }
 export interface SimResult {
-  /** The day its work runs out (null: not within the horizon). */
+  /** The day its work runs out (null: not within the walk). */
   finish: string | null;
+  /**
+   * The last day the walk followed. With no finish, "late" is only true when this is on or after the due date: a walk that
+   * stopped before it hasn't shown the project runs out late.
+   */
+  checked_to: string;
   /** Minutes it gets today. */
   today: number;
   /** Minutes a day in runs of the same whole number, up to the day before it finishes. */
@@ -115,10 +122,18 @@ export interface SimResult {
  * left), limited to what is left of the day. Minutes nobody needs go to the soonest due project with work left. A project
  * whose work is used up gives its minutes to the others from the next day. Today and the due date both count (the forecast's
  * rule). The work and the need are rounded when shown (a minute, a tenth), so "used up" allows the rounding.
+ * A project that was given less than its own pace on earlier days (it is behind: what is left is more than its need for the days
+ * to its due date) asks for the rate that finishes it by its due date (left ÷ days to it, today and the due date counting)
+ * instead of its fixed need, before the later projects take theirs. That keeps the walk in step with the due-date check: when
+ * every due date passes "the work due by then <= your minutes a day x days to it", nobody is late.
+ * The walk goes through the latest due date (at least `HORIZON_DAYS`, at most `MAX_HORIZON_DAYS`): a project still unfinished
+ * when it stops has no finish, and `checked_to` says whether the walk reached its due date.
  * `projects` come in order (soonest due first).
  */
 export function simulateShared(projects: SimProject[], today: string, you: number): Map<string, SimResult> {
   const out = new Map<string, SimResult>();
+  const lastDue = projects.reduce((latest, project) => (project.due > latest ? project.due : latest), today);
+  const limit = Math.min(MAX_HORIZON_DAYS, Math.max(HORIZON_DAYS, daysBetween(today, lastDue) + 1));
   const state = projects.map((project) => {
     const days = project.days !== null && project.days > 0 ? project.days : daysBetween(today, project.due) + 1;
     const start = addDays(project.due, -(days - 1));
@@ -126,16 +141,20 @@ export function simulateShared(projects: SimProject[], today: string, you: numbe
   });
   for (const entry of state) {
     if (entry.left <= entry.tolerance) entry.finish = today;
-    out.set(entry.project.id, { finish: entry.finish, today: 0, schedule: [] });
+    out.set(entry.project.id, { finish: entry.finish, checked_to: today, today: 0, schedule: [] });
   }
   if (!(you > 0)) return out;
-  for (let index = 0; index < HORIZON_DAYS && state.some((entry) => entry.finish === null); index += 1) {
+  let checkedTo = today;
+  for (let index = 0; index < limit && state.some((entry) => entry.finish === null); index += 1) {
     const date = addDays(today, index);
+    checkedTo = date;
     const live = state.filter((entry) => entry.finish === null && entry.start <= date);
     const got = new Map<(typeof state)[number], number>();
     let room = you;
     for (const entry of live) {
-      const want = date <= entry.project.due ? entry.project.need : entry.left;
+      const toDue = daysBetween(date, entry.project.due) + 1;
+      // Past its due date it takes all it has left; behind its own pace it takes the catch-up rate, before the later projects.
+      const want = toDue <= 0 ? entry.left : entry.left - entry.project.need * toDue > entry.tolerance ? entry.left / toDue : entry.project.need;
       const give = Math.max(0, Math.min(want, entry.left, room));
       got.set(entry, give);
       room -= give;
@@ -164,7 +183,7 @@ export function simulateShared(projects: SimProject[], today: string, you: numbe
       if (last && last.minutes === whole) last.to = date;
       else schedule.push({ from: date, to: date, minutes: whole });
     }
-    out.set(entry.project.id, { finish: entry.finish, today: entry.today, schedule });
+    out.set(entry.project.id, { finish: entry.finish, checked_to: checkedTo, today: entry.today, schedule });
   }
   return out;
 }
@@ -250,7 +269,9 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
     const result = sim.get(input.project_id) as SimResult;
     const given = result.today;
     const slack = result.finish === null ? null : daysBetween(result.finish, due);
-    const state: SharedState = slack === null || slack < 0 ? "short" : slack <= TIGHT_DAYS ? "tight" : "fits";
+    // No finish is "short" only when the walk went past the due date; a walk that stopped before it proved nothing.
+    const unproven = result.finish === null && result.checked_to < due;
+    const state: SharedState = unproven ? "fits" : slack === null || slack < 0 ? "short" : slack <= TIGHT_DAYS ? "tight" : "fits";
     const fits = state !== "short";
     const rows = fits || given >= need - 1e-9 ? estimate.rows_needed_per_day : estimate.walk_minutes ? rowsWithin(estimate.walk_minutes, given) : null;
     const speed = estimate.measured ? "your" : "plan";
@@ -346,7 +367,7 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
 
 /**
  * Pace fixes 5: the This project tab's Finish fact when the project shares time with another: its own date stays
- * ("About Sat, Dec 19 at this project's pace") and the shared date is added ("About Tue, Dec 22 with time shared").
+ * ("About Fri, Dec 18 at this project's pace") and the shared date is added ("About Tue, Dec 22 with time shared").
  * Facts come back unchanged when the project isn't shared (alone, or no shared time read yet).
  */
 export function finishFactWithShared(facts: EstimateFact[], shared: SharedTime | "failed" | null, projectId: string): EstimateFact[] {
@@ -354,7 +375,7 @@ export function finishFactWithShared(facts: EstimateFact[], shared: SharedTime |
   const line = shared.projects.find((project) => project.project_id === projectId);
   if (!line || line.needed === null || line.state === "no_time") return facts;
   const wd = (date: string) => `${weekdayDate(date)}${date.slice(0, 4) === shared.today.slice(0, 4) ? "" : `, ${date.slice(0, 4)}`}`;
-  const withShared = line.finish === null ? "No date with time shared (it doesn't finish within the plan)." : `About ${wd(line.finish)} with time shared`
+  const withShared = line.finish === null ? (line.state === "short" ? "No date with time shared (it doesn't finish within the plan)." : "No date with time shared (too far out to work out).") : `About ${wd(line.finish)} with time shared`
     + `${line.state === "short" ? ` (${plural(daysBetween(line.due, line.finish), "day")} late)` : line.state === "tight" && line.finish === line.due ? " (the due date)" : ""}.`;
   return facts.map((fact) => {
     if (fact.key !== "finish") return fact;

@@ -432,11 +432,22 @@ test("health: insufficient_data under 3 counted sessions; then on_track / behind
   assert.equal(computeForecast(input({ ...base, sessions: [...mk(2, 60), ...excluded] })).health, "insufficient_data");
   // E1: three counted sittings with rows but all on one day → still insufficient (3 days needed).
   assert.equal(computeForecast(input({ ...base, sessions: mk(3, 60).map((s) => ({ ...s, session_date: "2026-10-04" })) })).health, "insufficient_data");
-  // 3 counted at 60 s/unit: 7 rows × 60 units × 60 s = 420 min left; cadence 180 ÷ 3 days = 60 → 7 days → Oct 11, a day late.
-  const behind = computeForecast(input({ ...base, sessions: mk(3, 60) }));
+  // 3 counted at 60 s/unit: 7 rows × 60 units × 60 s = 420 min left; cadence 180 ÷ 3 days = 60 → 7 days of work. Today is a working
+  // day (the needed minutes count it, and the due date), so those 7 days are Oct 4 to Oct 10: it finishes on Oct 10 (Pace fixes FR1:
+  // this was Oct 11, a day later than the needed minutes assume, so exactly enough time read "Behind").
+  const exact = computeForecast(input({ ...base, sessions: mk(3, 60) }));
+  assert.equal(exact.needed_minutes_per_day, 60, "420 min over Oct 4 to Oct 10, 7 days");
+  assert.equal(exact.projected_finish, "2026-10-10");
+  assert.equal(exact.health, "on_track", "its pace is exactly what it needs");
+  assert.equal(exact.slack_days, 0);
+  // A day less time to the due date: the same 7 days end a day late.
+  const behind = computeForecast(input({ ...base, project: { ...base.project, target_date: "2026-10-09" }, sessions: mk(3, 60) }));
   assert.equal(behind.health, "behind");
-  assert.equal(behind.projected_finish, "2026-10-11");
+  assert.equal(behind.projected_finish, "2026-10-10");
   assert.equal(behind.slack_days, -1);
+  // Work that fits in today finishes today (no days of work after today's); no work left is today too.
+  const small = computeForecast(input({ ...base, items: items.map((it, i) => (i < 9 ? { ...it, is_done: true } : it)), sessions: mk(3, 60) }));
+  assert.equal(small.projected_finish, "2026-10-04", "60 min left at 60 a day is one day: today");
   // Same but a far target → on track.
   const onTrack = computeForecast(input({ ...base, project: { ...base.project, target_date: "2026-12-31" }, sessions: mk(3, 60) }));
   assert.equal(onTrack.health, "on_track");
@@ -882,14 +893,14 @@ test("sections: a running clock walks planned_start order, leaves gaps between s
   const a = laneOf(forecast, "sec-a");
   assert.deepEqual(
     [a.planned_start, a.planned_end, a.units_left, a.work_left_minutes, a.projected_end, a.health, a.health_basis],
-    ["2026-10-04", "2026-10-10", 600, 60, "2026-10-14", "behind", "time"],
-    "starts today, 60 min ÷ 6 = 10 days → Oct 14, past Oct 10"
+    ["2026-10-04", "2026-10-10", 600, 60, "2026-10-13", "behind", "time"],
+    "starts today, 60 min ÷ 6 = 10 days, today the first: Oct 4 to Oct 13, past Oct 10 (Pace fixes FR1: the start day counts, as the project's finish does)"
   );
   const b = laneOf(forecast, "sec-b");
-  assert.deepEqual([b.projected_end, b.health, b.health_basis], ["2026-10-24", "on_track", "time"], "the clock is Oct 14 but B starts at its planned Oct 19: 5 more days");
+  assert.deepEqual([b.projected_end, b.health, b.health_basis], ["2026-10-23", "on_track", "time"], "the clock is Oct 14 (the day after A's last day) but B starts at its planned Oct 19: 5 days, Oct 19 to Oct 23");
   const c = laneOf(forecast, "sec-c");
   assert.equal(c.work_left_minutes, 12, "its unit work 6 min plus the unit-less task's estimate 6 min");
-  assert.deepEqual([c.units_left, c.projected_end, c.health], [60, "2026-12-02", "on_track"], "starts Nov 30 (gap), 12 ÷ 6 = 2 days");
+  assert.deepEqual([c.units_left, c.projected_end, c.health], [60, "2026-12-01", "on_track"], "starts Nov 30 (gap), 12 ÷ 6 = 2 days: Nov 30 and Dec 1");
   const d = laneOf(forecast, "sec-d");
   assert.deepEqual([d.units_left, d.projected_end, d.health, d.health_basis], [0, null, null, "rows"], "no unit work left → row count, and it doesn't move the clock");
 });
@@ -909,7 +920,7 @@ test("sections: a break still going on → no time call (FR1); fewer than 3 coun
   const few = computeForecast(lanes({ sessions: [session({ id: "only", session_date: "2026-10-04", minutes: 60 })] }));
   const fewA = laneOf(few, "sec-a");
   assert.deepEqual([fewA.health, fewA.health_basis], [null, "rows"], "1 counted sitting: not enough for a time call");
-  assert.equal(fewA.projected_end, "2026-10-05", "the projection is still returned (E1: 60 min ÷ 60 a day over 1 day = 1 day)");
+  assert.equal(fewA.projected_end, "2026-10-04", "the projection is still returned (E1: 60 min ÷ 60 a day over 1 day = 1 day: today)");
   const excluded = computeForecast(lanes({ sessions: [1, 2, 3].map((n) => session({ id: `x${n}`, session_date: "2026-10-04", minutes: 28, exclude_from_stats: true })) }));
   assert.equal(laneOf(excluded, "sec-a").health_basis, "rows", "excluded sittings are not counted");
 
@@ -939,7 +950,25 @@ test("sections: finished lanes, lanes without a planned end, and sections with n
   const open = laneOf(forecast, "sec-open");
   assert.deepEqual([open.health, open.health_basis], [null, "rows"], "no planned end → nothing to compare against");
   assert.deepEqual([laneOf(forecast, "sec-empty").units_left, laneOf(forecast, "sec-empty").health_basis], [0, "rows"]);
-  assert.equal(laneOf(forecast, "sec-b").projected_end, "2026-10-24", "a finished lane doesn't hold the clock back");
+  assert.equal(laneOf(forecast, "sec-b").projected_end, "2026-10-23", "a finished lane doesn't hold the clock back");
+});
+
+test("sections (Pace fixes FR1): a lane counts days like the project: exactly enough days to its planned end is on track, one day short is behind", () => {
+  // Lane A is Oct 4 to Oct 10, seven days, today the first; cadence 6 a day (31 plan minutes are 42 at your speed here, 32 are 43).
+  const exact = computeForecast(lanes({ tasks: lanes().tasks.map((entry) => (entry.id === "tA" ? { ...entry, estimated_minutes: 31 } : entry)) }));
+  const a = laneOf(exact, "sec-a");
+  assert.deepEqual([a.work_left_minutes, a.projected_end, a.health], [42, "2026-10-10", "on_track"], "42 min ÷ 6 = 7 days: Oct 4 to Oct 10");
+  const late = computeForecast(lanes({ tasks: lanes().tasks.map((entry) => (entry.id === "tA" ? { ...entry, estimated_minutes: 32 } : entry)) }));
+  assert.deepEqual([laneOf(late, "sec-a").projected_end, laneOf(late, "sec-a").health], ["2026-10-11", "behind"], "43 min ÷ 6 = 8 days: a day past the planned end");
+  // The next lane starts the day after the last day of the one before: Oct 4 to Oct 10, then its own days of work.
+  const chain = computeForecast(lanes({
+    sections: [{ id: "x1", planned_start: "2026-10-04", planned_end: "2026-10-20" }, { id: "x2", planned_start: "2026-10-05", planned_end: "2026-10-30" }],
+    tasks: [task("t1", { unit_count: 600, work_type: "sc", estimated_minutes: 31, section_id: "x1" }), task("t2", { unit_count: 600, work_type: "sc", estimated_minutes: 31, section_id: "x2" }), task("tRows", { status: "Done" })],
+  }));
+  const [x1, x2] = [laneOf(chain, "x1"), laneOf(chain, "x2")];
+  const days = Math.ceil(x2.work_left_minutes / chain.cadence_minutes_per_day - 1e-9);
+  const dayAfter = new Date(Date.parse(`${x1.projected_end}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  assert.equal(x2.projected_end, new Date(Date.parse(`${dayAfter}T00:00:00Z`) + (days - 1) * 86400000).toISOString().slice(0, 10), `${days} days starting the day after ${x1.projected_end}`);
 });
 
 test("no target: needed, available days and size fit are null, health reads no_target, lanes still project", () => {

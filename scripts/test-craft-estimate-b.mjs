@@ -514,7 +514,10 @@ await test("pace fixes 4: spare minutes go to the soonest due project; a project
     { id: "late", due: "2026-12-01", need: 100, work: 300, days: 1 },
     { id: "b", due: "2026-12-10", need: 50, work: 450, days: 10 },
   ], today, 120);
-  assert.equal(late.get("late").today, 100, "its own need on its due day (today)");
+  // FR1 (B1): it needs 300 by the end of today (its due day, 100 a day was only its first-day pace), so it asks for what is left, not its fixed
+  // 100: a project behind its own pace asks for the catch-up rate before later projects take theirs.
+  assert.equal(late.get("late").today, 120, "behind its own pace on its due day: all it can have, before the next one's own minutes");
+  assert.equal(late.get("b").today, 0);
 });
 
 await test("pace fixes 4: one project alone: Fits when its work runs out 3 or more days early, Tight within 2 days of the due date (the due date included), Short after it", () => {
@@ -527,6 +530,107 @@ await test("pace fixes 4: one project alone: Fits when its work runs out 3 or mo
   assert.equal(one(100).projects[0].line, "Fits, at your speed · finish about Dec 7.", "alone it isn't 'with time shared'");
   assert.equal(one(40).projects[0].state, "short");
   assert.deepEqual([one(100).chip?.label, one(75).chip?.label, one(40).chip?.label], ["Fits", "Tight", "Short"]);
+});
+
+// ── Pace fixes, fix round 1 (Baseline 989dd225): a third project, the horizon, and one way of counting days ──
+
+const addDay = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+
+await test("pace fixes FR1 (B1): the 12/1 screen plus a third project due Dec 31 (186 min, 6 a day): every due date passes the cumulative check, so nobody is Short and there is no banner", () => {
+  const you = 114.6;
+  // The task's rule: for each due date, the work of every project due by then <= your minutes a day x days to that date.
+  assert.ok(1051 <= you * 18 && 1051 + 1450 <= you * 22 && 1051 + 1450 + 186 <= you * 31, "the cumulative check passes");
+  for (const [work, hatNeed] of [[186, 6], [620, 20]]) {
+    const s = share([
+      entry("mom", "Mom's One Row Scarf", mom()), entry("sophie", "Sophie Hood", sophie()),
+      entry("hat", "Hat", fake({ need: hatNeed, due: "2026-12-31", work, days: 31 })),
+    ], "2026-12-01");
+    assert.deepEqual(s.projects.map((p) => [p.name, p.state === "short" ? "short" : "fits", p.finish <= p.due]), [["Mom's One Row Scarf", "fits", true], ["Sophie Hood", "fits", true], ["Hat", "fits", true]], `Hat ${work} min`);
+    assert.equal(s.warn, null, `no 'not all 3' banner (Hat ${work} min)`);
+    assert.notEqual(s.chip?.label, "Short");
+    assert.equal(s.projects[1].finish, "2026-12-22", "Sophie still finishes on her due date");
+  }
+});
+
+await test("pace fixes FR1 (B1): 900 / 1,000 / 900 min due day 10 / 20 / 30 at 100 a day (1,900 <= 2,000 and 2,800 <= 3,000): all finish by their due dates", () => {
+  const sim = need(shared, "simulateShared");
+  const today = "2026-12-01";
+  const ps = [{ id: "p1", due: addDay(today, 9), need: 90, work: 900, days: 10 }, { id: "p2", due: addDay(today, 19), need: 50, work: 1000, days: 20 }, { id: "p3", due: addDay(today, 29), need: 30, work: 900, days: 30 }];
+  const r = sim(ps, today, 100);
+  assert.deepEqual(ps.map((p) => [p.id, r.get(p.id).finish <= p.due]), [["p1", true], ["p2", true], ["p3", true]]);
+  // With less time it is really short: 1,900 min by day 20 needs 95 a day, so at 90 the second one runs out late.
+  const tight = sim(ps, today, 90);
+  assert.ok(tight.get("p2").finish > ps[1].due, "1,900 min by day 20 needs 95 a day: at 90 the second one is late");
+});
+
+await test("pace fixes FR1 (B1): the due-date rule holds for any number of projects: whenever the cumulative check passes, no project is Short (seeded random sets of 2 to 6)", () => {
+  const sim = need(shared, "simulateShared");
+  const today = "2026-12-01";
+  let seed = 20261201;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+  let checked = 0;
+  for (let round = 0; round < 3000; round += 1) {
+    const n = 2 + Math.floor(rand() * 5);
+    const you = 20 + Math.floor(rand() * 180);
+    const ps = Array.from({ length: n }, (_, i) => {
+      const days = 1 + Math.floor(rand() * 60);
+      return { id: `p${i}`, days, due: addDay(today, days - 1), work: Math.floor(rand() * you * days * 0.9) + 1 };
+    }).sort((a, b) => a.due.localeCompare(b.due)).map((p) => ({ ...p, need: p.work / p.days }));
+    // The cumulative check, soonest due first.
+    let sum = 0, passes = true;
+    for (const p of ps) { sum += p.work; if (sum > you * p.days + 1e-9) passes = false; }
+    if (!passes) continue;
+    checked += 1;
+    const r = sim(ps, today, you);
+    for (const p of ps) assert.ok(r.get(p.id).finish !== null && r.get(p.id).finish <= p.due, `round ${round}: ${p.id} (${p.work} min by day ${p.days}) with you ${you}: ${JSON.stringify(ps.map((q) => [q.work, q.days]))}`);
+  }
+  assert.ok(checked > 200, `only ${checked} sets passed the check`);
+});
+
+await test("pace fixes FR1 (horizon): a project not finished within the walk is Short only when the walk passed its due date (due 2040-12-01, 10,000 min at 2 a day: it fits)", () => {
+  const today = "2026-12-01";
+  const days = Math.round((Date.parse("2040-12-01") - Date.parse(today)) / 86400000) + 1;
+  const s = share([entry("far", "Blanket", fake({ need: 10000 / days, due: "2040-12-01", work: 10000, days, sittings: tenDays(2) }))], today);
+  const [line] = s.projects;
+  assert.notEqual(line.state, "short", line.line);
+  assert.equal(s.warn, null, "no 'there isn't time' banner");
+  assert.notEqual(s.chip?.label, "Short");
+  assert.ok(line.finish > "2040-01-01" && line.finish <= "2040-12-01", `it runs out on day 5,000: ${line.finish}`);
+  // Really short far away still says so: 10,000 min at 2 a day against a due date 4,000 days out runs out after it.
+  const nearer = share([entry("far", "Blanket", fake({ need: 10000 / 4001, due: addDay(today, 4000), work: 10000, days: 4001, sittings: tenDays(2) }))], today);
+  assert.equal(nearer.projects[0].state, "short");
+  // Where the walk stops before the due date, nobody is called Short for it.
+  const sim = need(shared, "simulateShared");
+  const beyond = sim([{ id: "x", due: "2300-01-01", need: 1, work: 1e9, days: 100000 }], today, 2).get("x");
+  assert.equal(beyond.finish, null);
+  assert.ok(beyond.checked_to < "2300-01-01", "it says how far it walked");
+  const unknown = share([entry("x", "Very far", fake({ need: 1, due: "2300-01-01", work: 1e9, days: 100000, sittings: tenDays(2) }))], today);
+  assert.notEqual(unknown.projects[0].state, "short");
+  assert.equal(unknown.warn, null);
+});
+
+await test("pace fixes FR1 (day counting): one project alone shows the same finish date on This project and on All projects (today counts as a working day on both)", () => {
+  const today = "2026-12-01";
+  const one = ({ rows, target, done, minutes }) => {
+    const items = [], rowList = [];
+    for (let r = 1; r <= rows; r += 1) {
+      items.push({ id: `r${r}`, task_id: "t", is_done: r <= done, unit_count: 30, work_type: "knit", craft_part_id: "p", craft_row: r });
+      rowList.push({ item_id: `r${r}`, part_id: "p", row: r, is_done: r <= done, completed_at: null });
+    }
+    const per = Math.floor(done / 3);
+    const sessions = [0, 1, 2].map((i) => ({ id: `s${i}`, task_id: "t", session_date: addDay(today, -i), minutes, exclude_from_stats: false, item_ids: items.slice(i * per, (i + 1) * per).map((item) => item.id), in_progress_item_ids: [], extra_units: null, extra_work_type: null }));
+    return { pace: { project: { unit_label: "stitches", target_date: target, pace_settings: null }, sections: [], tasks: [{ id: "t", status: "In Progress", estimated_minutes: Math.round((rows * 30 * 9.95) / 60), unit_count: null, work_type: "knit", is_sample: false, section_id: null }], items, sessions, today, otherProjectRates: [] },
+      parts: [{ id: "p", name: "P", sort_order: 0, row_word: "row", total_rows: rows }], rows: rowList, active_part_id: "p" };
+  };
+  for (const input of [{ rows: 300, target: "2026-12-30", done: 30, minutes: 60 }, { rows: 300, target: "2027-01-30", done: 30, minutes: 60 }, { rows: 200, target: "2026-12-20", done: 60, minutes: 45 }, { rows: 400, target: "2027-03-01", done: 90, minutes: 80 }]) {
+    const e = est(one(input));
+    const s = share([entry("p", "P", e)], today);
+    assert.ok(e.finish.ready && e.finish.date, "a finish date to compare");
+    assert.equal(s.projects[0].finish, e.finish.date, `${JSON.stringify(input)}: This project ${e.finish.date}, All projects ${s.projects[0].finish}`);
+    // The work runs out on the last day it is worked: today plus the days of work minus one (540 min at 60 a day is Dec 9, never Dec 10).
+    const days = Math.ceil(e.work_left_minutes / e.forecast.cadence_minutes_per_day - 1e-9);
+    assert.equal(e.finish.date, addDay(today, Math.max(0, days - 1)));
+  }
 });
 
 await test("pace fixes 1: the Pace header chip follows the tab: the project's own on This project, the worst project's on All projects; Past due is its own state", () => {
@@ -566,9 +670,9 @@ await test("pace fixes 1/4: All projects tab shows the note, the labelled rows c
 
 await test("pace fixes 5: the This project Finish fact reads 'at this project's pace' and 'with time shared' when the project shares time; unchanged when it doesn't", () => {
   const s = screen1201();
-  const facts = [{ key: "left", label: "Left", strong: "300 rows", small: "x" }, { key: "finish", label: "Finish", strong: "About Sat, Dec 19", small: "3 days early." }];
+  const facts = [{ key: "left", label: "Left", strong: "300 rows", small: "x" }, { key: "finish", label: "Finish", strong: "About Fri, Dec 18", small: "4 days early." }];
   const out = need(shared, "finishFactWithShared")(facts, s, "sophie");
-  assert.deepEqual(out[1], { key: "finish", label: "Finish", strong: "About Sat, Dec 19 at this project's pace", small: "3 days early. About Tue, Dec 22 with time shared (the due date)." });
+  assert.deepEqual(out[1], { key: "finish", label: "Finish", strong: "About Fri, Dec 18 at this project's pace", small: "4 days early. About Tue, Dec 22 with time shared (the due date)." });
   assert.deepEqual(out[0], facts[0]);
   const fn = need(shared, "finishFactWithShared");
   assert.deepEqual(fn(facts, s, "nobody"), facts, "not in the shared time");

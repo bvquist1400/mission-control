@@ -718,7 +718,7 @@ etest("FR1 P2-2 (Codex P1): every row ticked with finishing left is not 'All don
   assert.equal(e.front.line, "Every row is ticked; about 120 min of finishing left.");
   assert.deepEqual(e.sheet.tiles[0], { label: "Needed", value: "60", unit: "min a day", sub: "finishing, by Mon, Nov 23" });
   assert.notEqual(e.sheet.facts.find((f) => f.key === "finish").strong, "Done");
-  assert.equal(e.finish.date, "2026-12-04");
+  assert.equal(e.finish.date, "2026-12-03", "pace fixes FR1: today counts as a working day, so one day earlier than the old today + N");
   // With nothing left at all it is All done.
   const all = est(craft({ parts: [{ id: "p1", name: "Scarf", rows: 3, stitches: () => 30, planSec: 10 }], target: "2026-11-23", finishingMinutes: 0, sessions, done }));
   assert.deepEqual([all.chip.kind, all.sheet.facts.find((f) => f.key === "finish").strong], ["done", "Done"]);
@@ -941,7 +941,7 @@ etest("pace fixes 3: unequal rows keep both counts, each labelled: 19-style targ
   assert.match(e.sheet.tiles[0].sub, /, set this morning$/);
 });
 
-etest("pace fixes 5: the finish date is today plus work left ÷ this project's own cadence, so more minutes a day means an earlier date", () => {
+etest("pace fixes 5: the finish date is today plus the days of work minus one (today is a working day) at this project's own cadence, so more minutes a day means an earlier date", () => {
   const build = (minutes) => {
     const sessions = [], done = {};
     let row = 1;
@@ -958,7 +958,7 @@ etest("pace fixes 5: the finish date is today plus work left ÷ this project's o
   for (const [name, e, minutes] of [["83 min a day", slow, 83], ["115 min a day", fast, 115]]) {
     assert.equal(e.forecast.cadence_minutes_per_day, minutes, name);
     const days = Math.ceil(e.work_left_minutes / minutes - 1e-9);
-    assert.equal(e.finish.date, new Date(Date.parse(`2026-11-29T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10), `${name}: today + ceil(${e.work_left_minutes} ÷ ${minutes})`);
+    assert.equal(e.finish.date, new Date(Date.parse(`2026-11-29T00:00:00Z`) + (days - 1) * 86400000).toISOString().slice(0, 10), `${name}: today + ceil(${e.work_left_minutes} ÷ ${minutes}) - 1`);
   }
   assert.ok(fast.finish.date < slow.finish.date, `${fast.finish.date} < ${slow.finish.date}`);
   assert.equal(slow.available_days, 22, "11/29 to 12/20, both days counting");

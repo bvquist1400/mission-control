@@ -1068,11 +1068,11 @@ try {
     assert.deepEqual(f.sections.map((entry) => entry.section_id), [bodySection.id, finishSection.id]);
     const body = f.sections[0];
     assert.deepEqual([body.planned_start, body.planned_end, body.units_left, body.health_basis], ["2026-10-19", "2026-11-29", 1000, "time"]);
-    // 3 × 28 min ÷ 14 days = 6 min a day: body (100 min) starts at its planned Oct 19 and takes 17 days;
-    // finishing (100 min) starts at its planned Nov 30 and takes 17 days, past Dec 5.
-    assert.deepEqual([body.projected_end, body.health], ["2026-11-05", "on_track"]);
+    // 3 × 28 min ÷ 14 days = 6 min a day: body (100 min) starts at its planned Oct 19 and takes 17 days (the start day counts: Oct 19 to Nov 4);
+    // finishing (100 min) starts at its planned Nov 30 and takes 17 days (Nov 30 to Dec 16), past Dec 5. (Pace fixes FR1: both were a day later before.)
+    assert.deepEqual([body.projected_end, body.health], ["2026-11-04", "on_track"]);
     const finishing = f.sections[1];
-    assert.deepEqual([finishing.projected_end, finishing.health, finishing.health_basis], ["2026-12-17", "behind", "time"]);
+    assert.deepEqual([finishing.projected_end, finishing.health, finishing.health_basis], ["2026-12-16", "behind", "time"]);
     const widths = f.size_fit.widths;
     assert.equal(widths.at(-1).size, 195);
     assert.equal(widths.at(-1).length, 43.3, "195 ÷ 18 × 4 in");
