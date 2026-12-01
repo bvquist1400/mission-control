@@ -43,7 +43,17 @@ import type {
   LaunchSourceSnapshot,
 } from '../lib/launch-metrics/types';
 
-type Row<T extends keyof Database['public']['Tables']> = Database['public']['Tables'][T]['Row'];
+/**
+ * The stored columns of a table. Newer Supabase generators also list a
+ * PostgREST computed field (e.g. `tasks.famcal_eligible`, migration 060) in the
+ * generated `Row`; it is only returned when selected by name, never by `*`, so
+ * the domain interfaces must not carry it. Older generator output has no
+ * `ComputedFields` key at all, and this still works there.
+ */
+type Row<T extends keyof Database['public']['Tables']> = Omit<
+  Database['public']['Tables'][T]['Row'],
+  Database['public']['Tables'][T] extends { ComputedFields: infer C extends PropertyKey } ? C : never
+>;
 
 /** Resolves to `true` only when both key sets are identical; otherwise the offending keys. */
 type KeysMatch<Hand, DbRow> = [Exclude<keyof DbRow, keyof Hand>, Exclude<keyof Hand, keyof DbRow>] extends [

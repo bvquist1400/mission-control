@@ -108,7 +108,7 @@ export async function runLaunchSync(
         const summary = await fetchAppDbSummary(env.appDb as AppDbConfig, fetchImpl, now);
         const asOf = etDate(now);
         await store.upsertDaily(appDbDailyRows(summary, asOf));
-        await store.upsertSnapshot('app_db', asOf, now.toISOString(), summary as unknown as Json);
+        await store.upsertSnapshot('app_db', asOf, now.toISOString(), summary as unknown as NonNullable<Json>);
       })
     : 'not_configured';
 
@@ -126,7 +126,7 @@ export async function runLaunchSync(
           const now = deps.now();
           const result = await fetchSearchConsoleMetrics(env.searchConsole as SearchConsoleConfig, fetchImpl, now);
           await store.upsertDaily(result.rows);
-          await store.upsertSnapshot('search_console', result.topLists.until, now.toISOString(), result.topLists as unknown as Json);
+          await store.upsertSnapshot('search_console', result.topLists.until, now.toISOString(), result.topLists as unknown as NonNullable<Json>);
         })
       : 'not_configured';
 

@@ -150,7 +150,7 @@ export async function createRegisteredMcpClient(input: {
     response_types: ['code'],
     token_endpoint_auth_method: 'none',
     scope: input.scope,
-    metadata: metadata as Json,
+    metadata: metadata as NonNullable<Json>,
     created_at: nowIso,
   };
 

@@ -65,7 +65,7 @@ export interface LaunchStore {
   insertRun(run: { trigger: LaunchRunTrigger; kind: LaunchRunKind; started_at: string }): Promise<string>;
   finishRun(id: string, result: { status: LaunchRunStatus; sources: Record<string, string>; finished_at: string }): Promise<void>;
   upsertDaily(rows: DailyMetricInput[]): Promise<void>;
-  upsertSnapshot(source: LaunchSnapshotSource, asOfDate: string, capturedAt: string, payload: Json): Promise<void>;
+  upsertSnapshot(source: LaunchSnapshotSource, asOfDate: string, capturedAt: string, payload: NonNullable<Json>): Promise<void>;
   findAlertTask(externalSourceId: string): Promise<AlertTask | null>;
   /** Returns null when another run created it first (unique external id). */
   createAlertTask(task: NewAlertTask): Promise<AlertTask | null>;
