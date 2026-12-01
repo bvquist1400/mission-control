@@ -960,15 +960,18 @@ test("sections (Pace fixes FR1): a lane counts days like the project: exactly en
   assert.deepEqual([a.work_left_minutes, a.projected_end, a.health], [42, "2026-10-10", "on_track"], "42 min ÷ 6 = 7 days: Oct 4 to Oct 10");
   const late = computeForecast(lanes({ tasks: lanes().tasks.map((entry) => (entry.id === "tA" ? { ...entry, estimated_minutes: 32 } : entry)) }));
   assert.deepEqual([laneOf(late, "sec-a").projected_end, laneOf(late, "sec-a").health], ["2026-10-11", "behind"], "43 min ÷ 6 = 8 days: a day past the planned end");
-  // The next lane starts the day after the last day of the one before: Oct 4 to Oct 10, then its own days of work.
+  // FR4 ("Same day"): the next lane takes the minutes left of the day the one before ended on (it was pinned to start the day after,
+  // whole-day lanes), so two lanes released by then end where one division of all the work does: Oct 4 + ceil(all ÷ cadence) - 1.
   const chain = computeForecast(lanes({
     sections: [{ id: "x1", planned_start: "2026-10-04", planned_end: "2026-10-20" }, { id: "x2", planned_start: "2026-10-05", planned_end: "2026-10-30" }],
     tasks: [task("t1", { unit_count: 600, work_type: "sc", estimated_minutes: 31, section_id: "x1" }), task("t2", { unit_count: 600, work_type: "sc", estimated_minutes: 31, section_id: "x2" }), task("tRows", { status: "Done" })],
   }));
   const [x1, x2] = [laneOf(chain, "x1"), laneOf(chain, "x2")];
-  const days = Math.ceil(x2.work_left_minutes / chain.cadence_minutes_per_day - 1e-9);
-  const dayAfter = new Date(Date.parse(`${x1.projected_end}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
-  assert.equal(x2.projected_end, new Date(Date.parse(`${dayAfter}T00:00:00Z`) + (days - 1) * 86400000).toISOString().slice(0, 10), `${days} days starting the day after ${x1.projected_end}`);
+  const cad = chain.cadence_minutes_per_day;
+  const endAfter = (minutes) => new Date(Date.parse("2026-10-04T00:00:00Z") + (Math.ceil(minutes / cad - 1e-9) - 1) * 86400000).toISOString().slice(0, 10);
+  assert.equal(x1.projected_end, endAfter(x1.work_left_minutes));
+  assert.equal(x2.projected_end, endAfter(x1.work_left_minutes + x2.work_left_minutes), "the same day-by-day clock: one division of all the work");
+  assert.equal(chain.projected_finish, x2.projected_end);
 });
 
 test("finish (Pace fixes FR2/FR3): the date comes from the exact minutes and speed (never the rounded ones shown), just below, at and above every whole day", () => {
@@ -1062,6 +1065,48 @@ test("lanes (Pace fixes FR3): work that can start today (no section, or a sectio
     sessions, sections: [{ id: "A", planned_start: day(2), planned_end: day(4) }, { id: "B", planned_start: day(2), planned_end: day(4) }], project: { unit_label: "x", target_date: day(4), pace_settings: null } }));
   assert.deepEqual(tiny.sections.map((x) => x.projected_end), [day(2), day(3)], "no overlap: the next lane starts the day after");
   assert.equal(tiny.projected_finish, day(3));
+});
+
+test("lanes (Pace fixes FR4, Brent 12/1 'Same day'): a lane that ends part way through a day leaves the rest of it to the next lane, if released", () => {
+  const { walkLanes } = pace;
+  const D = (n) => new Date(Date.parse("2026-12-01T00:00:00Z") + (n - 1) * 86400000).toISOString().slice(0, 10);
+  const walk = (lanes, cadence = 60) => walkLanes(lanes.map(([release, minutes], i) => ({ section_id: `l${i}`, release: D(release), minutes })), D(1), cadence);
+  const endsOf = (lanes, cadence) => { const w = walk(lanes, cadence); return [...w.ends.values(), w.finish]; };
+  // Two 90-minute sections at 60 a day from today: 180 min is 3 days, Dec 3 (whole-day lanes said Dec 4); the first ends Dec 2.
+  assert.deepEqual(endsOf([[1, 90], [1, 90]]), [D(2), D(3), D(3)]);
+  // 0.4 min on Dec 3, then 60: 60.4 does not fit in a day, so Dec 3 then Dec 4; 0.4 then 59 fit in the one day.
+  assert.deepEqual(endsOf([[3, 0.4], [3, 60]]), [D(3), D(4), D(4)]);
+  assert.deepEqual(endsOf([[3, 0.4], [3, 59]]), [D(3), D(3), D(3)]);
+  assert.deepEqual(endsOf([[3, 0.4], [3, 59.6]]), [D(3), D(3), D(3)], "exactly a day");
+  // A gap: 120 min from Dec 3, 180 from Dec 10: Dec 4, then Dec 10 to 12. A lane not released leaves the rest of the day unused.
+  assert.deepEqual(endsOf([[3, 120], [10, 180]]), [D(4), D(12), D(12)]);
+  assert.deepEqual(endsOf([[1, 30], [4, 30]]), [D(1), D(4), D(4)], "30 on Dec 1, the next lane's release is Dec 4: not Dec 1 or 2");
+  // One project alone, no gaps (every lane released by the time the one before ends): first day + ceil(all work ÷ cadence) - 1.
+  for (const [cadence, minutes] of [[60, [90, 90, 90]], [7.3, [1, 20.5, 33.3, 0.4]], [60, [60, 60, 60]], [60, [60, 0.4]], [0.01, [0.05, 0.07]]]) {
+    const total = minutes.reduce((a, b) => a + b, 0);
+    const w = walk(minutes.map((m) => [1, m]), cadence);
+    assert.equal(w.finish, D(Math.ceil(total / cadence - 1e-6)), `${minutes} at ${cadence}`);
+  }
+  // Exact multiples are not pushed a day by float dust; no lane ends before it starts or before the one before it.
+  assert.equal(walk([[1, 0.1], [1, 0.2], [1, 59.7], [1, 60]]).finish, D(2));
+  const mixed = walk([[1, 100], [2, 0.0000001], [5, 30], [5, 30], [6, 61]]);
+  const ends = [...mixed.ends.values()];
+  assert.ok(ends.every((end, i) => i === 0 || end >= ends[i - 1]), ends.join());
+  assert.equal(walk([[1, 10]], 0), null, "no cadence, nothing can be timed");
+  // The forecast: two 90-minute sections from today at 60 a day, a part-day section, and the same day for both tabs' source.
+  const sessions = [0, 1, 2].map((i) => session({ task_id: "t", minutes: 60, item_ids: [`i${i}`], session_date: `2026-10-0${4 - i}` }));
+  const day = (n) => new Date(Date.parse("2026-10-04T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+  const base = [0, 1, 2].map((i) => item(`i${i}`, "t", 60, null, { is_done: true }));
+  const make = (rowsOf, sections, target) => computeForecast(input({ tasks: [task("t", { work_type: "sc", status: "Done" }), ...rowsOf.map(([id, , section]) => task(id, { work_type: "sc", section_id: section }))],
+    items: [...base, ...rowsOf.map(([id, units]) => item(`${id}0`, id, units, null))], sessions, sections, project: { unit_label: "x", target_date: target, pace_settings: null } }));
+  const two = make([["a", 90, "A"], ["b", 90, "B"]], [{ id: "A", planned_start: day(0), planned_end: day(4) }, { id: "B", planned_start: day(0), planned_end: day(4) }], day(4));
+  assert.deepEqual(two.sections.map((x) => x.projected_end), [day(1), day(2)]);
+  assert.equal(two.projected_finish, day(2), "Oct 4 + 3 days of work - 1");
+  const part = make([["a", 1, "A"], ["b", 59, "B"]], [{ id: "A", planned_start: day(2), planned_end: day(4) }, { id: "B", planned_start: day(2), planned_end: day(4) }], day(4));
+  assert.deepEqual(part.sections.map((x) => x.projected_end), [day(2), day(2)], "1 + 59 min are one day of 60");
+  const gap = make([["a", 120, "A"], ["b", 180, "B"]], [{ id: "A", planned_start: day(2), planned_end: day(4) }, { id: "B", planned_start: day(9), planned_end: day(12) }], day(12));
+  assert.equal(gap.projected_finish, day(11), "the last lane's end: Oct 13 to 15");
+  assert.equal(gap.health, "on_track");
 });
 
 test("no target: needed, available days and size fit are null, health reads no_target, lanes still project", () => {

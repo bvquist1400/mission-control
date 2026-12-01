@@ -918,9 +918,20 @@ await test("pace fixes FR3: a project's lanes in the shared walk: a gap between 
   assert.ok(r.get("other").schedule.some((run) => run.minutes === 60 && run.from <= dayOf(5) && run.to >= dayOf(9)), "while the project has no lane released, the other one has the whole day");
   const alone = sim([{ ...one }], today, 60);
   assert.equal(alone.get("one").finish, dayOf(10));
-  // The 40 left of Dec 2 is not used by lane B (not released): one project alone with two released lanes of 30 min finishes on the second day, not the first.
+  // FR4 (Brent 12/1, "Same day"): two released lanes of 30 min fit in one day of 60 (this was pinned as Dec 2, whole-day lanes). The first lane's
+  // spare minutes go to the next lane that day; a lane that is not released yet leaves the rest of the day to the other projects.
   const two = sim([{ id: "t", due: dayOf(5), work: 60, need: 12, days: 5, lanes: [{ release: today, minutes: 30 }, { release: today, minutes: 30 }] }], today, 60);
-  assert.equal(two.get("t").finish, dayOf(2), "a lane takes at least one working day; the next starts the day after");
+  assert.equal(two.get("t").finish, dayOf(1), "30 + 30 is one day of 60");
+  const day = (lanes, you = 60) => sim([{ id: "t", due: dayOf(9), work: lanes.reduce((a, [, m]) => a + m, 0), need: 100, days: 9, lanes: lanes.map(([d, minutes]) => ({ release: dayOf(d), minutes })) }], today, you).get("t").finish;
+  assert.equal(day([[1, 90], [1, 90]]), dayOf(3), "two 90-minute sections at 60 a day: Dec 3, not Dec 4");
+  assert.equal(day([[3, 0.4], [3, 60]]), dayOf(4), "0.4 + 60 is more than a day");
+  assert.equal(day([[3, 0.4], [3, 59]]), dayOf(3), "0.4 + 59 is one day");
+  assert.equal(day([[3, 120], [10, 180]]), dayOf(12), "a gap before the second lane: its release, Dec 10, 11 and 12");
+  assert.equal(day([[1, 30], [4, 30]]), dayOf(4), "the second lane is not released on Dec 1: the rest of the day is not used");
+  // The spare minutes of a day with a lane not yet released go to another project.
+  const shareDay = sim([{ id: "one", due: dayOf(9), work: 60, need: 100, days: 9, lanes: [{ release: today, minutes: 30 }, { release: dayOf(4), minutes: 30 }] }, { id: "other", due: dayOf(20), work: 600, need: 30, days: 20 }], today, 60);
+  assert.equal(shareDay.get("other").today, 30, "30 of the day's 60 go to the other project");
+  assert.equal(shareDay.get("one").finish, dayOf(4));
 });
 
 await test("pace fixes FR3: the 12/1 screen from the exact numbers (Mom 1,051 min over 18 days, Sophie 1,450 over 22, you 114.6): the same screen, and the note keeps every run (never reads a middle run as 'from then on')", () => {
@@ -943,7 +954,7 @@ await test("pace fixes FR3: one project alone, 1,500 random projects (cadence, w
   let seed = 3312012;
   const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
   const pick = (n) => Math.floor(rand() * n);
-  let compared = 0, gaps = 0, unsectioned = 0, behindCount = 0;
+  let compared = 0, gaps = 0, unsectioned = 0, behindCount = 0, divisions = 0;
   for (let round = 0; round < 1500; round += 1) {
     const sittings = [[0, 20 + pick(100) + (rand() < 0.5 ? 0 : Math.round(rand() * 10) / 10)], [1 + pick(3), 20 + pick(100)], [4 + pick(10), 5 + pick(100)]];
     const total = sittings.reduce((sum, [, m]) => sum + m, 0);
@@ -961,7 +972,8 @@ await test("pace fixes FR3: one project alone, 1,500 random projects (cadence, w
     if (work.length + finishing.length === 0) continue;
     const target = addDay("2026-12-01", pick(60));
     const input = fr3({ target, sittings, sections, work, finishing });
-    // The independent walk: the lanes (a section with unit rows; everything else is one lane for today), by release day, one lane a day.
+    // The independent walk: the lanes (a section with unit rows; everything else is one lane for today), by release day, a day at a time:
+    // each day has `cadence` minutes; a lane uses them until it is done and the rest of the day goes to the next lane if it is released.
     const withRows = new Set(work.filter((w) => w.section).map((w) => w.section));
     const lanes = sections.filter((x) => withRows.has(x.id)).map((x) => ({
       id: x.id, planned: x.planned_start, release: x.planned_start && x.planned_start > "2026-12-01" ? x.planned_start : "2026-12-01",
@@ -974,16 +986,26 @@ await test("pace fixes FR3: one project alone, 1,500 random projects (cadence, w
     const key = (lane) => `${lane.release}|${lane.id === null ? 1 : 0}|${lane.planned ?? "9999"}|${lane.id}`;
     lanes.sort((a, b) => (key(a) < key(b) ? -1 : 1));
     if (lanes.length > 0 && lanes[0].release > target) continue;
-    let date = "2026-12-01", finish = null;
+    let date = "2026-12-01", used = 0, finish = null, jumped = false, allWork = 0;
     const ends = new Map();
     for (const lane of lanes) {
       let left = lane.minutes;
       if (left <= 1e-6) continue;
-      if (date < lane.release) { if (lane.release > date) gaps += 1; date = lane.release; }
-      while (left > 1e-6) { left -= cadence; if (left > 1e-6) date = addDay(date, 1); }
+      allWork += left;
+      if (date < lane.release) { jumped = true; gaps += 1; date = lane.release; used = 0; }
+      while (left > 1e-6) {
+        if (cadence - used <= 1e-6) { date = addDay(date, 1); used = 0; }
+        const take = Math.min(left, cadence - used);
+        left -= take;
+        used += take;
+      }
       ends.set(lane.id, date);
       finish = date;
-      date = addDay(date, 1);
+    }
+    // No gap between lanes: the one division, first day + ceil(all the work ÷ cadence) - 1.
+    if (!jumped && lanes.length > 0) {
+      assert.equal(finish, addDay("2026-12-01", Math.ceil(allWork / cadence - 1e-6) - 1), `round ${round}: no gaps, one division`);
+      divisions += 1;
     }
     const { f, e, line } = surfaces(input);
     assert.equal(f.projected_finish, finish, `round ${round}: forecast ${f.projected_finish}, last lane ${finish}: ${JSON.stringify({ sittings, sections, work, finishing, target })}`);
@@ -997,7 +1019,7 @@ await test("pace fixes FR3: one project alone, 1,500 random projects (cadence, w
     compared += 1;
     if (behind) behindCount += 1;
   }
-  assert.ok(compared > 1000 && gaps > 100 && unsectioned > 500 && behindCount > 150, `${compared} compared, ${gaps} with a gap, ${unsectioned} with unsectioned work, ${behindCount} behind`);
+  assert.ok(compared > 1000 && gaps > 100 && unsectioned > 500 && behindCount > 150 && divisions > 300, `${divisions} no-gap divisions, ${compared} compared, ${gaps} with a gap, ${unsectioned} with unsectioned work, ${behindCount} behind`);
 });
 
 await test("pace fixes 1: the Pace header chip follows the tab: the project's own on This project, the worst project's on All projects; Past due is its own state", () => {

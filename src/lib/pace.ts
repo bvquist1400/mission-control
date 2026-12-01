@@ -933,15 +933,6 @@ export function activeDays(dates: string[], today: string): { from: string | nul
 /** Work counts as used up when this little is left (floating-point dust only: no minute or tenth of a minute is forgiven). */
 export const WORK_DUST = 1e-6;
 
-/**
- * Whole days of work at a cadence, from the exact minutes and the exact minutes a day (never the rounded ones shown on
- * screen): the dust keeps an exact multiple (540 min at 60 a day) from rounding up, and any more than that is another day
- * (Pace fixes FR3). Work that is more than dust takes at least one day.
- */
-function daysOfWork(minutes: number, cadence: number): number {
-  return Math.max(0, Math.ceil((minutes - WORK_DUST) / cadence));
-}
-
 /** One lane of a project's work (a section with unit work left, or all the work that is in none): it can start on `release`. */
 export interface WorkLane {
   /** The section's id; null for the work in no lane section (rows in no section, unit-less tasks, finishing). */
@@ -953,27 +944,44 @@ export interface WorkLane {
 }
 
 /**
- * Pace fixes FR3: the one lane walk the project's finish, its lanes' ends and the shared time all use. The lanes come in
- * `release` order; a lane with work left starts on the later of its release and the day after the lane before it ended, takes
- * whole days at the cadence (the start day counts, so N days of work end on start + N - 1; any work at all takes a day), and the
- * next lane starts the day after. The project finishes when its last lane ends. Null cadence: nothing can be timed.
+ * Pace fixes FR3 + FR4: the one lane walk the project's finish, its lanes' ends and the shared time all use. The lanes come in
+ * `release` order. Every working day has `cadence` minutes; a lane uses minutes until its work is done and what is left of that day
+ * goes to the next lane, if that lane is released (its start is on or before that day), else the rest of the day is unused and the
+ * lane starts on its release day (FR4, Brent 12/1, "Same day"). A lane's end is the day its last minute (more than float dust) is
+ * worked, so any work at all is worked on a real day, two lanes can end on the same day when both fit in it, and no lane ends before
+ * it starts or before the lane before it. The project finishes when its last lane ends: with no gaps between lanes that is the
+ * first day + ceil(all the work ÷ cadence) − 1, the one division. Null cadence: nothing can be timed.
  */
 export function walkLanes(lanes: WorkLane[], today: string, cadence: number): { ends: Map<string | null, string>; finish: string | null } | null {
   if (!(cadence > 0)) return null;
   const ends = new Map<string | null, string>();
-  let clock = today;
+  let day = today;
+  let used = 0;
   let finish: string | null = null;
   for (const lane of lanes) {
-    const start = lane.release > clock ? lane.release : clock;
-    const days = daysOfWork(lane.minutes, cadence);
-    if (days <= 0) {
+    let start = lane.release > day ? lane.release : day;
+    if (lane.minutes <= WORK_DUST) {
       ends.set(lane.section_id, start);
       continue;
     }
-    const end = addDays(start, days - 1);
+    let taken = start === day ? used : 0;
+    if (cadence - taken <= WORK_DUST) {
+      start = addDays(start, 1);
+      taken = 0;
+    }
+    const room = cadence - taken;
+    let end = start;
+    if (lane.minutes <= room + WORK_DUST) {
+      used = Math.min(cadence, taken + lane.minutes);
+    } else {
+      const rest = lane.minutes - room;
+      const more = Math.max(1, Math.ceil((rest - WORK_DUST) / cadence));
+      end = addDays(start, more);
+      used = Math.min(cadence, rest - (more - 1) * cadence);
+    }
     ends.set(lane.section_id, end);
     finish = end;
-    clock = addDays(end, 1);
+    day = end;
   }
   return { ends, finish };
 }
@@ -1193,7 +1201,7 @@ export function computeForecast(input: PaceInput): PaceForecast {
     : planCadence !== null && planCadence > NO_HISTORY_DAY_MINUTES + 1e-9);
 
   // Lane (section) projections: the ends come from the lane walk above (a section with unit work left starts at the later of
-  // its planned start and the day after the lane before it ended, and ends N - 1 days after that).
+  // its planned start and the day the lane before it ended, using the minutes left of that day, and ends on the day its last minute is worked).
   const sectionProjections = projectSections(
     input.sections,
     leftEntries,

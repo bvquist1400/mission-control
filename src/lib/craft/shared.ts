@@ -102,10 +102,9 @@ export interface SimProject {
   /** Days from its start to the due date, today and the due date both counting; null: from today. */
   days: number | null;
   /**
-   * Pace fixes FR3: its work as lanes, first to last: each can start on `release` and takes whole working days, one lane a day
-   * (a lane that ends part way through a day leaves the rest of that day to the other projects; the next lane starts the day
-   * after, as in the forecast's lane walk). A gap before a release leaves that project's minutes to the others. Without
-   * lanes the work is one lane that can start on its first available day.
+   * Pace fixes FR3 + FR4: its work as lanes, first to last: each can start on `release`. A lane uses the minutes the project is given
+   * on a day until it is done, and the rest of that day's minutes go to the next lane if it is released ("Same day"); a lane not yet
+   * released leaves the rest of the day to the other projects. Without lanes the work is one lane that can start on its first available day.
    */
   lanes?: Array<{ release: string; minutes: number }>;
   /**
@@ -140,9 +139,9 @@ const ROUNDED_NEED = 0.05;
  * whose work is used up gives its minutes to the others from the next day. A project starts on its first available day
  * (`days` counted back from its due date), and today and the due date both count (the forecast's rule). A project is done
  * when its work is used up, to floating-point dust and nothing more (the same rule as the project's own finish date: 540.4 min
- * at 60 a day is 10 days, 540 is 9). Pace fixes FR3: a project's work can be several lanes (`lanes`): it works its current lane
- * only, a lane takes whole days (the next starts the day after it ends), and a lane not yet released leaves its minutes to the
- * others; that is the forecast's lane walk (`walkLanes`), so one project alone ends on the same day as its own finish.
+ * at 60 a day is 10 days, 540 is 9). Pace fixes FR3: a project's work can be several lanes (`lanes`): its minutes go to its current
+ * lane first, a lane that ends part way through a day passes the rest of that day's minutes to the next lane if it is released (else they go
+ * to the others); that is the forecast's lane walk (`walkLanes`), so one project alone ends on the same day as its own finish.
  * A project that was given less than its own pace on earlier days (it is behind: what is left is more than its need for the days
  * to its due date) asks for the rate that finishes it by its due date (left ÷ days to it, today and the due date counting)
  * instead of its fixed need, before the later projects take theirs. That keeps the walk in step with the due-date check: when
@@ -176,13 +175,15 @@ export function simulateShared(projects: SimProject[], today: string, you: numbe
       const lanes = (project.lanes ?? [{ release: starts[i].start, minutes: project.work }])
         .filter((lane) => lane.minutes > DONE_EPS)
         .map((lane) => ({ release: lane.release, left: lane.minutes }));
-      return { project, index: i, start: starts[i].start, lanes, lane: 0, from: today, left: lanes.reduce((sum, lane) => sum + lane.left, 0), finish: null as string | null, today: 0, perDay: [] as Array<[string, number]> };
+      return { project, index: i, start: starts[i].start, lanes, lane: 0, left: lanes.reduce((sum, lane) => sum + lane.left, 0), finish: null as string | null, today: 0, perDay: [] as Array<[string, number]> };
     });
     for (const entry of state) if (entry.lanes.length === 0) entry.finish = today;
-    // What a project can work on this day: its current lane's minutes, once that lane is released and the day after the lane before it ended.
+    // What a project can work on this day: its current lane's minutes and, when that lane ends part way through the day, the next
+    // lane's too if it is released (FR4, "Same day"); a lane not yet released leaves the rest of the day to the other projects.
     const room = (entry: (typeof state)[number], date: string) => {
-      const lane = entry.lanes[entry.lane];
-      return lane && date >= lane.release && date >= entry.from ? lane.left : 0;
+      let total = 0;
+      for (let i = entry.lane; i < entry.lanes.length && entry.lanes[i].release <= date; i += 1) total += entry.lanes[i].left;
+      return total;
     };
     let checkedTo = today;
     for (let index = 0; index < limit && state.some((entry) => entry.finish === null); index += 1) {
@@ -211,15 +212,17 @@ export function simulateShared(projects: SimProject[], today: string, you: numbe
         entry.left -= give;
         entry.perDay.push([date, give]);
         if (index === 0) entry.today = give;
-        const lane = entry.lanes[entry.lane];
-        if (lane) {
-          lane.left -= give;
-          if (lane.left <= DONE_EPS) {
-            entry.lane += 1;
-            entry.from = addDays(date, 1);
-            if (entry.lane >= entry.lanes.length) entry.finish = date;
-          }
+        // The day's minutes go to the current lane first; what is left of the day when it is done goes to the next lane, if released.
+        let rest = give;
+        while (rest > 0 && entry.lane < entry.lanes.length && entry.lanes[entry.lane].release <= date) {
+          const lane = entry.lanes[entry.lane];
+          const use = Math.min(rest, lane.left);
+          lane.left -= use;
+          rest -= use;
+          if (lane.left > DONE_EPS) break;
+          entry.lane += 1;
         }
+        if (entry.finish === null && entry.lane >= entry.lanes.length) entry.finish = date;
       }
     }
     for (const entry of state) {
