@@ -971,22 +971,23 @@ test("sections (Pace fixes FR1): a lane counts days like the project: exactly en
   assert.equal(x2.projected_end, new Date(Date.parse(`${dayAfter}T00:00:00Z`) + (days - 1) * 86400000).toISOString().slice(0, 10), `${days} days starting the day after ${x1.projected_end}`);
 });
 
-test("finish (Pace fixes FR2): the date comes from the minutes and the speed as the forecast shows them, just below, at and above every whole day", () => {
+test("finish (Pace fixes FR2/FR3): the date comes from the exact minutes and speed (never the rounded ones shown), just below, at and above every whole day", () => {
   const tasks = [task("t", { work_type: "sc" })];
   const items = Array.from({ length: 12 }, (_, i) => item(`i${i}`, "t", 60, null, { is_done: i < 3 }));
   const sittings = (minutes) => [0, 1, 2].map((i) => session({ task_id: "t", minutes: minutes[i], item_ids: [`i${i}`], session_date: `2026-10-0${4 - i}` }));
   const day = (n) => new Date(Date.parse("2026-10-04T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
-  // 9 rows of 60 min left at 60 a day: 540 min is 9 days, Oct 4 to Oct 12. A finishing task of 0.4 min is under the half-minute the shown work rounds away (540), 0.6 shows as 541.
-  for (const [extra, days] of [[0, 9], [0.4, 9], [0.6, 10], [1, 10], [59, 10], [60, 10], [61, 11]]) {
+  // 9 rows of 60 min left at 60 a day: 540 min is 9 days, Oct 4 to Oct 12. Any more than that is another day (FR3: 0.4 min over is 10 days; the work shows as 540 and the date does not forgive it).
+  for (const [extra, days] of [[0, 9], [0.4, 10], [0.6, 10], [1, 10], [59, 10], [60, 10], [61, 11]]) {
     const f = computeForecast(input({ tasks: extra ? [...tasks, task("fin", { estimated_minutes: extra })] : tasks, items, project: { unit_label: "x", target_date: "2026-10-20", pace_settings: null }, sessions: sittings([60, 60, 60]) }));
     assert.equal(f.cadence_minutes_per_day, 60);
     assert.equal(f.projected_finish, day(days - 1), `${f.work_left_minutes} min at 60 a day: ${days} days`);
   }
-  // The date follows the numbers on the page: work_left_minutes ÷ cadence_minutes_per_day, both as shown (a speed of 60.3 here).
+  // The date follows the exact numbers, not the ones on the page: 181 min over 3 days is 60.333 a day (shown 60.3); 543.39 min is a bit more than 9 days of it, so 10.
   const f = computeForecast(input({ tasks: [...tasks, task("fin", { estimated_minutes: 0.4 })], items, project: { unit_label: "x", target_date: "2026-10-20", pace_settings: null }, sessions: sittings([60, 60, 61]) }));
   assert.equal(f.cadence_minutes_per_day, 60.3);
-  const shownDays = Math.ceil(f.work_left_minutes / f.cadence_minutes_per_day - 1e-9);
-  assert.equal(f.projected_finish, day(shownDays - 1));
+  near(f.work_left_exact, 540 * (181 / 180) + 0.4, 1e-6, "the exact work, 543.39, shown as 543");
+  const exactDays = Math.ceil(f.work_left_exact / (181 / 3) - 1e-9);
+  assert.equal(f.projected_finish, day(exactDays - 1));
   assert.equal(f.health, "on_track");
 });
 
@@ -1014,6 +1015,53 @@ test("finish (Pace fixes FR2): work that starts later counts its days from the s
   // No due date: the finish still counts from the start.
   const noTarget = computeForecast(input({ tasks, items, sessions, sections: [{ id: "sec", planned_start: "2026-10-06", planned_end: null }], project: { unit_label: "x", target_date: null, pace_settings: null } }));
   assert.equal(noTarget.projected_finish, "2026-10-14");
+});
+
+test("finish (Pace fixes FR3): dates and health come from the exact work and speed: 1,821.01 min at 182/3 a day is 31 days, and 40 min at 5/14 a day is 112", () => {
+  const tasks = [task("t", { work_type: "sc" })];
+  const day = (n) => new Date(Date.parse("2026-10-04T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+  // One stitch is 1.01111 min at 60.667 a day (60, 61, 61 min over 3 days, 60 stitches a sitting): 1,801 stitches is 1,821.01 min, due Nov 2 (30 days).
+  const items = [...[0, 1, 2].map((i) => item(`d${i}`, "t", 60, null, { is_done: true })), item("big", "t", 1801, null)];
+  const sittings = (list, days) => list.map((minutes, i) => session({ task_id: "t", minutes, item_ids: [`d${i}`], session_date: day(-days[i]) }));
+  const f = computeForecast(input({ tasks, items, sessions: sittings([60, 61, 61], [0, 1, 2]), project: { unit_label: "x", target_date: day(29), pace_settings: null } }));
+  assert.equal(f.work_left_minutes, 1821);
+  assert.equal(f.cadence_minutes_per_day, 60.7);
+  assert.equal(f.projected_finish, day(30), "30.017 days of work: 31 days, the 31st is Nov 3 (the shown 1,821 ÷ 60.7 is 30 days and said Nov 2)");
+  assert.equal(f.health, "behind");
+  // 40 min at 5/14 a day (1, 2, 2 min on days 0, 6, 13): 112 days, against a target 103 days out.
+  const low = computeForecast(input({ tasks, items: [...items.slice(0, 3), item("big", "t", 1440, null)], sessions: sittings([1, 2, 2], [0, 6, 13]), project: { unit_label: "x", target_date: day(102), pace_settings: null } }));
+  assert.equal(low.projected_finish, day(111));
+  assert.equal(low.health, "behind");
+  // A speed of 0.01 a day (0.14 min over 14 days) still gives a date; one minute of work is 100 days.
+  const slow = computeForecast(input({ tasks, items: [...items.slice(0, 3), item("big", "t", 1286, null)], sessions: sittings([0.04, 0.05, 0.05], [0, 6, 13]), project: { unit_label: "x", target_date: day(120), pace_settings: null } }));
+  assert.ok(slow.projected_finish && slow.projected_finish >= day(98) && slow.projected_finish <= day(101), slow.projected_finish);
+});
+
+test("lanes (Pace fixes FR3): work that can start today (no section, or a section with no planned start) comes first; the project's finish is the end of its last lane", () => {
+  const sessions = [0, 1, 2].map((i) => session({ task_id: "t", minutes: 60, item_ids: [`i${i}`], session_date: `2026-10-0${4 - i}` }));
+  const day = (n) => new Date(Date.parse("2026-10-04T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+  const rows = (taskId, count) => Array.from({ length: count }, (_, i) => item(`${taskId}r${i}`, taskId, 60, null));
+  const base = [item("i0", "t", 60, null, { is_done: true }), item("i1", "t", 60, null, { is_done: true }), item("i2", "t", 60, null, { is_done: true })];
+  const make = (extraTasks, extraItems, sections, target) => computeForecast(input({ tasks: [task("t", { work_type: "sc", status: "Done" }), ...extraTasks], items: [...base, ...extraItems], sessions, sections, project: { unit_label: "x", target_date: target, pace_settings: null } }));
+  // 5 rows (300 min) in no section and a section of 2 rows (120 min) planned Oct 13 to 18, 60 a day, due Oct 18.
+  const f = make([task("body", { work_type: "sc" }), task("s", { work_type: "sc", section_id: "S" })], [...rows("body", 5), ...rows("s", 2)], [{ id: "S", planned_start: day(9), planned_end: day(14) }], day(14));
+  assert.equal(f.available_from, "2026-10-04", "other work starts today");
+  assert.equal(f.available_days, 15);
+  assert.equal(f.sections[0].projected_end, day(10), "Body is Oct 4 to 8; the section waits for Oct 13 and takes Oct 13 and 14");
+  assert.equal(f.projected_finish, day(10));
+  assert.equal(f.health, "on_track");
+  // A gap between planned lanes: 120 min from Oct 6, then 180 min from Oct 13: the finish is the last lane's end, not today + 5 days.
+  const gap = make([task("a", { work_type: "sc", section_id: "A" }), task("b", { work_type: "sc", section_id: "B" })], [...rows("a", 2), ...rows("b", 3)],
+    [{ id: "A", planned_start: day(2), planned_end: day(3) }, { id: "B", planned_start: day(9), planned_end: day(11) }], day(11));
+  assert.deepEqual(gap.sections.map((x) => x.projected_end), [day(3), day(11)]);
+  assert.equal(gap.projected_finish, day(11));
+  assert.equal(gap.available_days, 10);
+  // A positive amount of work takes a working day: 0.4 min in the first lane, then 60 min: Oct 6, then Oct 7.
+  const tiny = computeForecast(input({ tasks: [task("t", { work_type: "sc", status: "Done" }), task("a", { work_type: "sc", section_id: "A" }), task("b", { work_type: "sc", section_id: "B" })],
+    items: [item("i0", "t", 150, null, { is_done: true }), item("i1", "t", 150, null, { is_done: true }), item("i2", "t", 150, null, { is_done: true }), item("a0", "a", 1, null), item("b0", "b", 150, null)],
+    sessions, sections: [{ id: "A", planned_start: day(2), planned_end: day(4) }, { id: "B", planned_start: day(2), planned_end: day(4) }], project: { unit_label: "x", target_date: day(4), pace_settings: null } }));
+  assert.deepEqual(tiny.sections.map((x) => x.projected_end), [day(2), day(3)], "no overlap: the next lane starts the day after");
+  assert.equal(tiny.projected_finish, day(3));
 });
 
 test("no target: needed, available days and size fit are null, health reads no_target, lanes still project", () => {

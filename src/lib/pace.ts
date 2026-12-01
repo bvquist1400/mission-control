@@ -851,8 +851,12 @@ export interface PaceForecast {
   unpriced_types: string[];
   /** The same, with the units left. While non-empty, every time-based output below is null / unknown. */
   unpriced_units: Array<{ work_type: string; units_left: number }>;
-  /** Null while any unfinished type is unpriced. */
+  /** Null while any unfinished type is unpriced. Rounded to the whole minute for reading. */
   work_left_minutes: number | null;
+  /** Pace fixes FR3: the same, unrounded. Dates and health are worked out from this, never from the rounded minutes. */
+  work_left_exact: number | null;
+  /** Pace fixes FR3: the lanes the finish date is walked through (first to last; empty while anything is unpriced). */
+  work_lanes: WorkLane[];
   work_left_hours: number | null;
   /** Minutes for the units that do have a speed, plus unit-less tasks (always computed). */
   priced_work_left_minutes: number;
@@ -891,7 +895,7 @@ export interface PaceForecast {
   available_from: string | null;
   available_days: number | null;
   needed_minutes_per_day: number | null;
-  /** Work left ÷ cadence from today. E1: null until `finish_ready` (and while anything is unpriced or cadence is 0). */
+  /** The end of the last lane (`walkLanes`: exact work ÷ exact cadence from the first day the work can start). E1: null until `finish_ready` (and while anything is unpriced or cadence is 0). */
   projected_finish: string | null;
   slack_days: number | null;
   health: PaceHealth;
@@ -926,9 +930,52 @@ export function activeDays(dates: string[], today: string): { from: string | nul
   return { from, days: daysBetween(from, today) + 1, run_start: start };
 }
 
-/** Whole days of work at a cadence; the epsilon keeps an exact multiple (60 min ÷ 6 a day) from rounding up on float dust. */
+/** Work counts as used up when this little is left (floating-point dust only: no minute or tenth of a minute is forgiven). */
+export const WORK_DUST = 1e-6;
+
+/**
+ * Whole days of work at a cadence, from the exact minutes and the exact minutes a day (never the rounded ones shown on
+ * screen): the dust keeps an exact multiple (540 min at 60 a day) from rounding up, and any more than that is another day
+ * (Pace fixes FR3). Work that is more than dust takes at least one day.
+ */
 function daysOfWork(minutes: number, cadence: number): number {
-  return Math.max(0, Math.ceil(minutes / cadence - 1e-9));
+  return Math.max(0, Math.ceil((minutes - WORK_DUST) / cadence));
+}
+
+/** One lane of a project's work (a section with unit work left, or all the work that is in none): it can start on `release`. */
+export interface WorkLane {
+  /** The section's id; null for the work in no lane section (rows in no section, unit-less tasks, finishing). */
+  section_id: string | null;
+  /** The first day it can be worked: its planned start, or today when that has come or there is none. */
+  release: string;
+  /** Exact minutes left in it. */
+  minutes: number;
+}
+
+/**
+ * Pace fixes FR3: the one lane walk the project's finish, its lanes' ends and the shared time all use. The lanes come in
+ * `release` order; a lane with work left starts on the later of its release and the day after the lane before it ended, takes
+ * whole days at the cadence (the start day counts, so N days of work end on start + N - 1; any work at all takes a day), and the
+ * next lane starts the day after. The project finishes when its last lane ends. Null cadence: nothing can be timed.
+ */
+export function walkLanes(lanes: WorkLane[], today: string, cadence: number): { ends: Map<string | null, string>; finish: string | null } | null {
+  if (!(cadence > 0)) return null;
+  const ends = new Map<string | null, string>();
+  let clock = today;
+  let finish: string | null = null;
+  for (const lane of lanes) {
+    const start = lane.release > clock ? lane.release : clock;
+    const days = daysOfWork(lane.minutes, cadence);
+    if (days <= 0) {
+      ends.set(lane.section_id, start);
+      continue;
+    }
+    const end = addDays(start, days - 1);
+    ends.set(lane.section_id, end);
+    finish = end;
+    clock = addDays(end, 1);
+  }
+  return { ends, finish };
 }
 
 export function computeForecast(input: PaceInput): PaceForecast {
@@ -995,11 +1042,14 @@ export function computeForecast(input: PaceInput): PaceForecast {
   const unitlessBySection = new Map<string, number>();
   // FR2: craft rows with no stitch count in a task with no units and no estimate can't be priced: never free.
   let unpricedRows = 0;
+  const unpricedRowSections: Array<string | null> = [];
   for (const task of tasks) {
     if (isClosed(task) || taskHasUnits.has(task.id)) continue;
     const checklist = itemsByTask.get(task.id) ?? [];
     if (positive(task.estimated_minutes) === 0) {
-      unpricedRows += checklist.filter((item) => !item.is_done && item.craft_row !== null && item.craft_row !== undefined).length;
+      const rowsHere = checklist.filter((item) => !item.is_done && item.craft_row !== null && item.craft_row !== undefined).length;
+      unpricedRows += rowsHere;
+      if (rowsHere > 0) unpricedRowSections.push(task.section_id ?? null);
     }
     const tickedShare = checklist.length > 0 ? checklist.filter((item) => item.is_done).length / checklist.length : 0;
     const minutes = positive(task.estimated_minutes) * (1 - tickedShare);
@@ -1058,17 +1108,47 @@ export function computeForecast(input: PaceInput): PaceForecast {
   }
   const longestDay = Math.max(0, ...minutesByDay.values());
 
-  // Available days: from max(today, earliest planned start of a section that
-  // still has unit work left) to the target date, inclusive.
-  const sectionsWithWork = new Set(
-    leftEntries.filter((entry) => entry.section_id).map((entry) => entry.section_id)
-  );
-  const starts = input.sections
-    .filter((section) => sectionsWithWork.has(section.id) && section.planned_start)
-    .map((section) => section.planned_start as string)
-    .sort();
-  const availableFrom = starts.length > 0 && starts[0] > today ? starts[0] : today;
+  // The lanes (Pace fixes FR3): every section with unit work left is a lane that can start on its planned start (today when
+  // that has come or there is none); everything else (rows in no section, unit-less tasks, finishing) is one lane for today.
+  // They are walked in start order (`walkLanes`), so work that can start now is never held back by a later planned start.
   const target = project.target_date ? project.target_date.slice(0, 10) : null;
+  const releaseOf = (section: PaceSectionInput) => (section.planned_start && section.planned_start > today ? section.planned_start : today);
+  const laneSections = input.sections.filter((section) => leftEntries.some((entry) => entry.section_id === section.id));
+  const laneSectionIds = new Set(laneSections.map((section) => section.id));
+  const laneOrder = (a: PaceSectionInput, b: PaceSectionInput) => {
+    const aRelease = releaseOf(a), bRelease = releaseOf(b);
+    if (aRelease !== bRelease) return aRelease < bRelease ? -1 : 1;
+    return compareSections(a, b);
+  };
+  const lanes: WorkLane[] = [];
+  let startsNow: boolean;
+  if (workLeftMinutes === null) {
+    // Unpriced: no minutes to walk, but the days available still depend on whether anything can start now.
+    const outsideRows = leftEntries.some((entry) => !entry.section_id || !laneSectionIds.has(entry.section_id))
+      || unpricedRowSections.some((id) => id === null || !laneSectionIds.has(id));
+    let unitlessOutside = unitlessMinutes;
+    for (const id of laneSectionIds) unitlessOutside -= unitlessBySection.get(id) ?? 0;
+    startsNow = outsideRows || unitlessOutside > WORK_DUST;
+  } else {
+    let inLanes = 0;
+    for (const section of [...laneSections].sort(laneOrder)) {
+      const minutes = leftEntries.filter((entry) => entry.section_id === section.id).reduce((sum, entry) => sum + (entryMinutes(entry) ?? 0), 0)
+        + (unitlessBySection.get(section.id) ?? 0);
+      inLanes += minutes;
+      lanes.push({ section_id: section.id, release: releaseOf(section), minutes });
+    }
+    const rest = Math.max(0, workLeftMinutes - inLanes);
+    startsNow = rest > WORK_DUST;
+    if (startsNow) {
+      // Last among the lanes that start today: sections come first in their own order.
+      const at = lanes.findIndex((lane) => lane.release > today);
+      lanes.splice(at < 0 ? lanes.length : at, 0, { section_id: null, release: today, minutes: rest });
+    }
+  }
+  // Available days: from the first day any work can start (today when work can start now, else the earliest planned
+  // start of a section with unit work left) to the target date, inclusive.
+  const firstRelease = laneSections.length > 0 ? laneSections.map(releaseOf).sort()[0] : today;
+  const availableFrom = startsNow ? today : firstRelease;
   const availableDays = target ? Math.max(0, daysBetween(availableFrom, target) + 1) : null;
   const needed = workLeftMinutes !== null && availableDays && availableDays > 0 ? workLeftMinutes / availableDays : null;
   const planCadence = unpricedUnits.length === 0 && availableDays && availableDays > 0
@@ -1085,20 +1165,18 @@ export function computeForecast(input: PaceInput): PaceForecast {
   const daysWithRows = new Set(withRows.map((session) => session.session_date)).size;
   const finishReady = withRows.length >= MIN_SITTINGS_WITH_ROWS_FOR_FINISH && daysWithRows >= MIN_DAYS_WITH_ROWS_FOR_FINISH;
 
-  // The day the work runs out, counting days the way the needed minutes do (above): the first working day is max(today,
-  // the earliest planned start of work left) — the same day the available days and the lane clock start on — and counts, so
-  // work that takes N days at your pace finishes on the Nth day (first day + N - 1), the due date itself included. Work that
-  // fits in a day finishes that day. It is worked out from the numbers as the forecast shows them (minutes left to the whole
-  // minute, minutes a day to a tenth), so every screen that divides one by the other gets the same date, and nothing else
-  // is forgiven: 541 min at 60 a day is 10 days, 540 is 9. (Pace fixes FR1: this used to be today + N; FR2: first day, shown numbers.)
-  const shownWork = workLeftMinutes === null ? null : round(workLeftMinutes, 0);
-  const shownCadence = round(cadence, 1);
-  const projectedFinish = shownWork === null || !finishReady
+  // The day the work runs out: the end of the last lane of the lane walk above (the same walk the lanes' own ends come from), from
+  // the exact minutes left and the exact minutes a day. The first working day is the day the work can start (the same day the
+  // available days and the needed minutes count from) and counts, so work that takes N days at your pace ends on the Nth day
+  // (first day + N - 1), the due date itself included; work that fits in a day finishes that day. Nothing is rounded before
+  // dividing: the minutes and the minutes a day shown on screen are rounded for reading only (540.4 min at 60 a day is 10 days).
+  const laneWalk = workLeftMinutes === null ? null : walkLanes(lanes, today, cadence);
+  const projectedFinish = workLeftMinutes === null || !finishReady
     ? null
-    : shownWork <= 0
+    : workLeftMinutes <= WORK_DUST
       ? today
-      : shownCadence > 0
-        ? addDays(availableFrom, Math.max(0, daysOfWork(shownWork, shownCadence) - 1))
+      : laneWalk
+        ? laneWalk.finish
         : null;
   const slack = target && projectedFinish ? daysBetween(projectedFinish, target) : null;
 
@@ -1114,15 +1192,14 @@ export function computeForecast(input: PaceInput): PaceForecast {
     ? needed !== null && needed > longestDay + 1e-9
     : planCadence !== null && planCadence > NO_HISTORY_DAY_MINUTES + 1e-9);
 
-  // Lane (section) projections: a running clock from today walks the sections in
-  // planned_start order. A section with unit work left starts at max(clock, its
-  // planned start) and ends ceil(work ÷ cadence) days later; the clock moves to that end.
+  // Lane (section) projections: the ends come from the lane walk above (a section with unit work left starts at the later of
+  // its planned start and the day after the lane before it ended, and ends N - 1 days after that).
   const sectionProjections = projectSections(
     input.sections,
     leftEntries,
     entryMinutes,
     unitlessBySection,
-    { today, cadence: shownCadence, enoughSittings: finishReady, anyUnpriced: unpricedUnits.length > 0 }
+    { enoughSittings: finishReady, anyUnpriced: unpricedUnits.length > 0, ends: laneWalk?.ends ?? null }
   );
 
   // Size fit.
@@ -1211,6 +1288,8 @@ export function computeForecast(input: PaceInput): PaceForecast {
     unpriced_types: unpriced,
     unpriced_units: unpricedUnits,
     work_left_minutes: workLeftMinutes === null ? null : round(workLeftMinutes, 0),
+    work_left_exact: workLeftMinutes,
+    work_lanes: lanes,
     work_left_hours: workLeftMinutes === null ? null : round(workLeftMinutes / 60, 1),
     priced_work_left_minutes: round(pricedWorkLeftMinutes, 0),
     cadence_minutes_per_day: round(cadence, 1),
@@ -1237,21 +1316,22 @@ export function computeForecast(input: PaceInput): PaceForecast {
   };
 }
 
+/** Sections in planned_start order (no planned start last), then by id. */
+function compareSections(a: PaceSectionInput, b: PaceSectionInput): number {
+  const aStart = a.planned_start ?? "9999-12-31";
+  const bStart = b.planned_start ?? "9999-12-31";
+  return aStart < bStart ? -1 : aStart > bStart ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 function projectSections(
   sections: PaceSectionInput[],
   leftEntries: UnitEntry[],
   entryMinutes: (entry: UnitEntry) => number | null,
   unitlessBySection: Map<string, number>,
-  context: { today: string; cadence: number; enoughSittings: boolean; anyUnpriced: boolean }
+  context: { enoughSittings: boolean; anyUnpriced: boolean; ends: Map<string | null, string> | null }
 ): SectionProjection[] {
-  const { today, cadence, enoughSittings, anyUnpriced } = context;
-  const ordered = [...sections].sort((a, b) => {
-    const aStart = a.planned_start ?? "9999-12-31";
-    const bStart = b.planned_start ?? "9999-12-31";
-    return aStart < bStart ? -1 : aStart > bStart ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
-  let clock = today;
-  let clockKnown = true;
+  const { enoughSittings, anyUnpriced, ends } = context;
+  const ordered = [...sections].sort(compareSections);
   return ordered.map((section) => {
     const here = leftEntries.filter((entry) => entry.section_id === section.id);
     const unitsLeft = here.reduce((sum, entry) => sum + entry.units, 0);
@@ -1267,17 +1347,7 @@ function projectSections(
       return { ...base, work_left_minutes: null, projected_end: null, health: enoughSittings ? ("unknown" as const) : null, health_basis: "rows" as const };
     }
     const minutes = here.reduce((sum, entry) => sum + (entryMinutes(entry) ?? 0), 0) + unitless;
-    let projectedEnd: string | null = null;
-    if (clockKnown && cadence > 0) {
-      const start = plannedStart && plannedStart > clock ? plannedStart : clock;
-      // Same day counting as the project's finish: the start day is a working day, so N days of work end on start + N - 1
-      // (the planned end is a working day too); the next lane starts the day after.
-      const daysNeeded = daysOfWork(round(minutes, 0), cadence);
-      projectedEnd = addDays(start, Math.max(0, daysNeeded - 1));
-      clock = addDays(start, daysNeeded);
-    } else {
-      clockKnown = false;
-    }
+    const projectedEnd = ends?.get(section.id) ?? null;
     if (enoughSittings && plannedEnd) {
       const late = projectedEnd === null || projectedEnd > plannedEnd;
       return { ...base, work_left_minutes: round(minutes, 0), projected_end: projectedEnd, health: late ? ("behind" as const) : ("on_track" as const), health_basis: "time" as const };

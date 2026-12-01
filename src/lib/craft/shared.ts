@@ -20,7 +20,7 @@
  * - Past due: listed first, never given time (its daily need can't be worked out); rows only (no stitch counts or
  *   speed): listed with its rows a day, not in the minutes.
  */
-import { CADENCE_WINDOW_DAYS, MIN_DAYS_WITH_ROWS_FOR_FINISH, MIN_SITTINGS_WITH_ROWS_FOR_FINISH, activeDays, addDays, daysBetween, round } from "@/lib/pace";
+import { CADENCE_WINDOW_DAYS, MIN_DAYS_WITH_ROWS_FOR_FINISH, MIN_SITTINGS_WITH_ROWS_FOR_FINISH, WORK_DUST, activeDays, addDays, daysBetween, round } from "@/lib/pace";
 import { monthDay, rowsWithin, weekdayDate, type CraftEstimate, type EstimateFact, type EstimateTile } from "@/lib/craft/estimate";
 
 /** Project stages that are not shared (a parked project is On Hold). */
@@ -101,6 +101,18 @@ export interface SimProject {
   need: number;
   /** Days from its start to the due date, today and the due date both counting; null: from today. */
   days: number | null;
+  /**
+   * Pace fixes FR3: its work as lanes, first to last: each can start on `release` and takes whole working days, one lane a day
+   * (a lane that ends part way through a day leaves the rest of that day to the other projects; the next lane starts the day
+   * after, as in the forecast's lane walk). A gap before a release leaves that project's minutes to the others. Without
+   * lanes the work is one lane that can start on its first available day.
+   */
+  lanes?: Array<{ release: string; minutes: number }>;
+  /**
+   * Minutes of shortfall (per day to its due date) a project may have before it asks for more than its `need`. Default: the rounding of a
+   * `need` given as shown, to a tenth (`ROUNDED_NEED` × days). The real estimates pass 0: their need is exact (work ÷ days), so only dust.
+   */
+  allow?: number;
 }
 export interface SimResult {
   /** The day its work runs out (null: not within the walk). */
@@ -116,9 +128,9 @@ export interface SimResult {
   schedule: Array<{ from: string; to: string; minutes: number }>;
 }
 
-/** Work counts as used up when this little is left (floating-point dust only: the minutes are whole and the speeds tenths). */
-const DONE_EPS = 1e-6;
-/** A project's minutes a day are shown to a tenth, so its own pace can be this much (a half) a day under what finishes it. */
+/** Work counts as used up when this little is left: floating-point dust only (the same as the forecast's, `WORK_DUST`). */
+const DONE_EPS = WORK_DUST;
+/** A minutes a day given only as shown (to a tenth) can be this much (a half) under what finishes the work, per day. */
 const ROUNDED_NEED = 0.05;
 
 /**
@@ -127,8 +139,10 @@ const ROUNDED_NEED = 0.05;
  * left), limited to what is left of the day. Minutes nobody needs go to the soonest due project with work left. A project
  * whose work is used up gives its minutes to the others from the next day. A project starts on its first available day
  * (`days` counted back from its due date), and today and the due date both count (the forecast's rule). A project is done
- * when its work is used up, to floating-point dust and nothing more (the same rule as the project's own finish date: 541 min
- * at 60 a day is 10 days, 540 is 9).
+ * when its work is used up, to floating-point dust and nothing more (the same rule as the project's own finish date: 540.4 min
+ * at 60 a day is 10 days, 540 is 9). Pace fixes FR3: a project's work can be several lanes (`lanes`): it works its current lane
+ * only, a lane takes whole days (the next starts the day after it ends), and a lane not yet released leaves its minutes to the
+ * others; that is the forecast's lane walk (`walkLanes`), so one project alone ends on the same day as its own finish.
  * A project that was given less than its own pace on earlier days (it is behind: what is left is more than its need for the days
  * to its due date) asks for the rate that finishes it by its due date (left ÷ days to it, today and the due date counting)
  * instead of its fixed need, before the later projects take theirs. That keeps the walk in step with the due-date check: when
@@ -158,36 +172,54 @@ export function simulateShared(projects: SimProject[], today: string, you: numbe
 
   const walk = (plain: boolean): Map<string, SimResult> => {
     const result = new Map<string, SimResult>();
-    const state = projects.map((project, i) => ({ project, start: starts[i].start, allow: ROUNDED_NEED * starts[i].days + DONE_EPS, left: project.work, finish: null as string | null, today: 0, perDay: [] as Array<[string, number]> }));
-    for (const entry of state) if (entry.left <= DONE_EPS) entry.finish = today;
+    const state = projects.map((project, i) => {
+      const lanes = (project.lanes ?? [{ release: starts[i].start, minutes: project.work }])
+        .filter((lane) => lane.minutes > DONE_EPS)
+        .map((lane) => ({ release: lane.release, left: lane.minutes }));
+      return { project, index: i, start: starts[i].start, lanes, lane: 0, from: today, left: lanes.reduce((sum, lane) => sum + lane.left, 0), finish: null as string | null, today: 0, perDay: [] as Array<[string, number]> };
+    });
+    for (const entry of state) if (entry.lanes.length === 0) entry.finish = today;
+    // What a project can work on this day: its current lane's minutes, once that lane is released and the day after the lane before it ended.
+    const room = (entry: (typeof state)[number], date: string) => {
+      const lane = entry.lanes[entry.lane];
+      return lane && date >= lane.release && date >= entry.from ? lane.left : 0;
+    };
     let checkedTo = today;
     for (let index = 0; index < limit && state.some((entry) => entry.finish === null); index += 1) {
       const date = addDays(today, index);
       checkedTo = date;
       const live = state.filter((entry) => entry.finish === null && entry.start <= date);
       const got = new Map<(typeof state)[number], number>();
-      let room = you;
+      let free = you;
       for (const entry of live) {
         const toDue = daysBetween(date, entry.project.due) + 1;
         // Plain walk: the soonest due takes all it can. Otherwise: on its due date or past it, all it has left; behind its own
-        // pace (by more than the rounding of its minutes a day) the catch-up rate, before the later projects.
-        const want = plain || toDue <= 1 ? entry.left : entry.left - entry.project.need * toDue > entry.allow ? entry.left / toDue : entry.project.need;
-        const give = Math.max(0, Math.min(want, entry.left, room));
+        // pace the catch-up rate, before the later projects; else its own minutes a day. It can only work its current lane.
+        const want = plain || toDue <= 1 ? entry.left : entry.left - entry.project.need * toDue > (entry.project.allow ?? ROUNDED_NEED * starts[entry.index].days) + DONE_EPS ? entry.left / toDue : entry.project.need;
+        const give = Math.max(0, Math.min(want, room(entry, date), free));
         got.set(entry, give);
-        room -= give;
+        free -= give;
       }
       for (const entry of live) {
-        if (room <= 1e-9) break;
-        const give = Math.max(0, Math.min(entry.left - (got.get(entry) ?? 0), room));
+        if (free <= 1e-9) break;
+        const give = Math.max(0, Math.min(room(entry, date) - (got.get(entry) ?? 0), free));
         got.set(entry, (got.get(entry) ?? 0) + give);
-        room -= give;
+        free -= give;
       }
       for (const entry of live) {
         const give = got.get(entry) ?? 0;
         entry.left -= give;
         entry.perDay.push([date, give]);
         if (index === 0) entry.today = give;
-        if (entry.left <= DONE_EPS) entry.finish = date;
+        const lane = entry.lanes[entry.lane];
+        if (lane) {
+          lane.left -= give;
+          if (lane.left <= DONE_EPS) {
+            entry.lane += 1;
+            entry.from = addDays(date, 1);
+            if (entry.lane >= entry.lanes.length) entry.finish = date;
+          }
+        }
       }
     }
     for (const entry of state) {
@@ -246,7 +278,8 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
   const windowStart = addDays(today, -(CADENCE_WINDOW_DAYS - 1));
   const windowMinutes = [...byDay].filter(([date]) => date >= windowStart && date <= today).reduce((sum, [, minutes]) => sum + minutes, 0);
   const span = activeDays([...byDay.keys()], today);
-  const you = round(span.days > 0 ? windowMinutes / span.days : 0, 1);
+  // Exact: dates and states are worked out from it; only what is shown is rounded (`you_minutes_per_day`, the words).
+  const you = span.days > 0 ? windowMinutes / span.days : 0;
 
   const needOf = (estimate: CraftEstimate): number | null => {
     if (estimate.mode === "rows" || estimate.target_date === null || estimate.target_date < today) return null;
@@ -258,12 +291,20 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
     || a.name.localeCompare(b.name) || a.input.project_id.localeCompare(b.input.project_id));
   const tie = ordered.some((entry, i) => i > 0 && ordered[i - 1].due === entry.due);
 
-  // Pace fixes 4: one day-by-day plan for every project that has a minutes need (`simulateShared`).
+  // Pace fixes 4: one day-by-day plan for every project that has a minutes need (`simulateShared`). Pace fixes FR3: from the exact work,
+  // the exact need (work ÷ days) and the project's lanes, never the rounded minutes shown; an estimate without them (hand-made) uses
+  // its shown work and need.
   const planned = ordered.filter(({ estimate }) => needOf(estimate) !== null);
-  const sim = simulateShared(planned.map(({ input, estimate, due }) => ({
-    id: input.project_id, due, need: needOf(estimate) as number, work: estimate.work_left_minutes ?? (needOf(estimate) as number) * (estimate.available_days ?? 1),
-    days: estimate.available_days,
-  })), today, you);
+  const simNeeds = new Map<string, number>();
+  const sim = simulateShared(planned.map(({ input, estimate, due }) => {
+    const shownNeed = needOf(estimate) as number;
+    const days = estimate.available_days;
+    const work = estimate.work_left_exact ?? estimate.work_left_minutes ?? shownNeed * (days ?? 1);
+    const exact = estimate.work_left_exact != null && Boolean(days);
+    const simNeed = exact ? work / (days as number) : shownNeed;
+    simNeeds.set(input.project_id, simNeed);
+    return { id: input.project_id, due, need: simNeed, work, days, lanes: estimate.work_lanes?.length ? estimate.work_lanes : undefined, allow: exact ? 0 : ROUNDED_NEED * (days ?? 1) };
+  }), today, you);
   const shareCount = planned.length;
   const lines: SharedProjectLine[] = ordered.map(({ input, estimate, name, due }) => {
     const word = estimate.row_word;
@@ -301,7 +342,7 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
     const unproven = result.finish === null && result.checked_to < due;
     const state: SharedState = unproven ? "fits" : slack === null || slack < 0 ? "short" : slack <= TIGHT_DAYS ? "tight" : "fits";
     const fits = state !== "short";
-    const rows = fits || given >= need - 1e-9 ? estimate.rows_needed_per_day : estimate.walk_minutes ? rowsWithin(estimate.walk_minutes, given) : null;
+    const rows = fits || given >= (simNeeds.get(input.project_id) as number) - 1e-9 ? estimate.rows_needed_per_day : estimate.walk_minutes ? rowsWithin(estimate.walk_minutes, given) : null;
     const speed = estimate.measured ? "your" : "plan";
     const finishText = result.finish === null ? "" : ` · finish about ${md(result.finish)}`;
     let line: string;
@@ -361,8 +402,12 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
   if (!warn && counted.length > 1) {
     const changing = counted.filter((line) => line.schedule.length > 1);
     if (changing.length > 0) {
-      const runs = (line: SharedProjectLine) => line.schedule.slice(0, 3).map((run, i, all) => (i === 0 ? `${whole(run.minutes)} min a day until ${md(run.to)}`
-        : i < all.length - 1 ? `${whole(run.minutes)} until ${md(run.to)}` : `${whole(run.minutes)}`)).join(", then ");
+      // Up to three runs; when there are more, the last one shown still ends on its date (never read as "from then on").
+      const runs = (line: SharedProjectLine) => line.schedule.slice(0, 3).map((run, i, all) => {
+        const more = line.schedule.length > all.length;
+        return i === 0 ? `${whole(run.minutes)} min a day until ${md(run.to)}`
+          : i < all.length - 1 || more ? `${whole(run.minutes)} until ${md(run.to)}` : `${whole(run.minutes)}`;
+      }).join(", then ") + (line.schedule.length > 3 ? ", and so on" : "");
       note = { strong: `${allOf(counted.length)[0].toUpperCase()}${allOf(counted.length).slice(1)} fit: `, rest: `${changing.map((line) => `${line.name} gets ${runs(line)}`).join("; ")}.` };
     }
   }
@@ -388,7 +433,7 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
 
   return {
     today, counted: counted.length, needed_minutes_per_day: needed === null ? null : round(needed, 1),
-    you_minutes_per_day: you, you_days: span.days, tiles, warn, note, chip, projects: lines, facts, left_out: leftOutText,
+    you_minutes_per_day: round(you, 1), you_days: span.days, tiles, warn, note, chip, projects: lines, facts, left_out: leftOutText,
     empty: lines.length === 0 ? "No open craft project has a due date, so there is no time to share." : null,
   };
 }

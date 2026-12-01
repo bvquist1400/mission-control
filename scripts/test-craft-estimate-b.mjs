@@ -148,20 +148,20 @@ await test("E4 the plan's picture: scarf (Dec 18) first, the Hood (Dec 22) gets 
   assert.deepEqual([s.tiles[1].value, s.tiles[1].unit, s.tiles[1].sub], ["122", "min a day", "over 2 days"], "(105 + 138) ÷ 2 days");
   const [first, second] = s.projects;
   assert.equal(first.state, "tight", "pace fixes 4: at its own pace it runs out on its due date (Dec 18): Tight, not Fits");
-  assert.equal(first.given, scarf.forecast.needed_minutes_per_day);
+  assert.ok(Math.abs(first.given - scarf.forecast.needed_minutes_per_day) < 0.05, "its own need (FR3: the exact one, as shown to a tenth)");
   assert.equal(first.rows_text, "15 rows a day from now");
   assert.equal(first.minutes_text, "74 min");
   assert.equal(first.due_text, "due Fri, Dec 18");
   assert.equal(first.finish, "2026-12-18");
   assert.equal(first.line, "Fits with time shared · finish about Dec 18. Tight: on the due date.");
   assert.equal(second.state, "short");
-  assert.equal(second.given, 121.5 - 74, "what is left after the scarf's 74");
+  assert.ok(Math.abs(second.given - (121.5 - 74)) < 0.05, "what is left after the scarf's 74");
   assert.equal(second.rows, rowsWithin(hood.walk_minutes, second.given), "rows that fit in it, by the same walk");
   assert.equal(second.rows_text, `${hood.rows_needed_per_day} rows a day from now`);
-  assert.match(second.line, new RegExp(`^Short: 48 min a day left for it, about ${second.rows} rows\\. Finish about \\w{3} \\d+(, \\d{4})?, \\d+ days late\\.$`));
+  assert.match(second.line, new RegExp(`^Short: 4[78] min a day left for it, about ${second.rows} rows\\. Finish about \\w{3} \\d+(, \\d{4})?, \\d+ days late\\.$`));
   assert.ok(second.finish > "2026-12-22", "it runs out after its due date");
   assert.ok(second.rows > 0 && second.rows < hood.rows_needed_per_day);
-  assert.ok(Math.abs(second.bar - 47.5 / hood.forecast.needed_minutes_per_day) < 1e-9);
+  assert.ok(Math.abs(second.bar - 47.5 / hood.forecast.needed_minutes_per_day) < 1e-3);
   assert.equal(s.warn.strong, "At 122 min a day there is time for Mom's One Row Scarf, but not both.");
   const alt = Math.round(scarf.forecast.needed_minutes_per_day + hood.forecast.plan_cadence_minutes_per_day);
   assert.equal(s.warn.rest, ` If Sophie Hood (Jenna) reaches its plan speed, both need ${alt}.`);
@@ -263,7 +263,7 @@ await test("E4 a project already past due: listed first, given no time, out of t
   assert.equal(l.line, "2 days past. No time is set aside for it until it has a new due date.");
   assert.equal(s.needed_minutes_per_day, scarf.forecast.needed_minutes_per_day, "the past-due project isn't in the minutes");
   assert.equal(s.tiles[0].sub, "for 1 of 2 projects");
-  assert.equal(sc.given, s.you_minutes_per_day, "the scarf gets every minute (the late hat's 60 count as your time too)");
+  assert.ok(Math.abs(sc.given - s.you_minutes_per_day) < 0.05, "the scarf gets every minute (the late hat's 60 count as your time too)");
   assert.match(s.facts[0].small, /Past due projects get no time until they have a new due date\./);
 });
 
@@ -335,7 +335,7 @@ await test("E4 tab: needed vs you, who gives way, each project soonest due first
   assert.match(html, /<span class="craft-eyebrow">You<\/span><p class="cp-num"><strong>122<\/strong> min a day<\/p><p class="cp-sub">over 2 days<\/p>/);
   assert.match(html, /<p class="cp-warn"><strong>At 122 min a day there is time for Mom(&#x27;|')s One Row Scarf, but not both\.<\/strong> If Sophie Hood \(Jenna\) reaches its plan speed, both need \d+\.<\/p>/);
   assert.match(html, /<ol class="cp-projects" aria-label="Projects, soonest due first"><li data-state="tight"><div class="cp-p1"><strong>Mom(&#x27;|')s One Row Scarf<\/strong><span>due Fri, Dec 18<\/span><\/div><div class="cp-p2"><strong>15 rows a day from now<\/strong><span>74 min<\/span><\/div><span class="cp-meter" role="img" aria-label="Gets 74 of 74 min a day"><i style="width:100%"><\/i><\/span><p class="cp-pl">Fits with time shared · finish about Dec 18\. Tight: on the due date\.<\/p><\/li>/);
-  assert.match(html, /<li data-state="short">.*<span class="cp-meter short" role="img" aria-label="Gets 48 of \d+ min a day"><i style="width:\d+%"><\/i><\/span><p class="cp-pl">Short: 48 min a day left for it, about \d+ rows\. Finish about [^<]+ days late\.<\/p><\/li><\/ol>/);
+  assert.match(html, /<li data-state="short">.*<span class="cp-meter short" role="img" aria-label="Gets 4[78] of \d+ min a day"><i style="width:\d+%"><\/i><\/span><p class="cp-pl">Short: 4[78] min a day left for it, about \d+ rows\. Finish about [^<]+ days late\.<\/p><\/li><\/ol>/);
   assert.match(html, /<dt>Order<\/dt><dd><strong>Soonest due first<\/strong><small>Its rows come first\. The rest goes to the next one\.<\/small><\/dd>/);
   assert.match(html, /<dt>Finish<\/dt><dd><strong>With time shared, at 122 min a day<\/strong>/);
   assert.match(render(ui.SharedTimeBody, { shared: null }), /Working out the shared time…/);
@@ -789,6 +789,215 @@ await test("pace fixes FR2 (F3): a section that starts later: This project, All 
   assert.equal(share([entry("p", "P", e)], "2026-12-01").projects[0].finish, "2026-12-11");
   assert.equal((await import("../src/lib/pace.ts")).computeForecast(input.pace).sections[0].projected_end, "2026-12-11", "the section's own end");
   assert.equal(e.chip.kind, "ok", "exactly enough days from the start to the due date");
+});
+
+// ── Pace fixes, fix round 3 (Baseline 989dd225): exact numbers for dates and health, a project's finish is its last lane's end ──
+
+const paceModule = await import("../src/lib/pace.ts");
+/**
+ * A real project through computeForecast, buildCraftEstimate and buildSharedTime. Three finished rows (`done` stitches each, one per sitting) set the
+ * speed: sitting minutes ÷ stitches, so with 60-minute sittings and 60 stitches a stitch is one minute. `sittings`: [days ago, minutes]. `work`: one
+ * row each, `{ stitches, section }`; `finishing`: unit-less tasks `{ minutes, section }`; `sections`: `{ id, planned_start }`.
+ */
+function fr3({ today = "2026-12-01", target, sittings = [[0, 60], [1, 60], [2, 60]], done = 60, sections = [], work = [], finishing = [] }) {
+  const items = [], tasks = [], taskOf = new Map();
+  const doneIds = [0, 1, 2].map((i) => `d${i}`);
+  doneIds.forEach((id, i) => items.push({ id, task_id: "td", is_done: true, unit_count: done, work_type: "knit", craft_part_id: "p", craft_row: i + 1 }));
+  tasks.push({ id: "td", status: "In Progress", estimated_minutes: 0, unit_count: null, work_type: "knit", is_sample: false, section_id: null });
+  let row = 3;
+  work.forEach((w) => {
+    const key = w.section ?? "none";
+    if (!taskOf.has(key)) {
+      taskOf.set(key, `tw-${key}`);
+      tasks.push({ id: `tw-${key}`, status: "In Progress", estimated_minutes: 0, unit_count: null, work_type: "knit", is_sample: false, section_id: w.section ?? null });
+    }
+    row += 1;
+    items.push({ id: `w${row}`, task_id: taskOf.get(key), is_done: false, unit_count: w.stitches, work_type: "knit", craft_part_id: "p", craft_row: row });
+  });
+  finishing.forEach((f, i) => tasks.push({ id: `fin${i}`, status: "Planned", estimated_minutes: f.minutes, unit_count: null, work_type: null, is_sample: false, section_id: f.section ?? null }));
+  const sessions = sittings.map(([ago, minutes], i) => ({ id: `s${i}`, task_id: "td", session_date: addDay(today, -ago), minutes, exclude_from_stats: false,
+    item_ids: [doneIds[i]], in_progress_item_ids: [], extra_units: null, extra_work_type: null }));
+  return {
+    pace: { project: { unit_label: "stitches", target_date: target, pace_settings: null }, sections: sections.map((s) => ({ planned_end: target, ...s })), tasks, items, sessions, today, otherProjectRates: [] },
+    parts: [{ id: "p", name: "Body", sort_order: 0, row_word: "row", total_rows: row }],
+    rows: items.map((i) => ({ item_id: i.id, part_id: "p", row: i.craft_row, is_done: i.is_done, completed_at: null })), active_part_id: "p",
+  };
+}
+/** What each surface says about the one project: the forecast, This project (the estimate) and All projects. */
+function surfaces(input, today = "2026-12-01") {
+  const f = paceModule.computeForecast(input.pace), e = est(input), s = share([entry("p", "P", e)], today);
+  return { f, e, s, line: s.projects[0] };
+}
+const dayOf = (n) => addDay("2026-12-01", n - 1);
+
+await test("pace fixes FR3 (Codex 1): 1,821.01 min at 182/3 a day, due Dec 30: the work needs 31 days, so Dec 31, Behind on This project and Short on All projects (no rounding before dividing)", () => {
+  const { f, e, s, line } = surfaces(fr3({ target: dayOf(30), sittings: [[0, 60], [1, 61], [2, 61]], work: [{ stitches: 1801 }] }));
+  assert.ok(Math.abs(f.cadence_minutes_per_day - 60.7) < 1e-9 && f.work_left_minutes === 1821, "shown as 1,821 min at 60.7 a day");
+  assert.equal(f.projected_finish, "2026-12-31");
+  assert.equal(f.health, "behind");
+  assert.equal(e.chip.kind, "behind");
+  assert.equal(e.finish.date, "2026-12-31");
+  assert.equal(line.finish, "2026-12-31");
+  assert.equal(line.state, "short");
+  assert.deepEqual(s.chip, { kind: "short", label: "Short" });
+});
+
+await test("pace fixes FR3 (Codex 1): 40 min at 5/14 a day against a Mar 13 target is 112 days, Mar 22: Behind and Short, not On track / Fits; a speed of 0.01 a day still gives a date", () => {
+  const low = surfaces(fr3({ target: dayOf(103), sittings: [[0, 1], [6, 2], [13, 2]], work: [{ stitches: 1440 }] }));
+  assert.equal(low.f.projected_finish, "2027-03-22");
+  assert.equal(low.f.health, "behind");
+  assert.equal(low.e.chip.kind, "behind");
+  assert.equal(low.line.finish, "2027-03-22");
+  assert.equal(low.line.state, "short");
+  // 0.14 min over 14 days = 0.01 a day; 1,286 stitches at 0.0467 s each is about a minute: 100 days of work.
+  const slow = surfaces(fr3({ target: dayOf(101), sittings: [[0, 0.04], [6, 0.05], [13, 0.05]], work: [{ stitches: 1286 }] }));
+  assert.ok(slow.f.projected_finish, "a date, not null");
+  assert.equal(slow.e.finish.date, slow.f.projected_finish);
+  assert.equal(slow.line.finish, slow.f.projected_finish);
+  assert.ok(slow.f.projected_finish >= dayOf(99) && slow.f.projected_finish <= dayOf(101), slow.f.projected_finish);
+});
+
+await test("pace fixes FR3 (Opus S1): 5 rows in no section plus a section planned Dec 10 to 15, 60 a day, due Dec 15: not Behind, the finish is the end of the last lane (Dec 11) on every surface", () => {
+  const input = fr3({ target: dayOf(15), sections: [{ id: "S", planned_start: dayOf(10) }], work: [{ stitches: 60 }, { stitches: 60 }, { stitches: 60 }, { stitches: 60 }, { stitches: 60 }, { stitches: 60, section: "S" }, { stitches: 60, section: "S" }] });
+  const { f, e, s, line } = surfaces(input);
+  assert.equal(f.work_left_minutes, 420);
+  assert.equal(f.available_days, 15, "work can start today: the days run from today to the due date");
+  assert.equal(f.sections[0].projected_end, dayOf(11));
+  assert.equal(f.projected_finish, dayOf(11), "the end of the last lane");
+  assert.equal(f.health, "on_track");
+  assert.equal(e.chip.kind, "ok");
+  assert.equal(e.finish.date, dayOf(11));
+  assert.equal(line.finish, dayOf(11));
+  assert.notEqual(line.state, "short");
+  assert.equal(s.warn, null);
+  // A section with no planned start next to a later planned one: the unplanned one is work for today.
+  const unplanned = surfaces(fr3({ target: dayOf(15), sections: [{ id: "U", planned_start: null }, { id: "S", planned_start: dayOf(10) }],
+    work: [...Array.from({ length: 5 }, () => ({ stitches: 60, section: "U" })), { stitches: 60, section: "S" }, { stitches: 60, section: "S" }] }));
+  const endOf = (f, id) => f.sections.find((x) => x.section_id === id).projected_end;
+  assert.equal(endOf(unplanned.f, "U"), dayOf(5), "the unplanned section works from today");
+  assert.equal(endOf(unplanned.f, "S"), dayOf(11), "the planned one waits for its start");
+  assert.equal(unplanned.f.projected_finish, dayOf(11));
+  assert.equal(unplanned.line.finish, dayOf(11));
+  assert.equal(unplanned.e.finish.date, dayOf(11));
+});
+
+await test("pace fixes FR3 (Codex follow-up): lanes with a real gap, 120 min from Dec 3 then 180 min from Dec 10 at 60 a day: the project ends with its last lane (Dec 12), on both tabs, with the state to match", () => {
+  for (const [due, behind] of [[dayOf(12), false], [dayOf(11), true], [dayOf(13), false]]) {
+    const { f, e, line } = surfaces(fr3({ target: due, sections: [{ id: "A", planned_start: dayOf(3) }, { id: "B", planned_start: dayOf(10) }],
+      work: [{ stitches: 60, section: "A" }, { stitches: 60, section: "A" }, { stitches: 60, section: "B" }, { stitches: 60, section: "B" }, { stitches: 60, section: "B" }] }));
+    assert.deepEqual(f.sections.map((x) => x.projected_end), [dayOf(4), dayOf(12)]);
+    assert.equal(f.projected_finish, dayOf(12));
+    assert.equal(e.finish.date, dayOf(12));
+    assert.equal(line.finish, dayOf(12), "the shared walk waits for the second lane's release");
+    assert.equal(f.health === "behind", behind);
+    assert.equal(e.chip.kind === "behind", behind);
+    assert.equal(line.state === "short", behind);
+    assert.equal(f.available_days, daysBetweenDays(dayOf(3), due) + 1);
+  }
+});
+function daysBetweenDays(a, b) { return Math.round((Date.parse(b) - Date.parse(a)) / 86400000); }
+
+await test("pace fixes FR3 (Codex 2): a section of 1 stitch (0.4 min) starting Dec 3 takes a working day; the next lane starts the day after (Dec 3, Dec 4), no overlap", () => {
+  const { f, e, line } = surfaces(fr3({ target: dayOf(6), done: 150, sections: [{ id: "a", planned_start: dayOf(3) }, { id: "b", planned_start: dayOf(3) }],
+    work: [{ stitches: 1, section: "a" }, { stitches: 150, section: "b" }] }));
+  assert.ok(Math.abs(f.sections[0].work_left_minutes - 0) < 1, "0.4 min shows as 0");
+  assert.deepEqual(f.sections.map((x) => x.projected_end), [dayOf(3), dayOf(4)]);
+  assert.equal(f.projected_finish, dayOf(4));
+  assert.equal(e.finish.date, dayOf(4));
+  assert.equal(line.finish, dayOf(4));
+});
+
+await test("pace fixes FR3: a project's lanes in the shared walk: a gap between lanes leaves the minutes to the other projects, and one lane works at most once a day", () => {
+  const sim = need(shared, "simulateShared");
+  const today = "2026-12-01";
+  // Lane A (100 min, Dec 1) then lane B (60 min, from Dec 10), 60 a day, due Dec 12; another project with 600 min due Dec 20.
+  const one = { id: "one", due: dayOf(12), work: 160, need: 160 / 12, days: 12, lanes: [{ release: today, minutes: 100 }, { release: dayOf(10), minutes: 60 }] };
+  const other = { id: "other", due: dayOf(20), work: 600, need: 30, days: 20 };
+  const r = sim([one, other], today, 60);
+  assert.ok(r.get("one").finish <= dayOf(12), "it still finishes by its due date");
+  assert.ok(r.get("other").schedule.some((run) => run.minutes === 60 && run.from <= dayOf(5) && run.to >= dayOf(9)), "while the project has no lane released, the other one has the whole day");
+  const alone = sim([{ ...one }], today, 60);
+  assert.equal(alone.get("one").finish, dayOf(10));
+  // The 40 left of Dec 2 is not used by lane B (not released): one project alone with two released lanes of 30 min finishes on the second day, not the first.
+  const two = sim([{ id: "t", due: dayOf(5), work: 60, need: 12, days: 5, lanes: [{ release: today, minutes: 30 }, { release: today, minutes: 30 }] }], today, 60);
+  assert.equal(two.get("t").finish, dayOf(2), "a lane takes at least one working day; the next starts the day after");
+});
+
+await test("pace fixes FR3: the 12/1 screen from the exact numbers (Mom 1,051 min over 18 days, Sophie 1,450 over 22, you 114.6): the same screen, and the note keeps every run (never reads a middle run as 'from then on')", () => {
+  const exact = (e, work, lanes) => ({ ...e, work_left_exact: work, work_lanes: lanes });
+  const s = share([entry("mom", "Mom's One Row Scarf", exact(mom(), 1051, [{ release: "2026-12-01", minutes: 1051 }])), entry("sophie", "Sophie Hood", exact(sophie(), 1450, [{ release: "2026-12-01", minutes: 1450 }]))], "2026-12-01");
+  assert.equal(s.warn, null);
+  assert.deepEqual(s.projects.map((p) => [p.name, p.state, p.finish]), [["Mom's One Row Scarf", "tight", "2026-12-18"], ["Sophie Hood", "tight", "2026-12-22"]]);
+  assert.deepEqual(s.note, { strong: "Both fit: ", rest: "Sophie Hood gets 56 min a day until Dec 18, then 115." });
+  assert.deepEqual(s.chip, { kind: "tight", label: "Tight" });
+  // A project whose lanes have a gap, next to one that fills it: more than three runs, every one named up to the third, then "and so on".
+  const gap = share([
+    entry("one", "Gap hat", exact(fake({ need: 13.3, due: "2026-12-12", work: 160, days: 12, sittings: tenDays(60) }), 160, [{ release: "2026-12-01", minutes: 100 }, { release: "2026-12-10", minutes: 60 }])),
+    entry("two", "Long blanket", exact(fake({ need: 30, due: "2026-12-20", work: 600, days: 20 }), 600, [{ release: "2026-12-01", minutes: 600 }])),
+  ], "2026-12-01");
+  assert.equal(gap.warn, null);
+  assert.match(gap.note.rest, /^Gap hat gets 30 min a day until Dec 3, then 10 until Dec 4, then 0 until Dec 9, and so on; Long blanket gets 30 min a day until Dec 3, then 50 until Dec 4, then 60 until Dec 9, and so on\.$/);
+});
+
+await test("pace fixes FR3: one project alone, 1,500 random projects (cadence, work, sections, planned starts, gaps, finishing): the forecast, This project, All projects and the last lane's end agree, and the state follows", () => {
+  let seed = 3312012;
+  const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const pick = (n) => Math.floor(rand() * n);
+  let compared = 0, gaps = 0, unsectioned = 0, behindCount = 0;
+  for (let round = 0; round < 1500; round += 1) {
+    const sittings = [[0, 20 + pick(100) + (rand() < 0.5 ? 0 : Math.round(rand() * 10) / 10)], [1 + pick(3), 20 + pick(100)], [4 + pick(10), 5 + pick(100)]];
+    const total = sittings.reduce((sum, [, m]) => sum + m, 0);
+    const span = Math.max(...sittings.map(([ago]) => ago)) + 1;
+    const cadence = total / span, minPerStitch = total / 180;
+    const sectionCount = pick(4);
+    const sections = Array.from({ length: sectionCount }, (_, i) => ({ id: `s${i}`, planned_start: rand() < 0.25 ? null : addDay("2026-12-01", pick(16) - 2) }));
+    const work = [], finishing = [];
+    for (let i = 0; i < sectionCount + 1; i += 1) {
+      const section = i < sectionCount ? sections[i].id : null;
+      if (i === sectionCount && rand() < 0.4) continue;
+      for (let r = 0, n = pick(4); r < n; r += 1) work.push({ stitches: 1 + pick(260), section });
+      if (rand() < 0.3) finishing.push({ minutes: 1 + pick(120), section });
+    }
+    if (work.length + finishing.length === 0) continue;
+    const target = addDay("2026-12-01", pick(60));
+    const input = fr3({ target, sittings, sections, work, finishing });
+    // The independent walk: the lanes (a section with unit rows; everything else is one lane for today), by release day, one lane a day.
+    const withRows = new Set(work.filter((w) => w.section).map((w) => w.section));
+    const lanes = sections.filter((x) => withRows.has(x.id)).map((x) => ({
+      id: x.id, planned: x.planned_start, release: x.planned_start && x.planned_start > "2026-12-01" ? x.planned_start : "2026-12-01",
+      minutes: work.filter((w) => w.section === x.id).reduce((sum, w) => sum + w.stitches * minPerStitch, 0) + finishing.filter((fin) => fin.section === x.id).reduce((sum, fin) => sum + fin.minutes, 0),
+    }));
+    const rest = work.filter((w) => !w.section || !withRows.has(w.section)).reduce((sum, w) => sum + w.stitches * minPerStitch, 0)
+      + finishing.filter((fin) => !fin.section || !withRows.has(fin.section)).reduce((sum, fin) => sum + fin.minutes, 0);
+    if (rest > 1e-6) { lanes.push({ id: null, planned: null, release: "2026-12-01", minutes: rest }); unsectioned += 1; }
+    // By release day; among lanes released the same day the sections come first (planned start, none last, then id), the rest last.
+    const key = (lane) => `${lane.release}|${lane.id === null ? 1 : 0}|${lane.planned ?? "9999"}|${lane.id}`;
+    lanes.sort((a, b) => (key(a) < key(b) ? -1 : 1));
+    if (lanes.length > 0 && lanes[0].release > target) continue;
+    let date = "2026-12-01", finish = null;
+    const ends = new Map();
+    for (const lane of lanes) {
+      let left = lane.minutes;
+      if (left <= 1e-6) continue;
+      if (date < lane.release) { if (lane.release > date) gaps += 1; date = lane.release; }
+      while (left > 1e-6) { left -= cadence; if (left > 1e-6) date = addDay(date, 1); }
+      ends.set(lane.id, date);
+      finish = date;
+      date = addDay(date, 1);
+    }
+    const { f, e, line } = surfaces(input);
+    assert.equal(f.projected_finish, finish, `round ${round}: forecast ${f.projected_finish}, last lane ${finish}: ${JSON.stringify({ sittings, sections, work, finishing, target })}`);
+    for (const lane of f.sections) if (ends.has(lane.section_id)) assert.equal(lane.projected_end, ends.get(lane.section_id), `round ${round}: lane ${lane.section_id}`);
+    if (e.finish.date) assert.equal(e.finish.date, finish, `round ${round}: This project`);
+    assert.equal(line.finish, finish, `round ${round}: All projects ${line.finish} vs ${finish}: ${JSON.stringify({ sittings, sections, work, finishing, target })}`);
+    const behind = finish > target;
+    assert.equal(f.health === "behind", behind, `round ${round}: health`);
+    assert.equal(e.chip.kind === "behind", behind, `round ${round}: chip ${e.chip.label}`);
+    assert.equal(line.state === "short", behind, `round ${round}: state ${line.state}, finish ${finish}, due ${target}`);
+    compared += 1;
+    if (behind) behindCount += 1;
+  }
+  assert.ok(compared > 1000 && gaps > 100 && unsectioned > 500 && behindCount > 150, `${compared} compared, ${gaps} with a gap, ${unsectioned} with unsectioned work, ${behindCount} behind`);
 });
 
 await test("pace fixes 1: the Pace header chip follows the tab: the project's own on This project, the worst project's on All projects; Past due is its own state", () => {

@@ -71,6 +71,12 @@ export interface CraftEstimate {
   walk_minutes: number[] | null;
   /** Pace fixes (4/5): the forecast's work left in minutes and the days from its start to the due date (today and the due date both count); null without a price or a due date. The shared time's day-by-day plan reads them. */
   work_left_minutes: number | null;
+  /**
+   * Pace fixes FR3: the same work left unrounded, and the lanes it is walked through (release day and exact minutes, first to last). The shared
+   * time's day-by-day plan works from these, so a date and a state never come from the rounded numbers shown on screen.
+   */
+  work_left_exact: number | null;
+  work_lanes: Array<{ release: string; minutes: number }>;
   available_days: number | null;
   /** E4: the speed behind the minutes is yours (measured), not the plan's. */
   measured: boolean;
@@ -522,6 +528,8 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
     sittings_without_rows: sittingsWithoutRows,
     walk_minutes: priced && nowWalk && rowsNeededPerDay !== null ? nowWalk.taken.map(pricedCost) : null,
     work_left_minutes: priced ? workLeft : null,
+    work_left_exact: priced ? forecast.work_left_exact : null,
+    work_lanes: priced ? forecast.work_lanes.map((lane) => ({ release: lane.release, minutes: lane.minutes })) : [],
     available_days: daysLeft ?? null,
     measured,
     sitting_days: sittingDays(pace.sessions, today),
