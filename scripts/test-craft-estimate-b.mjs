@@ -124,7 +124,7 @@ await test("E4 one project only = This project: minutes needed, rows a day, your
     assert.equal(s.needed_minutes_per_day, e.forecast.needed_minutes_per_day, `${name}: total`);
     assert.equal(s.you_minutes_per_day, e.forecast.cadence_minutes_per_day, `${name}: your minutes a day`);
     assert.equal(s.you_days, e.forecast.cadence_days, `${name}: days`);
-    assert.equal(line.rows_text, `${e.rows_needed_per_day} rows a day`, `${name}: rows a day = This project's From here`);
+    assert.equal(line.rows_text, `${e.rows_needed_per_day} rows a day from now`, `${name}: rows a day = This project's From here (labelled 'from now')`);
     assert.equal(s.tiles[0].value, String(Math.round(e.forecast.needed_minutes_per_day)));
     assert.equal(s.tiles[0].sub, "for 1 project");
     assert.equal(s.tiles[1].value, String(Math.round(e.forecast.cadence_minutes_per_day)));
@@ -147,23 +147,25 @@ await test("E4 the plan's picture: scarf (Dec 18) first, the Hood (Dec 22) gets 
   assert.deepEqual([s.tiles[0].unit, s.tiles[0].sub], ["min a day", "for 2 projects"], "the simple sum (the plan's 251 used a guessed Hood; this fixture's Hood needs more)");
   assert.deepEqual([s.tiles[1].value, s.tiles[1].unit, s.tiles[1].sub], ["122", "min a day", "over 2 days"], "(105 + 138) ÷ 2 days");
   const [first, second] = s.projects;
-  assert.equal(first.state, "fits");
+  assert.equal(first.state, "tight", "pace fixes 4: at its own pace it runs out on its due date (Dec 18): Tight, not Fits");
   assert.equal(first.given, scarf.forecast.needed_minutes_per_day);
-  assert.equal(first.rows_text, "15 rows a day");
+  assert.equal(first.rows_text, "15 rows a day from now");
   assert.equal(first.minutes_text, "74 min");
   assert.equal(first.due_text, "due Fri, Dec 18");
-  assert.equal(first.line, "Fits, at plan speed.");
+  assert.equal(first.finish, "2026-12-18");
+  assert.equal(first.line, "Fits with time shared · finish about Dec 18. Tight: on the due date.");
   assert.equal(second.state, "short");
   assert.equal(second.given, 121.5 - 74, "what is left after the scarf's 74");
   assert.equal(second.rows, rowsWithin(hood.walk_minutes, second.given), "rows that fit in it, by the same walk");
-  assert.equal(second.rows_text, `${hood.rows_needed_per_day} rows a day`);
-  assert.equal(second.line, `Short: 48 min a day left for it, about ${second.rows} rows.`);
+  assert.equal(second.rows_text, `${hood.rows_needed_per_day} rows a day from now`);
+  assert.match(second.line, new RegExp(`^Short: 48 min a day left for it, about ${second.rows} rows\\. Finish about \\w{3} \\d+(, \\d{4})?, \\d+ days late\\.$`));
+  assert.ok(second.finish > "2026-12-22", "it runs out after its due date");
   assert.ok(second.rows > 0 && second.rows < hood.rows_needed_per_day);
   assert.ok(Math.abs(second.bar - 47.5 / hood.forecast.needed_minutes_per_day) < 1e-9);
   assert.equal(s.warn.strong, "At 122 min a day there is time for Mom's One Row Scarf, but not both.");
   const alt = Math.round(scarf.forecast.needed_minutes_per_day + hood.forecast.plan_cadence_minutes_per_day);
   assert.equal(s.warn.rest, ` If Sophie Hood (Jenna) reaches its plan speed, both need ${alt}.`);
-  assert.deepEqual(s.facts.map((f) => [f.label, f.strong]), [["Order", "Soonest due first"], ["Finish", "No dates until 3 days of sittings"]]);
+  assert.deepEqual(s.facts.map((f) => [f.label, f.strong]), [["Order", "Soonest due first"], ["Finish", "With time shared, at 122 min a day"]]);
   assert.equal(s.facts[0].small, "Its rows come first. The rest goes to the next one.");
 });
 
@@ -175,7 +177,7 @@ await test("E4 minutes, never rows, across projects: a big-row and a small-row p
   assert.equal(s.needed_minutes_per_day, Math.round(sum * 10) / 10);
   assert.notEqual(big.rows_needed_per_day + small.rows_needed_per_day, Math.round(sum), "a row sum would be another number");
   assert.equal(s.tiles[0].unit, "min a day");
-  assert.ok(s.projects.every((p) => /^\d+ rows a day$/.test(p.rows_text)), "each project keeps its own rows");
+  assert.ok(s.projects.every((p) => /^\d+ rows a day from now$/.test(p.rows_text)), "each project keeps its own rows");
 });
 
 await test("E4 left out: no due date (named), Done / Cancelled (quietly), On Hold (named), every row ticked (quietly), unreadable (counted)", () => {
@@ -216,10 +218,11 @@ await test("E4 not enough time for everyone: the later ones give way, in order; 
   assert.deepEqual(s.projects.map((p) => [p.name, p.state]), [["First", "short"], ["Second", "short"], ["Third", "short"]]);
   assert.equal(s.projects[0].given, 40, "the soonest due takes all 40");
   assert.equal(s.projects[1].given, 0);
-  assert.equal(s.projects[1].line, "Short: no time left for it at 40 min a day.");
+  assert.match(s.projects[1].line, /^Short: no time left for it at 40 min a day\.( Finish about .*, \d+ days late\.)?$/);
   assert.equal(s.projects[1].rows, 0);
   assert.equal(s.warn.strong, "At 40 min a day there isn't time for any of them.");
-  // More time: the first fits, what is left goes to the second (short), the third gets nothing.
+  // More time (pace fixes 4): the first takes its own minutes, what is left goes to the second, the third gets nothing yet; but
+  // by due date they all fit: the second catches up once the first is due, the third once the second is done.
   const second = mk("2026-12-10", "b-"), third = mk("2026-12-20", "c-");
   const minutes = Math.round(first.forecast.needed_minutes_per_day + second.forecast.needed_minutes_per_day / 2);
   const roomy = est(craft({ target: "2026-12-01", prefix: "f-", finishingMinutes: 0, parts: [{ id: "p1", name: "P", rows: 200, stitches: () => 30, planSec: 10 }],
@@ -227,11 +230,18 @@ await test("E4 not enough time for everyone: the later ones give way, in order; 
   const t = share([entry("a", "First", roomy), entry("b", "Second", second), entry("c", "Third", third)]);
   const [a, b, c] = t.projects;
   assert.equal(t.you_minutes_per_day, minutes);
-  assert.deepEqual([a.state, b.state, c.state], ["fits", "short", "short"]);
-  assert.ok(Math.abs(b.given - (minutes - a.needed)) < 1e-9, "what is left after the first goes to the next");
+  assert.deepEqual([a.state, b.state, c.state], ["tight", "tight", "fits"]);
+  assert.ok(Math.abs(b.given - (minutes - a.needed)) < 1e-9, "today the second gets what is left after the first");
   assert.equal(c.given, 0);
-  assert.equal(b.line, `Short: ${Math.round(minutes - a.needed)} min a day left for it, about ${b.rows} rows.`);
-  assert.equal(t.warn.strong, `At ${minutes} min a day there is time for First, but not all 3.`);
+  assert.equal(t.warn, null, "by due date everything fits: no warning");
+  assert.match(t.note.rest, /^Second gets \d+ min a day until Dec 1, then \d+/);
+  // A little less time: the second can't catch up by its due date, and the warning is back.
+  const squeezed = est(craft({ target: "2026-12-01", prefix: "f-", finishingMinutes: 0, parts: [{ id: "p1", name: "P", rows: 200, stitches: () => 30, planSec: 10 }],
+    sessions: [session({ session_date: "2026-11-22", minutes: Math.round(first.forecast.needed_minutes_per_day) + 2 })] }));
+  const q = share([entry("a", "First", squeezed), entry("b", "Second", second), entry("c", "Third", third)]);
+  assert.equal(q.projects[1].state, "short");
+  assert.equal(q.warn.strong, `At ${q.you_minutes_per_day} min a day there is time for First, but not all 3.`);
+  assert.equal(q.note, null);
   // Enough for all: everyone fits and there is no warning.
   const plenty = est(craft({ target: "2026-12-01", prefix: "f-", finishingMinutes: 0, parts: [{ id: "p1", name: "P", rows: 200, stitches: () => 30, planSec: 10 }],
     sessions: [session({ session_date: "2026-11-22", minutes: 400 })] }));
@@ -264,7 +274,7 @@ await test("E4 rows only (no stitch counts): listed with rows a day, never in th
   const s = share([entry("r", "Rows only", rowsOnly), entry("f", "Fresh", fresh)]);
   const r = s.projects.find((p) => p.name === "Rows only");
   assert.equal(r.state, "rows_only");
-  assert.equal(r.rows_text, `${rowsOnly.rows_needed_per_day} rows a day`);
+  assert.equal(r.rows_text, `${rowsOnly.rows_needed_per_day} rows a day from now`);
   assert.equal(r.minutes_text, null);
   assert.equal(s.needed_minutes_per_day, fresh.forecast.needed_minutes_per_day);
   assert.equal(s.you_minutes_per_day, 0);
@@ -280,7 +290,17 @@ await test("E4 control: This project numbers don't move (every field the base co
   return import(base).then((old) => {
     for (const input of [scarfInput(), hoodToday(), hoodToday({ today: "2026-11-24" }), craft({ target: null }), craft({ target: "2026-11-20" })]) {
       const now = est(input), before = old.buildCraftEstimate(input);
-      for (const key of Object.keys(before)) assert.deepEqual(now[key], before[key], key);
+      // Pace fixes 2 and 3 changed words only: the Today box's own chip, "needed today (set this morning)", "from now". Numbers are the same.
+      const unlabel = (key, value) => {
+        const copy = structuredClone(value);
+        if (key === "front") { delete copy.chip; copy.line = copy.line.replace(" today (set this morning), done", ", done"); }
+        if (key === "sheet") {
+          copy.tiles[0].sub = copy.tiles[0].sub.replace(", set this morning", "");
+          for (const fact of copy.facts) if (fact.key === "from_here") { fact.strong = fact.strong.replace(" from now", ""); fact.small = fact.small.replace(/ Today's \d+ was set this morning and holds all day\./, ""); }
+        }
+        return copy;
+      };
+      for (const key of Object.keys(before)) assert.deepEqual(unlabel(key, now[key]), before[key], key);
     }
   }).finally(() => rmSync(dir, { recursive: true, force: true }));
 });
@@ -314,10 +334,10 @@ await test("E4 tab: needed vs you, who gives way, each project soonest due first
   assert.match(html, new RegExp(`<span class="craft-eyebrow">Needed</span><p class="cp-num"><strong>${s.tiles[0].value}</strong> min a day</p><p class="cp-sub">for 2 projects</p>`));
   assert.match(html, /<span class="craft-eyebrow">You<\/span><p class="cp-num"><strong>122<\/strong> min a day<\/p><p class="cp-sub">over 2 days<\/p>/);
   assert.match(html, /<p class="cp-warn"><strong>At 122 min a day there is time for Mom(&#x27;|')s One Row Scarf, but not both\.<\/strong> If Sophie Hood \(Jenna\) reaches its plan speed, both need \d+\.<\/p>/);
-  assert.match(html, /<ol class="cp-projects" aria-label="Projects, soonest due first"><li data-state="fits"><div class="cp-p1"><strong>Mom(&#x27;|')s One Row Scarf<\/strong><span>due Fri, Dec 18<\/span><\/div><div class="cp-p2"><strong>15 rows a day<\/strong><span>74 min<\/span><\/div><span class="cp-meter" role="img" aria-label="Gets 74 of 74 min a day"><i style="width:100%"><\/i><\/span><p class="cp-pl">Fits, at plan speed\.<\/p><\/li>/);
-  assert.match(html, /<li data-state="short">.*<span class="cp-meter short" role="img" aria-label="Gets 48 of \d+ min a day"><i style="width:\d+%"><\/i><\/span><p class="cp-pl">Short: 48 min a day left for it, about \d+ rows\.<\/p><\/li><\/ol>/);
+  assert.match(html, /<ol class="cp-projects" aria-label="Projects, soonest due first"><li data-state="tight"><div class="cp-p1"><strong>Mom(&#x27;|')s One Row Scarf<\/strong><span>due Fri, Dec 18<\/span><\/div><div class="cp-p2"><strong>15 rows a day from now<\/strong><span>74 min<\/span><\/div><span class="cp-meter" role="img" aria-label="Gets 74 of 74 min a day"><i style="width:100%"><\/i><\/span><p class="cp-pl">Fits with time shared · finish about Dec 18\. Tight: on the due date\.<\/p><\/li>/);
+  assert.match(html, /<li data-state="short">.*<span class="cp-meter short" role="img" aria-label="Gets 48 of \d+ min a day"><i style="width:\d+%"><\/i><\/span><p class="cp-pl">Short: 48 min a day left for it, about \d+ rows\. Finish about [^<]+ days late\.<\/p><\/li><\/ol>/);
   assert.match(html, /<dt>Order<\/dt><dd><strong>Soonest due first<\/strong><small>Its rows come first\. The rest goes to the next one\.<\/small><\/dd>/);
-  assert.match(html, /<dt>Finish<\/dt><dd><strong>No dates until 3 days of sittings<\/strong>/);
+  assert.match(html, /<dt>Finish<\/dt><dd><strong>With time shared, at 122 min a day<\/strong>/);
   assert.match(render(ui.SharedTimeBody, { shared: null }), /Working out the shared time…/);
   assert.match(render(ui.SharedTimeBody, { shared: "failed" }), /couldn&#x27;t be read/);
   const empty = render(ui.SharedTimeBody, { shared: share([entry("b", "Socks", est(scarfInput({ target: null })))]) });
@@ -329,11 +349,12 @@ await test("E4 wiring: the tab reads every project only while it is open, with t
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
   assert.match(src, /export function useSharedTime\(enabled: boolean, reload: string\)/);
   assert.match(src, /if \(!enabled\) return;/);
+  assert.ok(src.includes("useSharedTime(estimate !== null, reload)"), "the section reads the shared time with its estimate (the header chip and the Finish fact use it too)");
   assert.match(src, /fetch\("\/api\/craft\/pace", \{ cache: "no-store" \}\)/);
-  assert.equal((src.match(/useSharedTime\(tab === "all", reload\)/g) ?? []).length, 2, "the inside section and the sheet");
+  assert.ok(src.includes("useSharedTime(true, reload)"), "the sheet");
   assert.doesNotMatch(src, /setInterval|setTimeout/);
-  assert.match(screen, /<CraftPaceSection estimate=\{estimate\} reload=\{paceKey\} onAddRows=\{addRows\} \/>/);
-  assert.match(screen, /<CraftPaceSheet estimate=\{estimate\} onClose=\{\(\) => setSheet\(null\)\} reload=\{paceKey\} onAddRows=\{addRows\} \/>/);
+  assert.match(screen, /<CraftPaceSection estimate=\{estimate\} projectId=\{projectId\} reload=\{paceKey\} onAddRows=\{addRows\} \/>/);
+  assert.match(screen, /<CraftPaceSheet estimate=\{estimate\} projectId=\{projectId\} onClose=\{\(\) => setSheet\(null\)\} reload=\{paceKey\} onAddRows=\{addRows\} \/>/);
   const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8").split("Craft estimates E3 + E4")[1];
   assert.ok(css, "E3 + E4 styles");
   for (const size of css.matchAll(/font(?:-size)?:[^;]*?(\d+)px/g)) assert.ok(Number(size[1]) >= 12, `type floor: ${size[0]}`);
@@ -406,6 +427,180 @@ async function atScarfEvening(fn) {
   globalThis.Date = class extends realDate { constructor(...args) { super(...(args.length ? args : ["2026-11-23T01:24:00Z"])); } static now() { return new realDate("2026-11-23T01:24:00Z").getTime(); } };
   try { return await fn(); } finally { globalThis.Date = realDate; }
 }
+
+// ── Pace fixes 1/4 (Baseline 41b1d2a4): the header chip by tab, sharing time by due dates, a shared finish date ──
+
+/** A hand-made estimate with just what the shared time reads (so the numbers on Brent's 12/1 screen can be pinned exactly). */
+function fake({ need, due, work, days, today = "2026-12-01", sittings = [], rows = 17, word = "row", ready = true, plan = null, chip = { kind: "ok", label: "On track" } }) {
+  return {
+    today, target_date: due, chip, mode: "equal", row_word: word, rows_left: 300, rows_needed_per_day: rows, work_left_minutes: work, available_days: days,
+    walk_minutes: Array(80).fill(3.9), measured: true, sitting_days: sittings,
+    forecast: { needed_minutes_per_day: need, finish_ready: ready, plan_cadence_minutes_per_day: plan },
+  };
+}
+/** `you` minutes a day: ten days of sittings ending today, all on the first project. */
+const tenDays = (minutes, today = "2026-12-01") => Array.from({ length: 10 }, (_, i) => ({ date: new Date(Date.parse(`${today}T00:00:00Z`) - (9 - i) * 86400000).toISOString().slice(0, 10), minutes }));
+// Today Tue 12/1: Mom's One Row Scarf 58.4 a day due 12/18 (18 days), Sophie's Hood 65.9 a day due 12/22 (22 days), you 114.6 over 10 days.
+const mom = (extra = {}) => fake({ need: 58.4, due: "2026-12-18", work: 1051, days: 18, rows: 15, ...extra });
+const sophie = (extra = {}) => fake({ need: 65.9, due: "2026-12-22", work: 1450, days: 22, rows: 17, sittings: tenDays(114.6), ...extra });
+const screen1201 = () => share([entry("mom", "Mom's One Row Scarf", mom()), entry("sophie", "Sophie Hood", sophie())], "2026-12-01");
+
+await test("pace fixes 4: Mom 58.4 due 12/18, Sophie 65.9 due 12/22, you 114.6: both fit (no 'not both'), Sophie gets 56 until Dec 18 then 115, shared finish Dec 22", () => {
+  const s = screen1201();
+  assert.equal(s.you_minutes_per_day, 114.6);
+  assert.equal(s.tiles[0].value, "124", "needed 124 (58.4 + 65.9) is more than the 115 a day, and it still fits by due date");
+  assert.equal(s.warn, null, "the false 'but not both' banner is gone");
+  assert.deepEqual(s.projects.map((p) => [p.name, p.state, p.finish]), [["Mom's One Row Scarf", "tight", "2026-12-18"], ["Sophie Hood", "tight", "2026-12-22"]]);
+  const [m, h] = s.projects;
+  assert.equal(m.given, 58.4);
+  assert.ok(Math.abs(h.given - 56.2) < 1e-9, `Sophie gets ${h.given} today (114.6 − 58.4)`);
+  assert.equal(Math.round(h.given), 56);
+  assert.deepEqual(h.schedule, [{ from: "2026-12-01", to: "2026-12-18", minutes: 56 }, { from: "2026-12-19", to: "2026-12-21", minutes: 115 }], "the finishing day (a part day) isn't a run");
+  assert.equal(h.line, "Fits with time shared · finish about Dec 22. Tight: on the due date.");
+  assert.equal(h.rows_text, "17 rows a day from now");
+  assert.deepEqual(s.note, { strong: "Both fit: ", rest: "Sophie Hood gets 56 min a day until Dec 18, then 115." });
+  assert.deepEqual(s.chip, { kind: "tight", label: "Tight" });
+});
+
+await test("pace fixes 4: the check is by due date, not by a flat daily split (needed 124 vs 115 fits; the old split said short)", () => {
+  // Cumulative, soonest due first: by Dec 18 Mom's 1,051 min ≤ 114.6 × 18; by Dec 22 both's 2,501 ≤ 114.6 × 22 = 2,521.
+  const s = screen1201();
+  assert.ok(1051 <= 114.6 * 18 && 1051 + 1450 <= 114.6 * 22);
+  assert.ok(s.projects.every((p) => p.state !== "short"));
+  // The same two projects with 5 min a day less: by Dec 22 they need 2,501 > 109.6 × 22 = 2,411: Sophie runs out after her due date.
+  const less = share([entry("mom", "Mom's One Row Scarf", mom()), entry("sophie", "Sophie Hood", sophie({ sittings: tenDays(109.6) }))], "2026-12-01");
+  assert.equal(less.projects[0].state, "tight", "Mom still finishes on Dec 18");
+  assert.equal(less.projects[1].state, "short");
+  assert.ok(less.projects[1].finish > "2026-12-22" && less.projects[1].finish <= "2026-12-26", less.projects[1].finish);
+  assert.match(less.projects[1].line, /^Short: 51 min a day left for it, about \d+ rows\. Finish about Dec 2\d, \d days? late\.$/);
+  assert.equal(less.warn.strong, "At 110 min a day there is time for Mom's One Row Scarf, but not both.");
+  assert.equal(less.note, null, "no good news while one is short");
+  assert.deepEqual(less.chip, { kind: "short", label: "Short" });
+});
+
+await test("pace fixes 4: when nobody can fit, the banner still warns", () => {
+  const hopeless = share([entry("mom", "Mom's One Row Scarf", mom({ need: 120, work: 2160 })), entry("sophie", "Sophie Hood", sophie({ need: 90, work: 1980, sittings: tenDays(100) }))], "2026-12-01");
+  assert.deepEqual(hopeless.projects.map((p) => p.state), ["short", "short"]);
+  assert.equal(hopeless.warn.strong, "At 100 min a day there isn't time for either.");
+  assert.deepEqual(hopeless.chip, { kind: "short", label: "Short" });
+});
+
+await test("pace fixes 4: rounding: you 115.4 and Mom 57.6 leave Sophie 57.8, shown as 58 (each number is rounded on its own)", () => {
+  const s = share([entry("mom", "Mom's One Row Scarf", mom({ need: 57.6, work: 1037 })), entry("sophie", "Sophie Hood", sophie({ sittings: tenDays(115.4) }))], "2026-12-01");
+  assert.equal(s.you_minutes_per_day, 115.4);
+  assert.ok(Math.abs(s.projects[1].given - 57.8) < 1e-9);
+  const html = render(ui.SharedTimeBody, { shared: s });
+  assert.match(html, /aria-label="Gets 58 of 66 min a day"/);
+  assert.match(html, /<strong>115<\/strong> min a day/);
+  assert.match(html, /<strong>124<\/strong> min a day/, "needed 57.6 + 65.9 = 123.5, shown 124");
+});
+
+await test("pace fixes 4: spare minutes go to the soonest due project; a project whose work is used up gives its minutes to the next", () => {
+  const sim = need(shared, "simulateShared");
+  const today = "2026-12-01";
+  // Plenty of time: both finish early; the soonest due takes the spare first.
+  const r = sim([
+    { id: "a", due: "2026-12-18", need: 58.4, work: 1051, days: 18 },
+    { id: "b", due: "2026-12-22", need: 65.9, work: 1450, days: 22 },
+  ], today, 400);
+  assert.equal(r.get("a").finish, "2026-12-04", "1,051 min at 58.4 + 275.7 spare = 334 a day: 4 days");
+  assert.ok(r.get("b").finish > r.get("a").finish && r.get("b").finish < "2026-12-12");
+  assert.equal(r.get("a").today, 400 - 65.9, "today the soonest due takes everything that is not the other's own minutes");
+  // No minutes: nothing finishes. Work already used up: finishes today.
+  assert.equal(sim([{ id: "a", due: "2026-12-18", need: 58.4, work: 1051, days: 18 }], today, 0).get("a").finish, null);
+  assert.equal(sim([{ id: "a", due: "2026-12-18", need: 0, work: 0, days: 18 }], today, 50).get("a").finish, today);
+  // Past its due date a project takes everything it has left, before anyone else's own minutes: a late project is served first.
+  const late = sim([
+    { id: "late", due: "2026-12-01", need: 100, work: 300, days: 1 },
+    { id: "b", due: "2026-12-10", need: 50, work: 450, days: 10 },
+  ], today, 120);
+  assert.equal(late.get("late").today, 100, "its own need on its due day (today)");
+});
+
+await test("pace fixes 4: one project alone: Fits when its work runs out 3 or more days early, Tight within 2 days of the due date (the due date included), Short after it", () => {
+  const one = (minutes) => share([entry("p", "Hat", fake({ need: 60, due: "2026-12-11", work: 660, days: 11, sittings: tenDays(minutes) }))], "2026-12-01");
+  assert.equal(one(60).projects[0].state, "tight", "exactly its need: runs out on the due date");
+  assert.equal(one(60).projects[0].finish, "2026-12-11", "60 a day from Dec 1: 11 days, today and the due date both count");
+  assert.equal(one(75).projects[0].state, "tight", "9 days: Dec 9, 2 days early");
+  assert.equal(one(75).projects[0].finish, "2026-12-09");
+  assert.equal(one(100).projects[0].state, "fits", "7 days: Dec 7, 4 days early");
+  assert.equal(one(100).projects[0].line, "Fits, at your speed · finish about Dec 7.", "alone it isn't 'with time shared'");
+  assert.equal(one(40).projects[0].state, "short");
+  assert.deepEqual([one(100).chip?.label, one(75).chip?.label, one(40).chip?.label], ["Fits", "Tight", "Short"]);
+});
+
+await test("pace fixes 1: the Pace header chip follows the tab: the project's own on This project, the worst project's on All projects; Past due is its own state", () => {
+  const e = fake({ need: 58.4, due: "2026-12-18", work: 1051, days: 18 });
+  const s = screen1201();
+  assert.deepEqual(ui.paceHeaderChip("this", e, s), e.chip, "This project keeps the project's own chip");
+  assert.deepEqual(ui.paceHeaderChip("all", e, s), { kind: "tight", label: "Tight" });
+  assert.equal(ui.paceHeaderChip("all", e, null), null, "nothing is claimed while the shared time is read");
+  assert.equal(ui.paceHeaderChip("all", e, "failed"), null);
+  // A green project chip never shows on All projects while a project is Short.
+  const short = share([entry("mom", "Mom's One Row Scarf", mom({ chip: { kind: "ok", label: "On track" } })), entry("sophie", "Sophie Hood", sophie({ sittings: tenDays(109.6) }))], "2026-12-01");
+  assert.equal(ui.paceHeaderChip("all", e, short).label, "Short");
+  assert.equal(ui.paceHeaderChip("this", e, short).label, "On track");
+  // Worst first: Past due > Short > Tight > Fits.
+  const late = share([entry("old", "Late hat", fake({ need: 10, due: "2026-11-25", work: 80, days: 8 })), entry("mom", "Mom's One Row Scarf", mom()), entry("sophie", "Sophie Hood", sophie({ sittings: tenDays(109.6) }))], "2026-12-01");
+  assert.deepEqual(late.chip, { kind: "past_due", label: "Past due" });
+  assert.equal(late.projects[0].state, "past_due");
+  const fits = share([entry("a", "A", fake({ need: 30, due: "2026-12-20", work: 600, days: 20, sittings: tenDays(100) }))], "2026-12-01");
+  assert.deepEqual(fits.chip, { kind: "fits", label: "Fits" });
+  assert.equal(share([entry("r", "Rows only", { ...fake({ need: 1, due: "2026-12-20", work: null, days: 20 }), mode: "rows" })], "2026-12-01").chip, null, "nothing to say: no chip");
+  // The inside section and the sheet both pick the chip with it.
+  const src = readFileSync(new URL("../src/components/craft/CraftPace.tsx", import.meta.url), "utf8");
+  assert.equal((src.match(/paceHeaderChip\(tab, estimate, shared\)/g) ?? []).length, 2, "section and sheet");
+  assert.doesNotMatch(src, /<PaceChip chip=\{estimate\.chip\} \/>/, "no header chip that ignores the tab");
+});
+
+await test("pace fixes 1/4: All projects tab shows the note, the labelled rows count, the Tight state and the per-day bar; This project's Finish fact adds the shared date", () => {
+  const s = screen1201();
+  const html = render(ui.SharedTimeBody, { shared: s });
+  assert.doesNotMatch(html, /not both/);
+  assert.match(html, /<p class="cp-note"><strong>Both fit: <\/strong>Sophie Hood gets 56 min a day until Dec 18, then 115\.<\/p>/);
+  assert.match(html, /<li data-state="tight">.*Sophie Hood.*<strong>17 rows a day from now<\/strong><span>66 min<\/span>.*aria-label="Gets 56 of 66 min a day".*Fits with time shared · finish about Dec 22\. Tight: on the due date\./);
+  assert.doesNotMatch(html, /class="cp-meter short"/, "a project that fits isn't drawn as short");
+  assert.match(html, /<dt>Finish<\/dt><dd><strong>With time shared, at 115 min a day<\/strong>/);
+  assert.ok(!/Claude|Anthropic/i.test(html));
+});
+
+await test("pace fixes 5: the This project Finish fact reads 'at this project's pace' and 'with time shared' when the project shares time; unchanged when it doesn't", () => {
+  const s = screen1201();
+  const facts = [{ key: "left", label: "Left", strong: "300 rows", small: "x" }, { key: "finish", label: "Finish", strong: "About Sat, Dec 19", small: "3 days early." }];
+  const out = need(shared, "finishFactWithShared")(facts, s, "sophie");
+  assert.deepEqual(out[1], { key: "finish", label: "Finish", strong: "About Sat, Dec 19 at this project's pace", small: "3 days early. About Tue, Dec 22 with time shared (the due date)." });
+  assert.deepEqual(out[0], facts[0]);
+  const fn = need(shared, "finishFactWithShared");
+  assert.deepEqual(fn(facts, s, "nobody"), facts, "not in the shared time");
+  assert.deepEqual(fn(facts, null, "sophie"), facts, "not read yet");
+  assert.deepEqual(fn(facts, "failed", "sophie"), facts);
+  const alone = share([entry("sophie", "Sophie Hood", sophie())], "2026-12-01");
+  assert.deepEqual(fn(facts, alone, "sophie"), facts, "alone: nothing is shared");
+  const noDate = [{ key: "finish", label: "Finish", strong: "No date yet", small: "Needs 3 counted sittings." }];
+  assert.equal(fn(noDate, s, "sophie")[0].strong, "No date yet", "no own date: its words stay");
+  assert.match(fn(noDate, s, "sophie")[0].small, /^Needs 3 counted sittings\. About Tue, Dec 22 with time shared \(the due date\)\.$/);
+  // Rendered through the This project body when the shared time is passed in.
+  const e = est(scarfInput());
+  const html = render(ui.CraftPaceBody, { estimate: e, tab: "this", onTab: () => {}, shared: share([entry("p1", "Mom's One Row Scarf", e), entry("p2", "Sophie Hood", est(hoodToday()))]), projectId: "p1" });
+  assert.match(html, /<dt>Finish<\/dt><dd><strong>No date yet<\/strong><small>Needs 3 counted sittings[^<]*About \w{3}, \w{3} \d+ with time shared/);
+});
+
+await test("pace fixes 2: the Today box chip is its own: 'N to go' or 'Done today' on the front; no chip when there is no target; the project chip stays in the Pace header", () => {
+  const scarf = est(scarfInput());
+  const html = render(ui.CraftTodayBox, { estimate: scarf, onOpen: () => {} });
+  assert.match(html, /<span class="cp-chip">15 to go<\/span>/);
+  assert.doesNotMatch(html, /Too early to tell/);
+  const done = { ...scarf, front: { ...scarf.front, chip: { kind: "ok", label: "Done today" } } };
+  assert.match(render(ui.CraftTodayBox, { estimate: done, onOpen: () => {} }), /<span class="cp-chip ok">Done today<\/span>/);
+  const none = { ...scarf, front: { ...scarf.front, chip: null } };
+  const bare = render(ui.CraftTodayBox, { estimate: none, onOpen: () => {} });
+  assert.doesNotMatch(bare, /cp-chip/);
+  assert.match(bare, /aria-label="Today: 0 of 15 rows\. 15 rows a day to finish by Fri, Dec 18\. Open Pace"/);
+  // The tight chip has its own colour class.
+  assert.match(render(ui.PaceChip, { chip: { kind: "tight", label: "Tight" } }), /class="cp-chip tight"/);
+  assert.match(render(ui.PaceChip, { chip: { kind: "short", label: "Short" } }), /class="cp-chip behind"/);
+  assert.match(render(ui.PaceChip, { chip: { kind: "fits", label: "Fits" } }), /class="cp-chip ok"/);
+});
 
 await test("E4 route: GET /api/craft/pace (no project_id) carries `shared` over every project's own estimate and stage; ?project_id= doesn't", async () => {
   const projects = [{ id: SCARF, name: "Mom's One Row Scarf", input: scarfInput() }, { id: HOOD, name: "Sophie Hood (Jenna)", input: hoodToday() }];

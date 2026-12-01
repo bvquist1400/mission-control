@@ -69,6 +69,9 @@ export interface CraftEstimate {
    * rows-only mode and when there is no daily need (no due date, past due, nothing left).
    */
   walk_minutes: number[] | null;
+  /** Pace fixes (4/5): the forecast's work left in minutes and the days from its start to the due date (today and the due date both count); null without a price or a due date. The shared time's day-by-day plan reads them. */
+  work_left_minutes: number | null;
+  available_days: number | null;
   /** E4: the speed behind the minutes is yours (measured), not the plan's. */
   measured: boolean;
   /** E4: minutes of sittings on each day on this project, up to today, oldest first (the forecast's own cadence input). */
@@ -78,7 +81,11 @@ export interface CraftEstimate {
    * task's rows (ties: the part first in pattern order), so Add rows opens on the part the sitting most likely was.
    */
   sitting_parts: Record<string, string>;
-  front: { head: string; bar: number | null; line: string; no_rows_line: string | null };
+  /**
+   * `chip` (pace fixes 2): the Today box's own chip, about today's target only: "Done today" or "N to go". The project's
+   * On track / Behind chip (`chip`) belongs to the Pace header on This project. Null when there is no target today.
+   */
+  front: { head: string; bar: number | null; line: string; no_rows_line: string | null; chip: EstimateChip | null };
   sheet: {
     tiles: [EstimateTile, EstimateTile];
     warn: { strong: string; rest: string } | null;
@@ -332,12 +339,16 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
   else if (pastDue) line = `${plural(rowsLeft, rowWord)} left, ${plural(daysBetween(target as string, today), "day")} past`;
   else if (!target) line = finishWords ?? (span.days > 0 && rowsInSpan > 0 ? `${whole(rowsPerDay)} ${rowsWord(Math.round(rowsPerDay))} a day so far. No due date.` : "No due date, so no daily target.");
   else if (dueToday) line = `${plural(rowsLeft, rowWord)} left, due today`;
-  else if (reached && todayTarget) line = `${todayTarget.rows} needed, done.${finishWords ? ` ${finishWords}` : ""}`;
+  else if (reached && todayTarget) line = `${todayTarget.rows} needed today (set this morning), done.${finishWords ? ` ${finishWords}` : ""}`;
   else if (morningMode === "unequal" && todayTarget) line = `${plural(rowsToGo, rowWord)} to go, about ${whole(minutesToGo ?? 0)} min at ${measured ? "your" : "plan"} speed`;
   else if (todayTarget) line = `${todayTarget.rows} ${rowsWord(todayTarget.rows)} a day to finish by ${wd(target)}`;
   else line = "No daily target yet.";
   // FR1 (P3c): a row partway today shows in every mode.
   if (partialText && rowsLeft > 0) line = `${line}${line.endsWith(".") ? "" : " ·"} + ${partialText}`;
+  // Pace fixes 2: the Today box says only how today's target stands; the project's own chip stays in the Pace header.
+  const frontChip: EstimateChip | null = allDone ? { kind: "done", label: "All done" }
+    : reached ? { kind: "ok", label: "Done today" }
+      : todayTarget && todayTarget.rows > 0 && !pastDue ? { kind: "early", label: `${rowsToGo} to go` } : null;
   const noRowsLine = sittingsWithoutRows.length > 0
     ? `${plural(sittingsWithoutRows.length, "sitting")} ${sittingsWithoutRows.length === 1 ? "has" : "have"} no ${rowWord}s.` : null;
 
@@ -355,7 +366,7 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
   };
   else if (!target) neededTile = { label: "Needed", value: "—", unit: "", sub: "no due date" };
   else if (pastDue) neededTile = { label: "Needed", value: whole(rowsLeft), unit: `${rowsWord(rowsLeft)} left`, sub: `due ${wd(target)}` };
-  else if (mode === "unequal" && todayTarget) neededTile = { label: "Needed today", value: whole(todayTarget.rows), unit: rowsWord(todayTarget.rows), sub: targetRowText };
+  else if (mode === "unequal" && todayTarget) neededTile = { label: "Needed today", value: whole(todayTarget.rows), unit: rowsWord(todayTarget.rows), sub: [targetRowText, "set this morning"].filter(Boolean).join(", ") };
   else neededTile = {
     label: "Needed", value: rowsNeededPerDay === null ? "—" : whole(rowsNeededPerDay), unit: `${rowsWord(rowsNeededPerDay ?? 2)} a day`,
     sub: ready && priced && needed !== null ? `${whole(needed)} min, by ${wd(target)}` : `to finish by ${wd(target)}`,
@@ -409,7 +420,9 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
       : `${first.part.name} ${rowWord} ${first.row.row} to ${last.part.name} ${rowWord} ${last.row.row} next.`;
     const trend = Math.round(average) < rowsNeededPerDay ? ` ${Rows} get longer, so the count drops: about ${whole(average)} a day on average.`
       : Math.round(average) > rowsNeededPerDay ? ` ${Rows} get shorter, so the count rises: about ${whole(average)} a day on average.` : "";
-    facts.push({ key: "from_here", label: "From here", strong: `${rowsNeededPerDay} ${rowsWord(rowsNeededPerDay)} a day`, small: `${span1}${trend}` });
+    // Pace fixes 3: today's target (set this morning, holds all day) and this count (from now) can differ; say which is which.
+    const morningNote = todayTarget && todayTarget.rows !== rowsNeededPerDay ? ` Today's ${todayTarget.rows} was set this morning and holds all day.` : "";
+    facts.push({ key: "from_here", label: "From here", strong: `${rowsNeededPerDay} ${rowsWord(rowsNeededPerDay)} a day from now`, small: `${span1}${trend}${morningNote}` });
   }
   const sittingsWord = forecast.sittings_with_rows;
   let finishFact: EstimateFact;
@@ -508,10 +521,12 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
     finish: { date: farLate ? null : finishDate, far_late: farLate, ready },
     sittings_without_rows: sittingsWithoutRows,
     walk_minutes: priced && nowWalk && rowsNeededPerDay !== null ? nowWalk.taken.map(pricedCost) : null,
+    work_left_minutes: priced ? workLeft : null,
+    available_days: daysLeft ?? null,
     measured,
     sitting_days: sittingDays(pace.sessions, today),
     sitting_parts: sittingParts(sittingsWithoutRows.map((entry) => entry.id), pace.sessions, rows, itemById, sortedParts),
-    front: { head, bar, line, no_rows_line: noRowsLine },
+    front: { head, bar, line, no_rows_line: noRowsLine, chip: frontChip },
     sheet: { tiles: [neededTile, youTile], warn, fix, chart, facts },
     parts: partLines,
     forecast: {

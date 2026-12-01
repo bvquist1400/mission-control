@@ -351,7 +351,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
           {!estimate && <section className="craft-today" aria-label="Today"><h3>Today</h3><p><strong>{view.today.rows}</strong> rows ticked <span>·</span> <strong>{view.today.minutes}</strong> min</p></section>}
         </section>
         <aside className="craft-inside" aria-label="Project details">
-          <CraftPaceSection estimate={estimate} reload={paceKey} onAddRows={addRows} />
+          <CraftPaceSection estimate={estimate} projectId={projectId} reload={paceKey} onAddRows={addRows} />
           <section><h2>Parts</h2><PartsList view={view} estimate={estimate} busy={busy?.startsWith("part-") ? busy.slice(5) : null}
             onPick={(partId) => { void act(`part-${partId}`, "part", { part_id: partId, expected_part_id: part?.id ?? null }); }} onChangeTotal={(partId) => openTotal(partId)} />
             {view.frogs.length > 0 && (
@@ -385,7 +385,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
       {part && sheet === "fix" && <FixCountSheet open onClose={() => setSheet(null)} view={view} part={part} send={send} />}
       {totalPart && sheet === "total" && <ChangeTotalSheet key={totalPart.id} open onClose={() => setSheet(null)} view={view} part={totalPart} send={send} />}
       {sheet === "parts" && <PartsSheet open onClose={() => setSheet(null)} view={view} send={send} onChangeTotal={(partId) => openTotal(partId)} estimate={estimate} />}
-      {sheet === "pace" && estimate && <CraftPaceSheet estimate={estimate} onClose={() => setSheet(null)} reload={paceKey} onAddRows={addRows} />}
+      {sheet === "pace" && estimate && <CraftPaceSheet estimate={estimate} projectId={projectId} onClose={() => setSheet(null)} reload={paceKey} onAddRows={addRows} />}
       {part && sheet === "add-rows" && <AddRowsSheet open onClose={() => setSheet(null)} view={view} part={part} send={send} sittings={noRowSittings} sittingParts={estimate?.sitting_parts}
         onSaved={(reply, target) => { setSheet(null); confirm(sittingRowsAddedText(target.word, (reply.body?.result ?? {}) as Parameters<typeof sittingRowsAddedText>[1], target.parts > 1 ? target.name : null)); }} />}
       {sheet === "check-first" && <CheckFirstSheet checks={dueChecks} onClose={() => setSheet(null)} onYes={checksThenRow} onNotYet={() => { setSheet(null); rowDoneNow(); }} />}

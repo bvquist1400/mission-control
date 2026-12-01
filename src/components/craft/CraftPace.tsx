@@ -12,8 +12,8 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import type { CraftEstimate, EstimateChip } from "@/lib/craft/estimate";
-import type { SharedTime } from "@/lib/craft/shared";
+import type { CraftEstimate } from "@/lib/craft/estimate";
+import { finishFactWithShared, type SharedTime } from "@/lib/craft/shared";
 
 export type PaceTab = "this" | "all";
 
@@ -58,21 +58,26 @@ export function useSharedTime(enabled: boolean, reload: string): SharedTime | "f
   return enabled ? state?.shared ?? null : null;
 }
 
-function chipClass(chip: EstimateChip): string {
-  return chip.kind === "ok" || chip.kind === "done" ? "cp-chip ok" : chip.kind === "behind" || chip.kind === "behind_so_far" ? "cp-chip behind" : "cp-chip";
+/** A chip's words and colour: the project's (EstimateChip) or the shared time's (SharedChip). */
+type AnyChip = { kind: string; label: string };
+function chipClass(chip: AnyChip): string {
+  return chip.kind === "ok" || chip.kind === "done" || chip.kind === "fits" ? "cp-chip ok"
+    : chip.kind === "behind" || chip.kind === "behind_so_far" || chip.kind === "short" || chip.kind === "past_due" ? "cp-chip behind"
+      : chip.kind === "tight" ? "cp-chip tight" : "cp-chip";
 }
-export function PaceChip({ chip }: { chip: EstimateChip }) {
+export function PaceChip({ chip }: { chip: AnyChip }) {
   return <span className={chipClass(chip)}>{chip.label}</span>;
 }
 
 /** The front's Today box: today's rows against today's target, a bar, one line, the chip; tapping opens Pace. */
 export function CraftTodayBox({ estimate, onOpen, onAddRows }: { estimate: CraftEstimate; onOpen: () => void; onAddRows?: () => void }) {
-  const { front, chip } = estimate;
-  const short = chip.kind === "behind" || chip.kind === "behind_so_far";
+  const { front } = estimate;
+  // The meter's colour still follows the project's state; the chip is only about today's target (pace fixes 2).
+  const short = estimate.chip.kind === "behind" || estimate.chip.kind === "behind_so_far";
   return (
     <div className="cp-strip">
-      <button type="button" className="cp-open" onClick={onOpen} aria-label={`Today: ${front.head}. ${chip.label}. ${front.line}. Open Pace`}>
-        <span className="cp-l1"><span><em>Today</em><strong>{front.head}</strong></span><PaceChip chip={chip} /></span>
+      <button type="button" className="cp-open" onClick={onOpen} aria-label={`Today: ${front.head}. ${front.chip ? `${front.chip.label}. ` : ""}${front.line}. Open Pace`}>
+        <span className="cp-l1"><span><em>Today</em><strong>{front.head}</strong></span>{front.chip && <PaceChip chip={front.chip} />}</span>
         {front.bar !== null && <span className={`cp-meter${short ? " short" : ""}`} aria-hidden="true"><i style={{ width: `${Math.round(front.bar * 100)}%` }} /></span>}
         <span className="cp-cap">{front.line}</span>
       </button>
@@ -133,12 +138,13 @@ export function SharedTimeBody({ shared }: { shared: SharedTime | "failed" | nul
     <>
       <Tiles tiles={shared.tiles} />
       {shared.warn && <p className="cp-warn"><strong>{shared.warn.strong}</strong>{shared.warn.rest}</p>}
+      {shared.note && <p className="cp-note"><strong>{shared.note.strong}</strong>{shared.note.rest}</p>}
       <ol className="cp-projects" aria-label="Projects, soonest due first">{shared.projects.map((project) => (
         <li key={project.project_id} data-state={project.state}>
           <div className="cp-p1"><strong>{project.name}</strong><span>{project.due_text}</span></div>
           <div className="cp-p2"><strong>{project.rows_text}</strong>{project.minutes_text && <span>{project.minutes_text}</span>}</div>
           {project.bar !== null && (
-            <span className={`cp-meter${project.state === "fits" ? "" : " short"}`} role="img"
+            <span className={`cp-meter${project.state === "short" || project.state === "no_time" ? " short" : ""}`} role="img"
               aria-label={project.given !== null && project.needed !== null ? `Gets ${Math.round(project.given)} of ${Math.round(project.needed)} min a day` : undefined}>
               <i style={{ width: `${Math.round(project.bar * 100)}%` }} />
             </span>
@@ -155,8 +161,8 @@ export function SharedTimeBody({ shared }: { shared: SharedTime | "failed" | nul
 }
 
 /** The Pace body: tabs, This project (tiles, warning, sittings with no rows, chart, facts) and All projects (E4). */
-export function CraftPaceBody({ estimate, tab, onTab, shared = null, onAddRows }: {
-  estimate: CraftEstimate; tab: PaceTab; onTab: (tab: PaceTab) => void; shared?: SharedTime | "failed" | null; onAddRows?: () => void;
+export function CraftPaceBody({ estimate, tab, onTab, shared = null, projectId = null, onAddRows }: {
+  estimate: CraftEstimate; tab: PaceTab; onTab: (tab: PaceTab) => void; shared?: SharedTime | "failed" | null; projectId?: string | null; onAddRows?: () => void;
 }) {
   const { sheet } = estimate;
   return (
@@ -171,7 +177,7 @@ export function CraftPaceBody({ estimate, tab, onTab, shared = null, onAddRows }
           {sheet.warn && <p className="cp-warn"><strong>{sheet.warn.strong}</strong>{sheet.warn.rest}</p>}
           {sheet.fix && <div className="cp-fix"><p>{sheet.fix}</p>{onAddRows && <Button variant="secondary" size="md" className="cp-addrows" onClick={onAddRows}>Add rows…</Button>}</div>}
           {sheet.chart && <RowsChart chart={sheet.chart} />}
-          <dl className="cp-facts">{sheet.facts.map((fact) => (
+          <dl className="cp-facts">{(projectId ? finishFactWithShared(sheet.facts, shared, projectId) : sheet.facts).map((fact) => (
             <div key={fact.key}><dt>{fact.label}</dt><dd><strong>{fact.strong}</strong><small>{fact.small}</small></dd></div>
           ))}</dl>
         </>
@@ -180,27 +186,36 @@ export function CraftPaceBody({ estimate, tab, onTab, shared = null, onAddRows }
   );
 }
 
+/** Pace fixes 1: the header chip follows the tab: the project's own on This project, the worst project's on All projects (none while it is read). */
+export function paceHeaderChip(tab: PaceTab, estimate: CraftEstimate, shared: SharedTime | "failed" | null): AnyChip | null {
+  if (tab === "this") return estimate.chip;
+  return shared && shared !== "failed" ? shared.chip : null;
+}
+
 /** The inside screen's Pace section. `reload` is the screen's estimate key (E4 re-reads the shared time with it). */
-export function CraftPaceSection({ estimate, reload = "", onAddRows }: { estimate: CraftEstimate | null; reload?: string; onAddRows?: () => void }) {
+export function CraftPaceSection({ estimate, projectId = null, reload = "", onAddRows }: { estimate: CraftEstimate | null; projectId?: string | null; reload?: string; onAddRows?: () => void }) {
   const [tab, setTab] = useState<PaceTab>("this");
-  const shared = useSharedTime(tab === "all", reload);
+  // Read with the estimate (not only on All projects): the header chip and the Finish fact use it too (pace fixes 1, 5).
+  const shared = useSharedTime(estimate !== null, reload);
+  const chip = estimate ? paceHeaderChip(tab, estimate, shared) : null;
   return (
     <section className="cp-section" aria-label="Pace">
-      <div className="cp-hd"><h2>Pace</h2>{estimate && <PaceChip chip={estimate.chip} />}</div>
-      {estimate ? <CraftPaceBody estimate={estimate} tab={tab} onTab={setTab} shared={shared} onAddRows={onAddRows} /> : <p className="cp-sub">Working out the pace…</p>}
+      <div className="cp-hd"><h2>Pace</h2>{chip && <PaceChip chip={chip} />}</div>
+      {estimate ? <CraftPaceBody estimate={estimate} tab={tab} onTab={setTab} shared={shared} projectId={projectId} onAddRows={onAddRows} /> : <p className="cp-sub">Working out the pace…</p>}
     </section>
   );
 }
 
 /** The same Pace, as a sheet from the front's Today box. */
-export function CraftPaceSheet({ estimate, onClose, reload = "", onAddRows }: { estimate: CraftEstimate; onClose: () => void; reload?: string; onAddRows?: () => void }) {
+export function CraftPaceSheet({ estimate, projectId = null, onClose, reload = "", onAddRows }: { estimate: CraftEstimate; projectId?: string | null; onClose: () => void; reload?: string; onAddRows?: () => void }) {
   const [tab, setTab] = useState<PaceTab>("this");
-  const shared = useSharedTime(tab === "all", reload);
+  const shared = useSharedTime(true, reload);
+  const chip = paceHeaderChip(tab, estimate, shared);
   return (
     <Modal open onClose={onClose} title="Pace">
       <div className="craft-sheet cp-sheet">
-        <div className="cp-hd cp-hd-sheet"><PaceChip chip={estimate.chip} /></div>
-        <CraftPaceBody estimate={estimate} tab={tab} onTab={setTab} shared={shared} onAddRows={onAddRows} />
+        <div className="cp-hd cp-hd-sheet">{chip && <PaceChip chip={chip} />}</div>
+        <CraftPaceBody estimate={estimate} tab={tab} onTab={setTab} shared={shared} projectId={projectId} onAddRows={onAddRows} />
       </div>
     </Modal>
   );

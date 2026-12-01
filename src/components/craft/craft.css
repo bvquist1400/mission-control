@@ -311,6 +311,7 @@
   background: linear-gradient(color-mix(in srgb, var(--muted-foreground) 12%, transparent) 0 0), var(--panel); }
 .cp-chip.ok { color: var(--success); border-color: var(--success-border); background: linear-gradient(var(--success-soft) 0 0), var(--panel); }
 .cp-chip.behind { color: var(--warning); border-color: var(--warning-border); background: linear-gradient(var(--warning-soft) 0 0), var(--panel); }
+.cp-chip.tight { color: var(--foreground); border-color: var(--warning-border); background: linear-gradient(var(--warning-soft) 0 0), var(--panel); }
 .cp-hd { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .craft-inside .cp-hd h2 { margin: 0; }
 .cp-hd-sheet { justify-content: flex-start; margin-bottom: 10px; }
@@ -324,6 +325,7 @@
 .cp-num strong { font-size: 34px; font-weight: 700; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .craft-pace .cp-sub, .cp-section > .cp-sub { margin-top: 4px; font: 400 12px/1.4 var(--font-plex-mono); color: var(--muted-foreground); overflow-wrap: anywhere; }
 .craft-pace .cp-warn { margin-top: 10px; padding: 8px 10px; border-left: 3px solid var(--warning-border); background: linear-gradient(var(--warning-soft) 0 0), var(--panel); font-size: 14px; line-height: 1.4; }
+.craft-pace .cp-note { margin-top: 10px; padding: 8px 10px; border-left: 3px solid var(--success-border); background: linear-gradient(var(--success-soft) 0 0), var(--panel); font-size: 14px; line-height: 1.4; }
 .cp-fix { margin-top: 10px; padding: 10px; border-left: 3px solid var(--accent-text); background: var(--panel-muted); }
 .craft-pace .cp-fix p { font-size: 14px; line-height: 1.4; }
 .cp-chart { margin-top: 10px; padding: 10px 12px 8px; border: 1px solid var(--stroke); background: var(--panel); }

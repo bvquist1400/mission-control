@@ -205,6 +205,7 @@ etest("scarf on 11/22 (equal rows): 15 rows a day = 74 ÷ 4.97, Too early to tel
   assert.deepEqual(e.chip, { kind: "early", label: "Too early to tell" });
   assert.equal(e.front.head, "0 of 15 rows");
   assert.equal(e.front.line, "15 rows a day to finish by Fri, Dec 18");
+  assert.deepEqual(e.front.chip, { kind: "early", label: "15 to go" }, "pace fixes 2: the Today box says how today's target stands, not the project's Too early to tell");
   assert.equal(e.front.no_rows_line, "2 sittings have no rows.");
   assert.deepEqual(e.sittings_without_rows.map((s) => [s.date, s.minutes]), [["2026-11-21", 90], ["2026-11-22", 15]]);
   assert.deepEqual(e.sheet.tiles[0], { label: "Needed", value: "15", unit: "rows a day", sub: "to finish by Fri, Dec 18" });
@@ -238,10 +239,10 @@ etest("unequal rows (the Hood): walk the next rows by their own minutes; today's
   const average = e.rows_left / 31;
   assert.ok(e.rows_needed_per_day > Math.round(average), `${e.rows_needed_per_day} vs ${average}`);
   const fromHere = e.sheet.facts.find((fact) => fact.key === "from_here");
-  assert.equal(fromHere.strong, `${e.rows_needed_per_day} rows a day`);
-  assert.match(fromHere.small, new RegExp(`^Rows 51 to ${50 + e.rows_needed_per_day} next\\. Rows get longer, so the count drops: about ${Math.round(average)} a day on average\\.$`));
+  assert.equal(fromHere.strong, `${e.rows_needed_per_day} rows a day from now`, "pace fixes 3: this count is labelled 'from now'");
+  assert.match(fromHere.small, new RegExp(`^Rows 51 to ${50 + e.rows_needed_per_day} next\\. Rows get longer, so the count drops: about ${Math.round(average)} a day on average\\.( Today's \\d+ was set this morning and holds all day\\.)?$`));
   assert.equal(e.sheet.tiles[0].label, "Needed today");
-  assert.equal(e.sheet.tiles[0].sub, `to row ${e.today_target.row} of 318`);
+  assert.equal(e.sheet.tiles[0].sub, `to row ${e.today_target.row} of 318, set this morning`);
   assert.deepEqual(e.sheet.tiles[1], { label: "You", value: "50", unit: "rows today", sub: "138 min in 3 sittings" });
   assert.match(e.sheet.warn.strong, /^Needs \d+ min a day at your speed\. Your longest day is 138\.$/);
   assert.match(e.sheet.warn.rest, /^ At plan speed it would need \d+\.$/);
@@ -295,9 +296,11 @@ etest("on track: 3 sittings with rows on 3 days, finish before the due date, tar
   assert.ok(e.finish.date && e.finish.date <= "2026-12-18", e.finish.date);
   assert.equal(e.rows_done_today, 17);
   assert.ok(e.rows_done_today >= e.today_target.rows);
-  assert.match(e.front.line, new RegExp(`^${e.today_target.rows} needed, done\\. Finish about Dec \\d+$`));
+  assert.match(e.front.line, new RegExp(`^${e.today_target.rows} needed today \\(set this morning\\), done\\. Finish about Dec \\d+$`));
   assert.equal(e.front.head, "17 rows");
   assert.equal(e.front.bar, 1);
+  assert.deepEqual(e.front.chip, { kind: "ok", label: "Done today" }, "pace fixes 2: target met");
+  assert.deepEqual(e.chip, { kind: "ok", label: "On track" }, "the project's own chip is unchanged (it belongs to the Pace header on This project)");
   assert.deepEqual(e.sheet.tiles[1], { label: "You", value: "17", unit: "rows a day", sub: "82 min, last 10 days" });
   assert.match(e.sheet.tiles[0].sub, /^\d+ min, by Fri, Dec 18$/);
   assert.equal(e.sheet.chart.days.length, 10, "bars of rows per day after 3 days");
@@ -450,7 +453,7 @@ etest("the walk crosses into the next part when the screen's part runs out; the 
   const short = est(hood({ activePart: "s1", done: ticks("s1", 1, 316, "2026-11-01") }));
   assert.ok(short.today_target.rows > 2);
   assert.equal(short.today_target.part_id, "hd", "rows 317–318, then into the Hood");
-  assert.match(short.sheet.tiles[0].sub, /^to Hood row \d+$/);
+  assert.match(short.sheet.tiles[0].sub, /^to Hood row \d+, set this morning$/);
 });
 
 etest("all rows ticked", () => {
@@ -492,12 +495,13 @@ if (!onlyPace) {
 
   test("E2 Today box: head, chip, bar, one line, and 'N sittings have no rows' only when true; the whole box opens Pace", () => {
     const html = render(ui.CraftTodayBox, { estimate: scarf(), onOpen: () => {} });
-    assert.match(html, /^<div class="cp-strip"><button type="button" class="cp-open" aria-label="Today: 0 of 15 rows\. Too early to tell\. 15 rows a day to finish by Fri, Dec 18\. Open Pace">/);
-    assert.match(html, /<em>Today<\/em><strong>0 of 15 rows<\/strong><\/span><span class="cp-chip">Too early to tell<\/span>/);
+    assert.match(html, /^<div class="cp-strip"><button type="button" class="cp-open" aria-label="Today: 0 of 15 rows\. 15 to go\. 15 rows a day to finish by Fri, Dec 18\. Open Pace">/);
+    assert.match(html, /<em>Today<\/em><strong>0 of 15 rows<\/strong><\/span><span class="cp-chip">15 to go<\/span>/);
     assert.match(html, /<span class="cp-meter" aria-hidden="true"><i style="width:0%"><\/i><\/span><span class="cp-cap">15 rows a day to finish by Fri, Dec 18<\/span>/);
     assert.match(html, /<button type="button" class="cp-link">2 sittings have no rows\.<\/button>/);
     const hoodHtml = render(ui.CraftTodayBox, { estimate: est(hoodToday()), onOpen: () => {} });
-    assert.match(hoodHtml, /<span class="cp-chip behind">Behind so far<\/span>/);
+    assert.match(hoodHtml, /<span class="cp-chip">\d+ to go<\/span>/, "pace fixes 2: the Today box chip is about today's target, never the project's Behind so far");
+    assert.doesNotMatch(hoodHtml, /Behind so far/);
     assert.match(hoodHtml, /class="cp-meter short"/, "the bar is amber while behind");
     assert.doesNotMatch(hoodHtml, /cp-link/, "no sittings without rows → no line");
   });
@@ -506,7 +510,7 @@ if (!onlyPace) {
     const hood = est(hoodToday());
     const html = render(ui.CraftPaceBody, { estimate: hood, tab: "this", onTab: () => {} });
     assert.match(html, /<div class="cp-tabs" role="group" aria-label="Pace for"><button[^>]*aria-pressed="true"[^>]*>This project<\/button><button[^>]*aria-pressed="false"[^>]*>All projects<\/button><\/div>/);
-    assert.match(html, /<span class="craft-eyebrow">Needed today<\/span><p class="cp-num"><strong>\d+<\/strong> rows<\/p><p class="cp-sub">to row \d+ of 318<\/p>/);
+    assert.match(html, /<span class="craft-eyebrow">Needed today<\/span><p class="cp-num"><strong>\d+<\/strong> rows<\/p><p class="cp-sub">to row \d+ of 318, set this morning<\/p>/);
     assert.match(html, /<span class="craft-eyebrow">You<\/span><p class="cp-num"><strong>50<\/strong> rows today<\/p><p class="cp-sub">138 min in 3 sittings<\/p>/);
     assert.match(html, /<p class="cp-warn"><strong>Needs \d+ min a day at your speed\. Your longest day is 138\.<\/strong> At plan speed it would need \d+\.<\/p>/);
     assert.match(html, /<dt>From here<\/dt>.*<dt>Finish<\/dt>.*<dt>Speed<\/dt>.*<dt>Left<\/dt>/);
@@ -555,7 +559,7 @@ if (!onlyPace) {
     // E3 (Baseline f98e79da) adds onAddRows to the Today box and the Pace section; E4 passes the reload key.
     assert.match(screen, /\{estimate && <CraftTodayBox estimate=\{estimate\} onOpen=\{\(\) => setSheet\("pace"\)\} onAddRows=\{addRows\} \/>\}/);
     assert.match(screen, /\{!estimate && <section className="craft-today"/);
-    assert.match(screen, /<aside className="craft-inside" aria-label="Project details">\s*<CraftPaceSection estimate=\{estimate\} reload=\{paceKey\} onAddRows=\{addRows\} \/>/);
+    assert.match(screen, /<aside className="craft-inside" aria-label="Project details">\s*<CraftPaceSection estimate=\{estimate\} projectId=\{projectId\} reload=\{paceKey\} onAddRows=\{addRows\} \/>/);
     assert.doesNotMatch(pace, /setInterval|setTimeout/, "no polling");
     assert.match(pace, /fetch\(`\/api\/craft\/pace\?project_id=\$\{encodeURIComponent\(projectId\)\}`, \{ cache: "no-store" \}\)/);
     const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8").split("Craft estimates E2")[1];
@@ -766,7 +770,7 @@ etest("FR1 P3c: a row partway shows for equal rows and rows only too", () => {
   assert.match(e.sheet.tiles[1].sub, / · \+ part of row 4$/);
   const reachedLine = est(craft({ parts: [{ id: "p1", name: "Scarf", rows: 100, stitches: () => 30, planSec: 10 }], done: ticks("p1", 1, 5, "2026-11-22"),
     sessions: [session({ minutes: 30, item_ids: rowIds("p1", 1, 5), in_progress_item_ids: ["p1:6"] })] })).front.line;
-  assert.match(reachedLine, /needed, done\. \+ part of row 6$/);
+  assert.match(reachedLine, /needed today \(set this morning\), done\. \+ part of row 6$/);
   const rowsOnly = est(craft({ parts: [{ id: "p1", name: "Mitten", rows: 30, stitches: () => null, word: "round" }], finishingMinutes: 0, sessions: [session({ minutes: 20, in_progress_item_ids: ["p1:1"] })] }));
   assert.match(JSON.stringify([rowsOnly.front, rowsOnly.sheet.tiles]), /part of round 1/);
 });
@@ -881,6 +885,83 @@ test("FR2 Behind so far after a break, due soon: needed > the best day ever on t
   const fresh = (target) => computeForecast(craft({ target, finishingMinutes: 0, parts }).pace);
   assert.equal(fresh("2026-11-24").behind_so_far, true, "1,000 min at plan speed in 3 days > 120 a day");
   assert.equal(fresh("2026-12-31").behind_so_far, false, "1,000 min over 40 days < 120 a day");
+});
+
+etest("pace fixes 2: the Today box chip is 'Done today', 'N to go', 'All done', or none (no due date / past due); never the project's chip", () => {
+  const sessions = [session({ id: "a", session_date: "2026-11-21", minutes: 90 })];
+  const pending = est(craft({ sessions }));
+  assert.deepEqual(pending.front.chip, { kind: "early", label: `${pending.rows_to_go_today} to go` });
+  assert.equal(pending.rows_to_go_today, pending.today_target.rows);
+  // Tick part of today's target: the count to go drops with it.
+  const some = est(craft({ sessions, done: ticks("p1", 1, 5, "2026-11-22") }));
+  assert.equal(some.front.chip.label, `${some.rows_to_go_today} to go`);
+  assert.ok(some.rows_to_go_today > 0 && some.rows_to_go_today < some.today_target.rows);
+  // Every row: All done. No due date and past due: no chip (the line already says it).
+  const all = est(craft({ finishingMinutes: 0, parts: [{ id: "p1", name: "Hat", rows: 3, stitches: () => 30, planSec: 9 }], done: ticks("p1", 1, 3, "2026-11-20") }));
+  assert.deepEqual(all.front.chip, { kind: "done", label: "All done" });
+  assert.equal(est(craft({ target: null, sessions })).front.chip, null);
+  assert.equal(est(craft({ target: "2026-11-20", sessions })).front.chip, null);
+  assert.equal(est(craft({ target: "2026-11-20", sessions })).chip.label, "Behind", "the project's chip is still Behind in the Pace header");
+});
+
+etest("pace fixes 3: with equal rows today's target and the rows needed from now never differ by more than 1, whatever was ticked today", () => {
+  for (const k of [0, 1, 5, 10, 21, 40]) {
+    const sessions = [
+      session({ id: "e1", session_date: "2026-11-29", minutes: 60, item_ids: rowIds("p1", 1, 20) }),
+      session({ id: "e2", session_date: "2026-11-30", minutes: 60, item_ids: rowIds("p1", 21, 40) }),
+    ];
+    const done = { ...ticks("p1", 1, 20, "2026-11-29"), ...ticks("p1", 21, 40, "2026-11-30") };
+    if (k > 0) {
+      sessions.push(session({ id: "e3", session_date: "2026-12-01", minutes: k * 3, item_ids: rowIds("p1", 41, 40 + k) }));
+      Object.assign(done, ticks("p1", 41, 40 + k, "2026-12-01"));
+    }
+    const e = est(craft({ today: "2026-12-01", target: "2026-12-22", done, sessions }));
+    assert.equal(e.mode, "equal", `${k} ticked today`);
+    assert.ok(e.today_target && e.rows_needed_per_day !== null, `${k}: both counts exist`);
+    assert.ok(Math.abs(e.today_target.rows - e.rows_needed_per_day) <= 1, `${k} ticked today: ${e.today_target.rows} (this morning) vs ${e.rows_needed_per_day} (from now)`);
+  }
+});
+
+etest("pace fixes 3: unequal rows keep both counts, each labelled: 19-style target set this morning, rows a day from now", () => {
+  const hoodStitches = (row) => 3 + Math.floor((row - 1) / 4);
+  const parts = [{ id: "p1", name: "Scarf", rows: 318, stitches: (r) => Math.min(hoodStitches(r), 60), planSec: 6.78 }];
+  const sessions = [
+    session({ id: "u1", session_date: "2026-11-29", minutes: 60, item_ids: rowIds("p1", 1, 27) }),
+    session({ id: "u2", session_date: "2026-11-30", minutes: 60, item_ids: rowIds("p1", 28, 50) }),
+    session({ id: "u3", session_date: "2026-12-01", minutes: 30, item_ids: rowIds("p1", 51, 70) }),
+  ];
+  const done = { ...ticks("p1", 1, 27, "2026-11-29"), ...ticks("p1", 28, 50, "2026-11-30"), ...ticks("p1", 51, 70, "2026-12-01") };
+  const e = est(craft({ today: "2026-12-01", target: "2026-12-22", finishingMinutes: 0, parts, done, sessions }));
+  assert.equal(e.mode, "unequal");
+  assert.notEqual(e.today_target.rows, e.rows_needed_per_day, "two different walks: this morning's and from now");
+  const fromHere = e.sheet.facts.find((fact) => fact.key === "from_here");
+  assert.equal(fromHere.strong, `${e.rows_needed_per_day} rows a day from now`);
+  assert.ok(fromHere.small.endsWith(`Today's ${e.today_target.rows} was set this morning and holds all day.`), fromHere.small);
+  assert.equal(e.sheet.tiles[0].label, "Needed today");
+  assert.match(e.sheet.tiles[0].sub, /, set this morning$/);
+});
+
+etest("pace fixes 5: the finish date is today plus work left ÷ this project's own cadence, so more minutes a day means an earlier date", () => {
+  const build = (minutes) => {
+    const sessions = [], done = {};
+    let row = 1;
+    const perDay = Math.round((minutes / 83) * 17);
+    for (let d = 0; d < 3; d += 1) {
+      const day = nextDays("2026-11-27", d);
+      sessions.push(session({ id: `f${d}`, session_date: day, minutes, item_ids: rowIds("p1", row, row + perDay - 1) }));
+      Object.assign(done, ticks("p1", row, row + perDay - 1, day));
+      row += perDay;
+    }
+    return est(craft({ today: "2026-11-29", target: "2026-12-20", done, sessions, finishingMinutes: 0 }));
+  };
+  const slow = build(83), fast = build(115);
+  for (const [name, e, minutes] of [["83 min a day", slow, 83], ["115 min a day", fast, 115]]) {
+    assert.equal(e.forecast.cadence_minutes_per_day, minutes, name);
+    const days = Math.ceil(e.work_left_minutes / minutes - 1e-9);
+    assert.equal(e.finish.date, new Date(Date.parse(`2026-11-29T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10), `${name}: today + ceil(${e.work_left_minutes} ÷ ${minutes})`);
+  }
+  assert.ok(fast.finish.date < slow.finish.date, `${fast.finish.date} < ${slow.finish.date}`);
+  assert.equal(slow.available_days, 22, "11/29 to 12/20, both days counting");
 });
 
 function nextDays(day, n) {

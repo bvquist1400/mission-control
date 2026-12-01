@@ -11,14 +11,17 @@
  *   projects).
  * - You: every sitting minute on these projects in the last 14 days ÷ the days since you started in them (the forecast's
  *   own cadence rule, `activeDays`, over all of them together).
- * - Soonest due first: the soonest due project gets its minutes a day first, what is left goes to the next, and so on
- *   (same due date: the one needing fewer minutes first). A project that gets less than it needs is short; its rows a
- *   day are the rows that fit in what it gets (`rowsWithin`, the same walk as "rows needed").
+ * - Soonest due first, day by day (pace fixes 4): each day the soonest due project takes its own minutes a day, what is
+ *   left goes to the next, and so on (same due date: the one needing fewer minutes first); minutes nobody needs go to
+ *   the soonest due project with work left. Once a project is done (or past its date) its minutes go to the others, so
+ *   "Sophie gets 56 min a day until Dec 18, then 115". Fits means its work runs out 3 or more days before the due
+ *   date, Tight within 2 days of it (the due date included), Short after it (`simulateShared`). A project that gets
+ *   less than it needs today shows the rows that fit in what it gets (`rowsWithin`, the same walk as "rows needed").
  * - Past due: listed first, never given time (its daily need can't be worked out); rows only (no stitch counts or
  *   speed): listed with its rows a day, not in the minutes.
  */
 import { CADENCE_WINDOW_DAYS, MIN_DAYS_WITH_ROWS_FOR_FINISH, MIN_SITTINGS_WITH_ROWS_FOR_FINISH, activeDays, addDays, daysBetween, round } from "@/lib/pace";
-import { rowsWithin, weekdayDate, type CraftEstimate, type EstimateTile } from "@/lib/craft/estimate";
+import { monthDay, rowsWithin, weekdayDate, type CraftEstimate, type EstimateFact, type EstimateTile } from "@/lib/craft/estimate";
 
 /** Project stages that are not shared (a parked project is On Hold). */
 export const NOT_SHARED_STAGES = ["Done", "Cancelled", "On Hold"] as const;
@@ -30,7 +33,11 @@ export interface SharedProjectInput {
   stage: string | null;
   estimate: CraftEstimate | null;
 }
-export type SharedState = "fits" | "short" | "no_time" | "rows_only" | "past_due";
+export type SharedState = "fits" | "tight" | "short" | "no_time" | "rows_only" | "past_due";
+/** The Pace header's chip on All projects: the worst project state (Past due, Short, Tight, Fits); `kind` picks the colour. */
+export interface SharedChip { kind: "fits" | "tight" | "short" | "past_due" | "none"; label: string }
+/** Tight: the shared finish is within this many days of the due date (the due date included). Fits: more early than that. */
+export const TIGHT_DAYS = 2;
 export interface SharedProjectLine {
   project_id: string;
   name: string;
@@ -45,8 +52,12 @@ export interface SharedProjectLine {
   rows: number | null;
   rows_text: string;
   minutes_text: string | null;
-  /** Share of the need it gets (0–1) for the bar; null with no need. */
+  /** Share of the need it gets today (0–1) for the bar; null with no need. */
   bar: number | null;
+  /** The day its work runs out when time is shared (null: not within the horizon, or no time / no minutes to share). */
+  finish: string | null;
+  /** Minutes a day it gets, in runs: "56 min until Dec 18, then 115" (whole minutes; the day it finishes isn't a run). */
+  schedule: Array<{ from: string; to: string; minutes: number }>;
   line: string;
 }
 export interface SharedFact { key: "order" | "finish"; label: string; strong: string; small: string }
@@ -59,6 +70,10 @@ export interface SharedTime {
   you_days: number;
   tiles: [EstimateTile, EstimateTile];
   warn: { strong: string; rest: string } | null;
+  /** Good news worth saying ("Both fit: Sophie gets 56 min a day until Dec 18, then 115."): only when there is no warning. */
+  note: { strong: string; rest: string } | null;
+  /** The Pace header's chip on this tab; null when no project has a state to show. */
+  chip: SharedChip | null;
   projects: SharedProjectLine[];
   facts: SharedFact[];
   left_out: string | null;
@@ -71,8 +86,92 @@ const whole = (n: number) => Math.round(n).toLocaleString("en-US");
 const listOf = (names: string[]) => (names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 const allOf = (n: number) => (n === 2 ? "both" : `all ${n}`);
 
+/** Longest plan the day-by-day walk follows (days from today); a project not done by then has no finish date. */
+const HORIZON_DAYS = 3660;
+
+export interface SimProject {
+  id: string;
+  /** Due date (a day not before today), in the order they should be served. */
+  due: string;
+  /** Minutes of work left. */
+  work: number;
+  /** Minutes a day it needs to finish by its due date (the project's own, as shown). */
+  need: number;
+  /** Days from its start to the due date, today and the due date both counting; null: from today. */
+  days: number | null;
+}
+export interface SimResult {
+  /** The day its work runs out (null: not within the horizon). */
+  finish: string | null;
+  /** Minutes it gets today. */
+  today: number;
+  /** Minutes a day in runs of the same whole number, up to the day before it finishes. */
+  schedule: Array<{ from: string; to: string; minutes: number }>;
+}
+
+/**
+ * Pace fixes 4: share `you` minutes a day across projects by due date, day by day. Every day, soonest due first, each
+ * project takes its own minutes a day (what it needs to finish by its due date; once its due date has passed, all it has
+ * left), limited to what is left of the day. Minutes nobody needs go to the soonest due project with work left. A project
+ * whose work is used up gives its minutes to the others from the next day. Today and the due date both count (the forecast's
+ * rule). The work and the need are rounded when shown (a minute, a tenth), so "used up" allows the rounding.
+ * `projects` come in order (soonest due first).
+ */
+export function simulateShared(projects: SimProject[], today: string, you: number): Map<string, SimResult> {
+  const out = new Map<string, SimResult>();
+  const state = projects.map((project) => {
+    const days = project.days !== null && project.days > 0 ? project.days : daysBetween(today, project.due) + 1;
+    const start = addDays(project.due, -(days - 1));
+    return { project, start: start > today ? start : today, left: project.work, tolerance: 0.05 * days + 0.5, finish: null as string | null, today: 0, perDay: [] as Array<[string, number]> };
+  });
+  for (const entry of state) {
+    if (entry.left <= entry.tolerance) entry.finish = today;
+    out.set(entry.project.id, { finish: entry.finish, today: 0, schedule: [] });
+  }
+  if (!(you > 0)) return out;
+  for (let index = 0; index < HORIZON_DAYS && state.some((entry) => entry.finish === null); index += 1) {
+    const date = addDays(today, index);
+    const live = state.filter((entry) => entry.finish === null && entry.start <= date);
+    const got = new Map<(typeof state)[number], number>();
+    let room = you;
+    for (const entry of live) {
+      const want = date <= entry.project.due ? entry.project.need : entry.left;
+      const give = Math.max(0, Math.min(want, entry.left, room));
+      got.set(entry, give);
+      room -= give;
+    }
+    for (const entry of live) {
+      if (room <= 1e-9) break;
+      const give = Math.max(0, Math.min(entry.left - (got.get(entry) ?? 0), room));
+      got.set(entry, (got.get(entry) ?? 0) + give);
+      room -= give;
+    }
+    for (const entry of live) {
+      const give = got.get(entry) ?? 0;
+      entry.left -= give;
+      entry.perDay.push([date, give]);
+      if (index === 0) entry.today = give;
+      if (entry.left <= entry.tolerance) entry.finish = date;
+    }
+  }
+  for (const entry of state) {
+    // The day it finishes is usually a part day: not a run of its own (unless it is the only day).
+    const days = entry.finish !== null && entry.perDay.length > 1 ? entry.perDay.slice(0, -1) : entry.perDay;
+    const schedule: SimResult["schedule"] = [];
+    for (const [date, minutes] of days) {
+      const whole = Math.round(minutes);
+      const last = schedule[schedule.length - 1];
+      if (last && last.minutes === whole) last.to = date;
+      else schedule.push({ from: date, to: date, minutes: whole });
+    }
+    out.set(entry.project.id, { finish: entry.finish, today: entry.today, schedule });
+  }
+  return out;
+}
+
 export function buildSharedTime(inputs: SharedProjectInput[], today: string): SharedTime {
   const wd = (date: string) => `${weekdayDate(date)}${date.slice(0, 4) === today.slice(0, 4) ? "" : `, ${date.slice(0, 4)}`}`;
+  const md = (date: string) => `${monthDay(date)}${date.slice(0, 4) === today.slice(0, 4) ? "" : `, ${date.slice(0, 4)}`}`;
 
   // Which projects share time.
   const noDue: string[] = [], onHold: string[] = [];
@@ -112,12 +211,18 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
     || a.name.localeCompare(b.name) || a.input.project_id.localeCompare(b.input.project_id));
   const tie = ordered.some((entry, i) => i > 0 && ordered[i - 1].due === entry.due);
 
-  let left = you;
+  // Pace fixes 4: one day-by-day plan for every project that has a minutes need (`simulateShared`).
+  const planned = ordered.filter(({ estimate }) => needOf(estimate) !== null);
+  const sim = simulateShared(planned.map(({ input, estimate, due }) => ({
+    id: input.project_id, due, need: needOf(estimate) as number, work: estimate.work_left_minutes ?? (needOf(estimate) as number) * (estimate.available_days ?? 1),
+    days: estimate.available_days,
+  })), today, you);
+  const shareCount = planned.length;
   const lines: SharedProjectLine[] = ordered.map(({ input, estimate, name, due }) => {
     const word = estimate.row_word;
     const rowsWord = (n: number) => (n === 1 ? word : `${word}s`);
     const need = needOf(estimate);
-    const base = { project_id: input.project_id, name, due, due_text: `due ${wd(due)}` };
+    const base = { project_id: input.project_id, name, due, due_text: `due ${wd(due)}`, finish: null, schedule: [] };
     if (due < today) {
       const past = daysBetween(due, today);
       return {
@@ -126,32 +231,42 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
         line: `${plural(past, "day")} past. No time is set aside for it until it has a new due date.`,
       };
     }
+    // Pace fixes 3: this count is "from now"; today's target (set this morning) is the front's own number.
+    const rowsText = (rows: number | null) => (rows === null ? (estimate.rows_left === 0 ? "Finishing" : "—") : `${rows} ${rowsWord(rows)} a day from now`);
     if (need === null) {
       const rows = estimate.rows_needed_per_day;
       return {
         ...base, state: "rows_only", needed: null, given: null, rows, bar: null, minutes_text: null,
-        rows_text: rows === null ? `${plural(estimate.rows_left, word)} left` : `${rows} ${rowsWord(rows)} a day`,
+        rows_text: rows === null ? `${plural(estimate.rows_left, word)} left` : rowsText(rows),
         line: "Rows only: no stitch counts or speed, so its time isn't in the minutes above.",
       };
     }
-    const rowsText = (rows: number | null) => (rows === null ? (estimate.rows_left === 0 ? "Finishing" : "—") : `${rows} ${rowsWord(rows)} a day`);
     if (you <= 0) {
       return {
         ...base, state: "no_time", needed: need, given: 0, rows: estimate.rows_needed_per_day, bar: 0, minutes_text: `${whole(need)} min`,
         rows_text: rowsText(estimate.rows_needed_per_day), line: `Needs ${whole(need)} min a day.`,
       };
     }
-    const given = Math.min(need, Math.max(0, left));
-    left -= given;
-    const fits = given >= need - 1e-9;
-    const rows = fits ? estimate.rows_needed_per_day : estimate.walk_minutes ? rowsWithin(estimate.walk_minutes, given) : null;
+    const result = sim.get(input.project_id) as SimResult;
+    const given = result.today;
+    const slack = result.finish === null ? null : daysBetween(result.finish, due);
+    const state: SharedState = slack === null || slack < 0 ? "short" : slack <= TIGHT_DAYS ? "tight" : "fits";
+    const fits = state !== "short";
+    const rows = fits || given >= need - 1e-9 ? estimate.rows_needed_per_day : estimate.walk_minutes ? rowsWithin(estimate.walk_minutes, given) : null;
     const speed = estimate.measured ? "your" : "plan";
-    const line = fits ? `Fits, at ${speed} speed.`
-      : given <= 1e-9 ? `Short: no time left for it at ${whole(you)} min a day.`
-        : `Short: ${whole(given)} min a day left for it${rows !== null && estimate.walk_minutes ? `, about ${rows} ${rowsWord(rows)}` : ""}.`;
+    const finishText = result.finish === null ? "" : ` · finish about ${md(result.finish)}`;
+    let line: string;
+    if (fits) {
+      const tight = state === "tight" ? ` Tight: ${slack === 0 ? "on the due date" : `${plural(slack as number, "day")} before the due date`}.` : "";
+      line = `${shareCount > 1 ? "Fits with time shared" : `Fits, at ${speed} speed`}${finishText}.${tight}`;
+    } else if (given <= 1e-9) {
+      line = `Short: no time left for it at ${whole(you)} min a day.${result.finish ? ` Finish about ${md(result.finish)}, ${plural(daysBetween(due, result.finish), "day")} late.` : ""}`;
+    } else {
+      line = `Short: ${whole(given)} min a day left for it${rows !== null && estimate.walk_minutes ? `, about ${rows} ${rowsWord(rows)}` : ""}.${result.finish ? ` Finish about ${md(result.finish)}, ${plural(daysBetween(due, result.finish), "day")} late.` : ""}`;
+    }
     return {
-      ...base, state: fits ? "fits" : "short", needed: need, given, rows, bar: need > 0 ? Math.min(1, given / need) : 1,
-      minutes_text: `${whole(need)} min`, rows_text: fits ? rowsText(rows) : rowsText(estimate.rows_needed_per_day), line,
+      ...base, state, needed: need, given, rows, bar: need > 0 ? Math.min(1, given / need) : 1, finish: result.finish, schedule: result.schedule,
+      minutes_text: `${whole(need)} min`, rows_text: rowsText(estimate.rows_needed_per_day), line,
     };
   });
 
@@ -172,7 +287,7 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
   if (counted.length > 0 && you <= 0) {
     warn = { strong: "No sittings on these projects in the last 14 days.", rest: " So far there is no time to share." };
   } else if (short.length > 0) {
-    const fitting = counted.filter((line) => line.state === "fits").map((line) => line.name);
+    const fitting = counted.filter((line) => line.state === "fits" || line.state === "tight").map((line) => line.name);
     const n = counted.length;
     const strong = fitting.length === 0
       ? `At ${whole(you)} min a day there isn't time for ${n === 1 ? "it" : n === 2 ? "either" : "any of them"}.`
@@ -192,23 +307,58 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
     warn = { strong, rest };
   }
 
+  // Good news, only when nothing is short: who gets how many minutes when (the plan the day-by-day walk found).
+  let note: SharedTime["note"] = null;
+  if (!warn && counted.length > 1) {
+    const changing = counted.filter((line) => line.schedule.length > 1);
+    if (changing.length > 0) {
+      const runs = (line: SharedProjectLine) => line.schedule.slice(0, 3).map((run, i, all) => (i === 0 ? `${whole(run.minutes)} min a day until ${md(run.to)}`
+        : i < all.length - 1 ? `${whole(run.minutes)} until ${md(run.to)}` : `${whole(run.minutes)}`)).join(", then ");
+      note = { strong: `${allOf(counted.length)[0].toUpperCase()}${allOf(counted.length).slice(1)} fit: `, rest: `${changing.map((line) => `${line.name} gets ${runs(line)}`).join("; ")}.` };
+    }
+  }
+  // The header chip on this tab: the worst project state.
+  const has = (state: SharedState) => lines.some((line) => line.state === state);
+  const chip: SharedChip | null = has("past_due") ? { kind: "past_due", label: "Past due" }
+    : has("short") ? { kind: "short", label: "Short" }
+      : has("no_time") ? { kind: "none", label: "No sittings" }
+        : has("tight") ? { kind: "tight", label: "Tight" }
+          : has("fits") ? { kind: "fits", label: "Fits" } : null;
+
   const facts: SharedFact[] = [{
     key: "order", label: "Order", strong: "Soonest due first",
     small: `Its ${ordered.length > 0 && ordered.every(({ estimate }) => estimate.row_word === "round") ? "rounds" : "rows"} come first. The rest goes to the next one.${tie ? " Same due date: the smaller one first." : ""}${lines.some((line) => line.state === "past_due") ? " Past due projects get no time until they have a new due date." : ""}`,
   }];
   const notReady = ordered.filter(({ estimate }) => !estimate.forecast.finish_ready);
-  if (lines.length > 0) {
-    facts.push(notReady.length > 0
-      ? {
-        key: "finish", label: "Finish", strong: `No dates until ${MIN_DAYS_WITH_ROWS_FOR_FINISH} days of sittings`,
-        small: `Each needs ${MIN_SITTINGS_WITH_ROWS_FOR_FINISH} sittings with rows, on ${MIN_DAYS_WITH_ROWS_FOR_FINISH} different days${ordered.length > 1 ? `; ${listOf(notReady.map((entry) => entry.name))} ${notReady.length === 1 ? "doesn't" : "don't"} have them yet` : ""}.`,
-      }
-      : { key: "finish", label: "Finish", strong: "Under This project", small: "Each project's date comes from its own sittings, before sharing." });
+  if (counted.length > 0 && you > 0) {
+    facts.push({
+      key: "finish", label: "Finish", strong: `With time shared, at ${whole(you)} min a day`,
+      small: `Each date is when its work runs out if all your time goes in this order. This project's own date comes from its own sittings.${notReady.length > 0 ? ` ${listOf(notReady.map((entry) => entry.name))} ${notReady.length === 1 ? "doesn't" : "don't"} have ${MIN_SITTINGS_WITH_ROWS_FOR_FINISH} sittings with rows on ${MIN_DAYS_WITH_ROWS_FOR_FINISH} different days yet, so ${notReady.length === 1 ? "its" : "their"} speed is the plan's.` : ""}`,
+    });
   }
 
   return {
     today, counted: counted.length, needed_minutes_per_day: needed === null ? null : round(needed, 1),
-    you_minutes_per_day: you, you_days: span.days, tiles, warn, projects: lines, facts, left_out: leftOutText,
+    you_minutes_per_day: you, you_days: span.days, tiles, warn, note, chip, projects: lines, facts, left_out: leftOutText,
     empty: lines.length === 0 ? "No open craft project has a due date, so there is no time to share." : null,
   };
+}
+
+/**
+ * Pace fixes 5: the This project tab's Finish fact when the project shares time with another: its own date stays
+ * ("About Sat, Dec 19 at this project's pace") and the shared date is added ("About Tue, Dec 22 with time shared").
+ * Facts come back unchanged when the project isn't shared (alone, or no shared time read yet).
+ */
+export function finishFactWithShared(facts: EstimateFact[], shared: SharedTime | "failed" | null, projectId: string): EstimateFact[] {
+  if (!shared || shared === "failed" || shared.counted < 2) return facts;
+  const line = shared.projects.find((project) => project.project_id === projectId);
+  if (!line || line.needed === null || line.state === "no_time") return facts;
+  const wd = (date: string) => `${weekdayDate(date)}${date.slice(0, 4) === shared.today.slice(0, 4) ? "" : `, ${date.slice(0, 4)}`}`;
+  const withShared = line.finish === null ? "No date with time shared (it doesn't finish within the plan)." : `About ${wd(line.finish)} with time shared`
+    + `${line.state === "short" ? ` (${plural(daysBetween(line.due, line.finish), "day")} late)` : line.state === "tight" && line.finish === line.due ? " (the due date)" : ""}.`;
+  return facts.map((fact) => {
+    if (fact.key !== "finish") return fact;
+    const own = /^About /.test(fact.strong) ? `${fact.strong} at this project's pace` : fact.strong;
+    return { ...fact, strong: own, small: `${fact.small} ${withShared}`.trim() };
+  });
 }
