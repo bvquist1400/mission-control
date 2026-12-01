@@ -971,6 +971,51 @@ test("sections (Pace fixes FR1): a lane counts days like the project: exactly en
   assert.equal(x2.projected_end, new Date(Date.parse(`${dayAfter}T00:00:00Z`) + (days - 1) * 86400000).toISOString().slice(0, 10), `${days} days starting the day after ${x1.projected_end}`);
 });
 
+test("finish (Pace fixes FR2): the date comes from the minutes and the speed as the forecast shows them, just below, at and above every whole day", () => {
+  const tasks = [task("t", { work_type: "sc" })];
+  const items = Array.from({ length: 12 }, (_, i) => item(`i${i}`, "t", 60, null, { is_done: i < 3 }));
+  const sittings = (minutes) => [0, 1, 2].map((i) => session({ task_id: "t", minutes: minutes[i], item_ids: [`i${i}`], session_date: `2026-10-0${4 - i}` }));
+  const day = (n) => new Date(Date.parse("2026-10-04T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+  // 9 rows of 60 min left at 60 a day: 540 min is 9 days, Oct 4 to Oct 12. A finishing task of 0.4 min is under the half-minute the shown work rounds away (540), 0.6 shows as 541.
+  for (const [extra, days] of [[0, 9], [0.4, 9], [0.6, 10], [1, 10], [59, 10], [60, 10], [61, 11]]) {
+    const f = computeForecast(input({ tasks: extra ? [...tasks, task("fin", { estimated_minutes: extra })] : tasks, items, project: { unit_label: "x", target_date: "2026-10-20", pace_settings: null }, sessions: sittings([60, 60, 60]) }));
+    assert.equal(f.cadence_minutes_per_day, 60);
+    assert.equal(f.projected_finish, day(days - 1), `${f.work_left_minutes} min at 60 a day: ${days} days`);
+  }
+  // The date follows the numbers on the page: work_left_minutes ÷ cadence_minutes_per_day, both as shown (a speed of 60.3 here).
+  const f = computeForecast(input({ tasks: [...tasks, task("fin", { estimated_minutes: 0.4 })], items, project: { unit_label: "x", target_date: "2026-10-20", pace_settings: null }, sessions: sittings([60, 60, 61]) }));
+  assert.equal(f.cadence_minutes_per_day, 60.3);
+  const shownDays = Math.ceil(f.work_left_minutes / f.cadence_minutes_per_day - 1e-9);
+  assert.equal(f.projected_finish, day(shownDays - 1));
+  assert.equal(f.health, "on_track");
+});
+
+test("finish (Pace fixes FR2): work that starts later counts its days from the start (the project's finish, health and the lane all agree)", () => {
+  const tasks = [task("t", { work_type: "sc", section_id: "sec" })];
+  const items = Array.from({ length: 12 }, (_, i) => item(`i${i}`, "t", 60, null, { is_done: i < 3 }));
+  const sessions = [0, 1, 2].map((i) => session({ task_id: "t", minutes: 60, item_ids: [`i${i}`], session_date: `2026-10-0${4 - i}` }));
+  const make = (target, start = "2026-10-06") => computeForecast(input({ tasks, items, sessions, sections: [{ id: "sec", planned_start: start, planned_end: target }], project: { unit_label: "x", target_date: target, pace_settings: null } }));
+  // 540 min at 60 a day is 9 days; the section starts Oct 6 (today is Oct 4): Oct 6 to Oct 14.
+  const exact = make("2026-10-14");
+  assert.equal(exact.available_from, "2026-10-06");
+  assert.equal(exact.available_days, 9);
+  assert.equal(exact.projected_finish, "2026-10-14", "counted from Oct 6, not from today");
+  assert.equal(exact.sections[0].projected_end, "2026-10-14", "the lane clock agrees");
+  assert.equal(exact.health, "on_track");
+  assert.equal(exact.slack_days, 0);
+  const late = make("2026-10-13");
+  assert.equal(late.projected_finish, "2026-10-14");
+  assert.equal(late.health, "behind");
+  assert.equal(late.slack_days, -1);
+  // A start that has already come counts from today, as before.
+  const started = make("2026-10-12", "2026-10-01");
+  assert.equal(started.projected_finish, "2026-10-12");
+  assert.equal(started.sections[0].projected_end, "2026-10-12");
+  // No due date: the finish still counts from the start.
+  const noTarget = computeForecast(input({ tasks, items, sessions, sections: [{ id: "sec", planned_start: "2026-10-06", planned_end: null }], project: { unit_label: "x", target_date: null, pace_settings: null } }));
+  assert.equal(noTarget.projected_finish, "2026-10-14");
+});
+
 test("no target: needed, available days and size fit are null, health reads no_target, lanes still project", () => {
   const forecast = computeForecast(lanes({ project: { unit_label: "stitches", target_date: null, pace_settings: null } }));
   assert.equal(forecast.target_date, null);

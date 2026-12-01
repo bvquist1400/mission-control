@@ -1085,15 +1085,20 @@ export function computeForecast(input: PaceInput): PaceForecast {
   const daysWithRows = new Set(withRows.map((session) => session.session_date)).size;
   const finishReady = withRows.length >= MIN_SITTINGS_WITH_ROWS_FOR_FINISH && daysWithRows >= MIN_DAYS_WITH_ROWS_FOR_FINISH;
 
-  // The day the work runs out, counting days the way the needed minutes do (above): today is a working day, so work
-  // that takes N days at your pace finishes on the Nth day (today + N - 1), the due date itself included. Work that fits
-  // in a day finishes today. (Pace fixes FR1: this used to be today + N, a day later than the needed minutes assume.)
-  const projectedFinish = workLeftMinutes === null || !finishReady
+  // The day the work runs out, counting days the way the needed minutes do (above): the first working day is max(today,
+  // the earliest planned start of work left) — the same day the available days and the lane clock start on — and counts, so
+  // work that takes N days at your pace finishes on the Nth day (first day + N - 1), the due date itself included. Work that
+  // fits in a day finishes that day. It is worked out from the numbers as the forecast shows them (minutes left to the whole
+  // minute, minutes a day to a tenth), so every screen that divides one by the other gets the same date, and nothing else
+  // is forgiven: 541 min at 60 a day is 10 days, 540 is 9. (Pace fixes FR1: this used to be today + N; FR2: first day, shown numbers.)
+  const shownWork = workLeftMinutes === null ? null : round(workLeftMinutes, 0);
+  const shownCadence = round(cadence, 1);
+  const projectedFinish = shownWork === null || !finishReady
     ? null
-    : workLeftMinutes <= 0
+    : shownWork <= 0
       ? today
-      : cadence > 0
-        ? addDays(today, Math.max(0, daysOfWork(workLeftMinutes, cadence) - 1))
+      : shownCadence > 0
+        ? addDays(availableFrom, Math.max(0, daysOfWork(shownWork, shownCadence) - 1))
         : null;
   const slack = target && projectedFinish ? daysBetween(projectedFinish, target) : null;
 
@@ -1117,7 +1122,7 @@ export function computeForecast(input: PaceInput): PaceForecast {
     leftEntries,
     entryMinutes,
     unitlessBySection,
-    { today, cadence, enoughSittings: finishReady, anyUnpriced: unpricedUnits.length > 0 }
+    { today, cadence: shownCadence, enoughSittings: finishReady, anyUnpriced: unpricedUnits.length > 0 }
   );
 
   // Size fit.
@@ -1267,7 +1272,7 @@ function projectSections(
       const start = plannedStart && plannedStart > clock ? plannedStart : clock;
       // Same day counting as the project's finish: the start day is a working day, so N days of work end on start + N - 1
       // (the planned end is a working day too); the next lane starts the day after.
-      const daysNeeded = daysOfWork(minutes, cadence);
+      const daysNeeded = daysOfWork(round(minutes, 0), cadence);
       projectedEnd = addDays(start, Math.max(0, daysNeeded - 1));
       clock = addDays(start, daysNeeded);
     } else {

@@ -633,6 +633,164 @@ await test("pace fixes FR1 (day counting): one project alone shows the same fini
   }
 });
 
+// ── Pace fixes, fix round 2 (Baseline 989dd225): planned starts, one done rule, one first day ──
+
+/**
+ * A real project through buildCraftEstimate: 12 rows of 60 stitches, `done` of them ticked in three 60-minute sittings (Dec 1, Nov 30, Nov 29,
+ * so it works at `minutes` a day), `extra` minutes of finishing on top of the 60-minute rows. `start` puts its section's planned start later.
+ */
+function lone({ today = "2026-12-01", target, rows = 12, done = 3, extra = 0, minutes = [60, 60, 60], start = null, id = "p" }) {
+  const items = Array.from({ length: rows }, (_, i) => ({ id: `${id}r${i}`, task_id: `${id}t`, is_done: i < done, unit_count: 60, work_type: "knit", craft_part_id: `${id}p`, craft_row: i + 1 }));
+  const per = Math.max(1, Math.floor(done / 3));
+  const sessions = done === 0 ? [] : [0, 1, 2].map((i) => ({ id: `${id}s${i}`, task_id: `${id}t`, session_date: addDay(today, -i), minutes: minutes[i], exclude_from_stats: false,
+    item_ids: items.slice(i * per, (i + 1) * per).map((item) => item.id), in_progress_item_ids: [], extra_units: null, extra_work_type: null }));
+  const tasks = [{ id: `${id}t`, status: "In Progress", estimated_minutes: rows * 60, unit_count: null, work_type: "knit", is_sample: false, section_id: start ? `${id}lane` : null }];
+  if (extra > 0) tasks.push({ id: `${id}fin`, status: "Planned", estimated_minutes: extra, unit_count: null, work_type: null, is_sample: false, section_id: null });
+  return {
+    pace: { project: { unit_label: "stitches", target_date: target, pace_settings: null }, sections: start ? [{ id: `${id}lane`, planned_start: start, planned_end: target }] : [], tasks, items, sessions, today, otherProjectRates: [] },
+    parts: [{ id: `${id}p`, name: id, sort_order: 0, row_word: "row", total_rows: rows }],
+    rows: items.map((item) => ({ item_id: item.id, part_id: `${id}p`, row: item.craft_row, is_done: item.is_done, completed_at: null })), active_part_id: `${id}p`,
+  };
+}
+
+await test("pace fixes FR2 (F1): planned starts: A 200 min due 12/3, B 200 due 12/4 not before 12/3, C 100 due 12/5, you 100 a day: every project fits (A Dec 1-2, B Dec 3-4, C Dec 5), no banner", () => {
+  const today = "2026-12-01";
+  const job = (id, work, due, start = 1) => ({ id, work, due: addDay(today, due - 1), days: due - start + 1, need: Math.round((work / (due - start + 1)) * 10) / 10 });
+  const sim = need(shared, "simulateShared");
+  const ps = [job("A", 200, 3), job("B", 200, 4, 3), job("C", 100, 5)];
+  const r = sim(ps, today, 100);
+  assert.deepEqual(ps.map((p) => [p.id, r.get(p.id).finish]), [["A", "2026-12-02"], ["B", "2026-12-04"], ["C", "2026-12-05"]], "the earliest-due-first schedule that respects the planned starts");
+  // The same through buildSharedTime with hand-made estimates: no Short, no 'not all 3'.
+  const asEntry = (p, i) => entry(p.id, p.id, fake({ need: p.need, due: p.due, work: p.work, days: p.days, today, sittings: i === 0 ? tenDays(100, today).slice(-3) : [] }));
+  const s = share(ps.map(asEntry), today);
+  assert.ok(s.projects.every((p) => p.state !== "short"), JSON.stringify(s.projects.map((p) => [p.name, p.state, p.finish])));
+  assert.equal(s.warn, null);
+  assert.notEqual(s.chip?.label, "Short");
+  // Same due date: B (100 min, not before Dec 3) and A (200 due Dec 3) and C (100 due Dec 4).
+  const tie = [job("A", 200, 3), job("B", 100, 3, 3), job("C", 100, 4)];
+  const t = share(tie.map(asEntry), today);
+  assert.ok(t.projects.every((p) => p.state !== "short" && p.finish <= p.due), JSON.stringify(t.projects.map((p) => [p.name, p.state, p.finish])));
+  assert.equal(t.warn, null);
+  // A project that really is short still warns, with its own lateness: A 200 by Dec 2, B 200 by Dec 3, C 100 by Dec 5 needs 500 by Dec 5 but 400 by Dec 3.
+  const hard = share([job("A", 200, 2), job("B", 200, 3), job("C", 100, 5)].map(asEntry), today);
+  assert.equal(hard.projects[1].state, "short");
+  assert.equal(hard.projects[1].finish, "2026-12-04");
+  assert.match(hard.projects[1].line, /1 day late/);
+  assert.match(hard.warn.strong, /time for A and C, but not all 3/);
+});
+
+await test("pace fixes FR2 (F1): the same planned-start set through real buildCraftEstimate outputs (sections with planned starts)", () => {
+  const today = "2026-12-01";
+  // A: 2 rows left (200 min), due Dec 3, 3 done rows in 100-minute sittings (you = 100 a day). B: 2 rows left (200 min), section starts Dec 3, due Dec 4. C: 1 row (100 min), due Dec 5.
+  const real = (id, left, due, start, done) => {
+    const total = left + done;
+    const items = Array.from({ length: total }, (_, i) => ({ id: `${id}${i}`, task_id: `${id}t`, is_done: i < done, unit_count: 100, work_type: "knit", craft_part_id: `${id}p`, craft_row: i + 1 }));
+    const sessions = done ? [0, 1, 2].map((i) => ({ id: `${id}s${i}`, task_id: `${id}t`, session_date: addDay(today, -i), minutes: 100, exclude_from_stats: false, item_ids: [items[i].id], in_progress_item_ids: [], extra_units: null, extra_work_type: null })) : [];
+    const input = {
+      pace: { project: { unit_label: "stitches", target_date: due, pace_settings: null }, sections: [{ id: `${id}x`, planned_start: start, planned_end: due }],
+        tasks: [{ id: `${id}t`, status: "In Progress", estimated_minutes: 100 * total, unit_count: null, work_type: "knit", is_sample: false, section_id: `${id}x` }], items, sessions, today, otherProjectRates: [] },
+      parts: [{ id: `${id}p`, name: id, sort_order: 0, row_word: "row", total_rows: total }],
+      rows: items.map((item) => ({ item_id: item.id, part_id: `${id}p`, row: item.craft_row, is_done: item.is_done, completed_at: null })), active_part_id: `${id}p`,
+    };
+    return entry(id, id, est(input));
+  };
+  const entries = [real("A", 2, "2026-12-03", today, 3), real("B", 2, "2026-12-04", "2026-12-03", 0), real("C", 1, "2026-12-05", today, 0)];
+  assert.deepEqual(entries.map((e) => [e.estimate.work_left_minutes, e.estimate.available_days]), [[200, 3], [200, 2], [100, 5]]);
+  const s = share(entries, today);
+  assert.equal(s.you_minutes_per_day, 100);
+  assert.deepEqual(s.projects.map((p) => [p.name, p.finish]), [["A", "2026-12-02"], ["B", "2026-12-04"], ["C", "2026-12-05"]]);
+  assert.ok(s.projects.every((p) => p.state !== "short"));
+  assert.equal(s.warn, null);
+});
+
+await test("pace fixes FR2 (F1): whenever a schedule soonest due first that respects planned starts finishes everyone by their due date, nobody is Short (seeded random sets, an independent oracle)", () => {
+  const sim = need(shared, "simulateShared");
+  const today = "2026-12-01";
+  let seed = 41011201;
+  const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  // The oracle: day by day, every day's minutes go to the soonest due project that has started and has work left.
+  const feasible = (ps, you) => {
+    const left = ps.map((p) => p.work);
+    const last = Math.max(...ps.map((p) => Math.round((Date.parse(p.due) - Date.parse(today)) / 86400000) + 1));
+    for (let d = 1; d <= last; d += 1) {
+      let room = you;
+      const live = ps.map((p, i) => ({ p, i })).filter(({ p, i }) => left[i] > 1e-7 && d >= Math.round((Date.parse(p.due) - Date.parse(today)) / 86400000) + 2 - p.days).sort((a, b) => a.p.due.localeCompare(b.p.due));
+      for (const { i } of live) { const give = Math.min(room, left[i]); left[i] -= give; room -= give; }
+      for (let i = 0; i < ps.length; i += 1) if (Math.round((Date.parse(ps[i].due) - Date.parse(today)) / 86400000) + 1 === d && left[i] > 1e-7) return false;
+    }
+    return true;
+  };
+  let checked = 0, withStarts = 0;
+  for (let round = 0; round < 6000; round += 1) {
+    const n = 3 + Math.floor(rand() * 4), you = 40 + Math.floor(rand() * 160);
+    const ps = Array.from({ length: n }, (_, i) => {
+      const dueDay = 1 + Math.floor(rand() * 25), startDay = rand() < 0.5 ? 1 : 1 + Math.floor(rand() * dueDay), days = dueDay - startDay + 1;
+      const work = 1 + Math.floor(rand() * you * Math.min(days, 6));
+      return { id: `p${i}`, work, due: addDay(today, dueDay - 1), days, need: Math.round((work / days) * 10) / 10 };
+    }).sort((a, b) => a.due.localeCompare(b.due) || a.need - b.need);
+    if (!feasible(ps, you)) continue;
+    checked += 1;
+    if (ps.some((p) => p.days < Math.round((Date.parse(p.due) - Date.parse(today)) / 86400000) + 1)) withStarts += 1;
+    const r = sim(ps, today, you);
+    for (const p of ps) assert.ok(r.get(p.id).finish !== null && r.get(p.id).finish <= p.due, `round ${round} (you ${you}): ${JSON.stringify(ps.map((q) => [q.work, q.due, q.days]))}: ${p.id} ends ${r.get(p.id).finish}`);
+  }
+  assert.ok(checked > 400 && withStarts > 150, `${checked} feasible sets, ${withStarts} with a later planned start`);
+});
+
+await test("pace fixes FR2 (F2): one project alone shows the same finish date on This project and All projects just below, at and above every whole-day boundary", () => {
+  const today = "2026-12-01";
+  // 540 min of rows at 60 a day, plus 0 / 0.4 / 0.6 / 1 / 59 / 60 / 61 minutes of finishing; due dates around the finish.
+  for (const extra of [0, 0.4, 0.6, 1, 59, 60, 61]) {
+    for (const target of ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-18"]) {
+      const e = est(lone({ target, extra }));
+      const line = share([entry("p", "P", e)], today).projects[0];
+      assert.ok(e.finish.ready && e.finish.date, "a finish date to compare");
+      assert.equal(line.finish, e.finish.date, `extra ${extra}, due ${target}: This project ${e.finish.date}, All projects ${line.finish}`);
+      assert.equal(e.chip.kind === "behind", line.state === "short", `extra ${extra}, due ${target}: chip ${e.chip.label} vs ${line.state}`);
+      assert.equal(e.chip.kind === "ok", line.state !== "short");
+    }
+  }
+  // The 12/1 case: 541 min at 60 a day, due 12/10: ten days of work, Dec 10, on both tabs (This project said Dec 10, All projects Dec 9).
+  const e541 = est(lone({ target: "2026-12-10", extra: 1 }));
+  assert.equal(e541.work_left_minutes, 541);
+  assert.equal(e541.finish.date, "2026-12-10");
+  assert.equal(share([entry("p", "P", e541)], today).projects[0].finish, "2026-12-10");
+  // Only whole-minute dust is ignored: 540 exactly is Dec 9.
+  assert.equal(est(lone({ target: "2026-12-10", extra: 0 })).finish.date, "2026-12-09");
+});
+
+await test("pace fixes FR2 (F2/F3): one project alone: 1,200 random cases (work, speed, due date, planned start): both tabs name the same finish date and the same state", () => {
+  const today = "2026-12-01";
+  let seed = 7771201;
+  const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  let compared = 0, planned = 0;
+  for (let round = 0; round < 1200; round += 1) {
+    const minutes = [30 + Math.floor(rand() * 90), 30 + Math.floor(rand() * 90), 30 + Math.floor(rand() * 90)];
+    const extra = rand() < 0.5 ? 0 : Math.round(rand() * 400 * 10) / 10;
+    const start = rand() < 0.4 ? addDay(today, 1 + Math.floor(rand() * 9)) : null;
+    const target = addDay(today, (start ? 10 : 0) + Math.floor(rand() * 60));
+    const input = lone({ target, extra, minutes, start });
+    const e = est(input);
+    if (!e.finish.ready || !e.finish.date || e.finish.far_late) continue;
+    const line = share([entry("p", "P", e)], today).projects[0];
+    compared += 1;
+    if (start) planned += 1;
+    assert.equal(line.finish, e.finish.date, `round ${round}: ${JSON.stringify({ minutes, extra, start, target })}: This project ${e.finish.date}, All projects ${line.finish}`);
+    assert.equal(e.chip.kind === "behind", line.state === "short", `round ${round}: chip ${e.chip.label} vs ${line.state} ${JSON.stringify({ minutes, extra, start, target })}`);
+  }
+  assert.ok(compared > 700 && planned > 200, `${compared} compared, ${planned} with a later planned start`);
+});
+
+await test("pace fixes FR2 (F3): a section that starts later: This project, All projects and the section's end all count from the start (540 min at 60 a day from Dec 3 ends Dec 11)", async () => {
+  const input = lone({ target: "2026-12-11", start: "2026-12-03" });
+  const e = est(input);
+  assert.equal(e.available_days, 9);
+  assert.equal(e.finish.date, "2026-12-11");
+  assert.equal(share([entry("p", "P", e)], "2026-12-01").projects[0].finish, "2026-12-11");
+  assert.equal((await import("../src/lib/pace.ts")).computeForecast(input.pace).sections[0].projected_end, "2026-12-11", "the section's own end");
+  assert.equal(e.chip.kind, "ok", "exactly enough days from the start to the due date");
+});
+
 await test("pace fixes 1: the Pace header chip follows the tab: the project's own on This project, the worst project's on All projects; Past due is its own state", () => {
   const e = fake({ need: 58.4, due: "2026-12-18", work: 1051, days: 18 });
   const s = screen1201();

@@ -116,16 +116,28 @@ export interface SimResult {
   schedule: Array<{ from: string; to: string; minutes: number }>;
 }
 
+/** Work counts as used up when this little is left (floating-point dust only: the minutes are whole and the speeds tenths). */
+const DONE_EPS = 1e-6;
+/** A project's minutes a day are shown to a tenth, so its own pace can be this much (a half) a day under what finishes it. */
+const ROUNDED_NEED = 0.05;
+
 /**
  * Pace fixes 4: share `you` minutes a day across projects by due date, day by day. Every day, soonest due first, each
  * project takes its own minutes a day (what it needs to finish by its due date; once its due date has passed, all it has
  * left), limited to what is left of the day. Minutes nobody needs go to the soonest due project with work left. A project
- * whose work is used up gives its minutes to the others from the next day. Today and the due date both count (the forecast's
- * rule). The work and the need are rounded when shown (a minute, a tenth), so "used up" allows the rounding.
+ * whose work is used up gives its minutes to the others from the next day. A project starts on its first available day
+ * (`days` counted back from its due date), and today and the due date both count (the forecast's rule). A project is done
+ * when its work is used up, to floating-point dust and nothing more (the same rule as the project's own finish date: 541 min
+ * at 60 a day is 10 days, 540 is 9).
  * A project that was given less than its own pace on earlier days (it is behind: what is left is more than its need for the days
  * to its due date) asks for the rate that finishes it by its due date (left ÷ days to it, today and the due date counting)
  * instead of its fixed need, before the later projects take theirs. That keeps the walk in step with the due-date check: when
  * every due date passes "the work due by then <= your minutes a day x days to it", nobody is late.
+ * Pace fixes FR2: that split reads well but only looks at projects already started, so a project that can't start yet
+ * (a later planned start) can still be squeezed out. When it leaves anyone late and a plain soonest-due-first walk (every
+ * day's minutes to the soonest due project that has started and has work left: the best any plan can do) finishes everyone
+ * by their due dates, that walk is the answer; so a set that can be done never reads Short. A set that really can't keeps the
+ * readable split's dates and lateness.
  * The walk goes through the latest due date (at least `HORIZON_DAYS`, at most `MAX_HORIZON_DAYS`): a project still unfinished
  * when it stops has no finish, and `checked_to` says whether the walk reached its due date.
  * `projects` come in order (soonest due first).
@@ -134,57 +146,73 @@ export function simulateShared(projects: SimProject[], today: string, you: numbe
   const out = new Map<string, SimResult>();
   const lastDue = projects.reduce((latest, project) => (project.due > latest ? project.due : latest), today);
   const limit = Math.min(MAX_HORIZON_DAYS, Math.max(HORIZON_DAYS, daysBetween(today, lastDue) + 1));
-  const state = projects.map((project) => {
+  const starts = projects.map((project) => {
     const days = project.days !== null && project.days > 0 ? project.days : daysBetween(today, project.due) + 1;
     const start = addDays(project.due, -(days - 1));
-    return { project, start: start > today ? start : today, left: project.work, tolerance: 0.05 * days + 0.5, finish: null as string | null, today: 0, perDay: [] as Array<[string, number]> };
+    return { start: start > today ? start : today, days };
   });
-  for (const entry of state) {
-    if (entry.left <= entry.tolerance) entry.finish = today;
-    out.set(entry.project.id, { finish: entry.finish, checked_to: today, today: 0, schedule: [] });
+  if (!(you > 0)) {
+    projects.forEach((project) => out.set(project.id, { finish: project.work <= DONE_EPS ? today : null, checked_to: today, today: 0, schedule: [] }));
+    return out;
   }
-  if (!(you > 0)) return out;
-  let checkedTo = today;
-  for (let index = 0; index < limit && state.some((entry) => entry.finish === null); index += 1) {
-    const date = addDays(today, index);
-    checkedTo = date;
-    const live = state.filter((entry) => entry.finish === null && entry.start <= date);
-    const got = new Map<(typeof state)[number], number>();
-    let room = you;
-    for (const entry of live) {
-      const toDue = daysBetween(date, entry.project.due) + 1;
-      // Past its due date it takes all it has left; behind its own pace it takes the catch-up rate, before the later projects.
-      const want = toDue <= 0 ? entry.left : entry.left - entry.project.need * toDue > entry.tolerance ? entry.left / toDue : entry.project.need;
-      const give = Math.max(0, Math.min(want, entry.left, room));
-      got.set(entry, give);
-      room -= give;
+
+  const walk = (plain: boolean): Map<string, SimResult> => {
+    const result = new Map<string, SimResult>();
+    const state = projects.map((project, i) => ({ project, start: starts[i].start, allow: ROUNDED_NEED * starts[i].days + DONE_EPS, left: project.work, finish: null as string | null, today: 0, perDay: [] as Array<[string, number]> }));
+    for (const entry of state) if (entry.left <= DONE_EPS) entry.finish = today;
+    let checkedTo = today;
+    for (let index = 0; index < limit && state.some((entry) => entry.finish === null); index += 1) {
+      const date = addDays(today, index);
+      checkedTo = date;
+      const live = state.filter((entry) => entry.finish === null && entry.start <= date);
+      const got = new Map<(typeof state)[number], number>();
+      let room = you;
+      for (const entry of live) {
+        const toDue = daysBetween(date, entry.project.due) + 1;
+        // Plain walk: the soonest due takes all it can. Otherwise: on its due date or past it, all it has left; behind its own
+        // pace (by more than the rounding of its minutes a day) the catch-up rate, before the later projects.
+        const want = plain || toDue <= 1 ? entry.left : entry.left - entry.project.need * toDue > entry.allow ? entry.left / toDue : entry.project.need;
+        const give = Math.max(0, Math.min(want, entry.left, room));
+        got.set(entry, give);
+        room -= give;
+      }
+      for (const entry of live) {
+        if (room <= 1e-9) break;
+        const give = Math.max(0, Math.min(entry.left - (got.get(entry) ?? 0), room));
+        got.set(entry, (got.get(entry) ?? 0) + give);
+        room -= give;
+      }
+      for (const entry of live) {
+        const give = got.get(entry) ?? 0;
+        entry.left -= give;
+        entry.perDay.push([date, give]);
+        if (index === 0) entry.today = give;
+        if (entry.left <= DONE_EPS) entry.finish = date;
+      }
     }
-    for (const entry of live) {
-      if (room <= 1e-9) break;
-      const give = Math.max(0, Math.min(entry.left - (got.get(entry) ?? 0), room));
-      got.set(entry, (got.get(entry) ?? 0) + give);
-      room -= give;
+    for (const entry of state) {
+      // The day it finishes is usually a part day: not a run of its own (unless it is the only day).
+      const days = entry.finish !== null && entry.perDay.length > 1 ? entry.perDay.slice(0, -1) : entry.perDay;
+      const schedule: SimResult["schedule"] = [];
+      for (const [date, minutes] of days) {
+        const whole = Math.round(minutes);
+        const last = schedule[schedule.length - 1];
+        if (last && last.minutes === whole) last.to = date;
+        else schedule.push({ from: date, to: date, minutes: whole });
+      }
+      result.set(entry.project.id, { finish: entry.finish, checked_to: checkedTo, today: entry.today, schedule });
     }
-    for (const entry of live) {
-      const give = got.get(entry) ?? 0;
-      entry.left -= give;
-      entry.perDay.push([date, give]);
-      if (index === 0) entry.today = give;
-      if (entry.left <= entry.tolerance) entry.finish = date;
-    }
-  }
-  for (const entry of state) {
-    // The day it finishes is usually a part day: not a run of its own (unless it is the only day).
-    const days = entry.finish !== null && entry.perDay.length > 1 ? entry.perDay.slice(0, -1) : entry.perDay;
-    const schedule: SimResult["schedule"] = [];
-    for (const [date, minutes] of days) {
-      const whole = Math.round(minutes);
-      const last = schedule[schedule.length - 1];
-      if (last && last.minutes === whole) last.to = date;
-      else schedule.push({ from: date, to: date, minutes: whole });
-    }
-    out.set(entry.project.id, { finish: entry.finish, checked_to: checkedTo, today: entry.today, schedule });
-  }
+    return result;
+  };
+  // Late: it runs out after its due date, or the walk went past the due date and it hadn't run out.
+  const anyLate = (result: Map<string, SimResult>) => projects.some((project) => {
+    const r = result.get(project.id) as SimResult;
+    return r.finish === null ? r.checked_to >= project.due : r.finish > project.due;
+  });
+
+  const readable = walk(false);
+  const chosen = anyLate(readable) ? (() => { const plain = walk(true); return anyLate(plain) ? readable : plain; })() : readable;
+  for (const [id, result] of chosen) out.set(id, result);
   return out;
 }
 
