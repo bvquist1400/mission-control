@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
 import { buildCraftProjectList, buildCraftView, type CraftInput, type CraftProjectListInput, type CraftScreenView } from "@/lib/craft";
 import { chunks, pagedSelect } from "@/lib/supabase/batch";
+import { loadRavelryState } from "@/lib/ravelry/state";
 
 type Tables = Database["public"]["Tables"];
 export class CraftNotFoundError extends Error {}
@@ -47,7 +48,12 @@ export async function loadCraftView(client: SupabaseClient<Database>, userId: st
   const [view, projects] = await Promise.allSettled([loadOneCraftView(client, userId, projectId, now), loadCraftProjects(client, userId)]);
   if (view.status === "rejected") throw view.reason;
   if (projects.status === "rejected") throw projects.reason;
-  return { ...view.value, projects: projects.value };
+  // Ravelry 1/4: the link and imported yarn, from the craft tables only (never a Ravelry call). A failed read never
+  // stops the craft screen: it then shows no Ravelry line.
+  let ravelry: CraftScreenView["ravelry"] = null;
+  try { ravelry = await loadRavelryState(client, userId, view.value.project.id); }
+  catch (error) { console.error("Ravelry state read failed:", (error as { code?: string })?.code ?? "unknown"); }
+  return { ...view.value, projects: projects.value, ravelry };
 }
 
 async function loadOneCraftView(client: SupabaseClient<Database>, userId: string, projectId: string | undefined, now: Date) {

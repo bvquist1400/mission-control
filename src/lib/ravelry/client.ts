@@ -1,0 +1,155 @@
+/**
+ * Ravelry 1/4: the only code that talks to api.ravelry.com. Server-only (it holds the personal key, which grants full
+ * account access). Every request goes through `request()`, which first checks it against a fixed allow-list of
+ * methods and paths, so nothing but these five calls can ever leave:
+ *   GET  /projects/{username}/list.json              his project list
+ *   GET  /projects/{username}/{id or permalink}.json one project (full, with private notes)
+ *   GET  /patterns/{id}.json                         one pattern
+ *   POST /projects/project_statuses.json             the valid status list (read-only, but Ravelry made it a POST)
+ *   POST /projects/{username}/{numeric id}.json      update: ONLY { progress, project_status_id? } (progressUpdateBody)
+ * Failures map to plain kinds (401/403 key, 404 gone, 429/5xx/timeout busy, other 4xx bad_request); no message,
+ * log line or error ever carries the key, the Authorization header or a response body.
+ */
+import type { RavelryConfig } from "@/lib/ravelry/config";
+import type { RavelryFailure } from "@/lib/ravelry/words";
+
+export const RAVELRY_TIMEOUT_MS = 10_000;
+const USER_AGENT = "Baseline-personal/1.0";
+
+export class RavelryError extends Error {
+  constructor(readonly kind: Exclude<RavelryFailure, "not_set_up" | "not_yours" | "bad_link">, readonly status: number | null) {
+    super(`Ravelry request failed (${kind}${status === null ? "" : `, HTTP ${status}`})`);
+    this.name = "RavelryError";
+  }
+}
+
+export function failureForStatus(status: number): RavelryError["kind"] {
+  if (status === 401 || status === 403) return "key";
+  if (status === 404) return "gone";
+  if (status === 429 || status >= 500) return "busy";
+  return "bad_request";
+}
+
+/** A Ravelry project or pattern as JSON (only the fields Baseline reads are named; the rest is kept as is). */
+export type RavelryJson = Record<string, unknown>;
+
+/** The update body: an allow-list, never anything but the progress bar and (when picked) the status. */
+export interface ProgressUpdate { progress: number; project_status_id?: number }
+export const PROGRESS_UPDATE_KEYS = ["progress", "project_status_id"] as const;
+export function progressUpdateBody(input: { progress: number; project_status_id?: number | null }): ProgressUpdate {
+  if (!Number.isInteger(input.progress) || input.progress < 0 || input.progress > 100) throw new RangeError("progress must be a whole number 0-100");
+  const body: ProgressUpdate = { progress: input.progress };
+  if (input.project_status_id !== undefined && input.project_status_id !== null) {
+    if (!Number.isInteger(input.project_status_id) || input.project_status_id <= 0) throw new RangeError("project_status_id must be a positive whole number");
+    body.project_status_id = input.project_status_id;
+  }
+  return body;
+}
+
+const SEGMENT = /^[A-Za-z0-9_-]{1,120}$/;
+const NUMERIC = /^[1-9][0-9]{0,15}$/;
+
+/** The allow-list. Returns true only for the five calls above; `username` must be the configured one. */
+export function isAllowedRavelryRequest(method: string, path: string, username: string): boolean {
+  const parts = path.split("?")[0].split("/").filter(Boolean);
+  const u = encodeURIComponent(username);
+  if (method === "GET") {
+    if (parts.length === 3 && parts[0] === "projects" && parts[1] === u && parts[2] === "list.json") return true;
+    if (parts.length === 3 && parts[0] === "projects" && parts[1] === u && parts[2].endsWith(".json") && SEGMENT.test(parts[2].slice(0, -5)) && parts[2] !== "list.json") return true;
+    if (parts.length === 2 && parts[0] === "patterns" && parts[1].endsWith(".json") && NUMERIC.test(parts[1].slice(0, -5))) return true;
+    return false;
+  }
+  if (method === "POST") {
+    if (parts.length === 2 && parts[0] === "projects" && parts[1] === "project_statuses.json") return true;
+    if (parts.length === 3 && parts[0] === "projects" && parts[1] === u && parts[2].endsWith(".json") && NUMERIC.test(parts[2].slice(0, -5))) return true;
+  }
+  return false;
+}
+
+export interface RavelryClient {
+  listProjects(): Promise<RavelryJson[]>;
+  getProject(idOrPermalink: string | number): Promise<RavelryJson>;
+  getPattern(id: number): Promise<RavelryJson>;
+  projectStatuses(): Promise<{ id: number; name: string }[]>;
+  /** The one write. The body is rebuilt here from the allow-list, whatever the caller passed. */
+  updateProgress(projectId: number, update: { progress: number; project_status_id?: number | null }): Promise<RavelryJson>;
+  /** How many requests this client sent (tests and the "about 3 calls per send" check). */
+  readonly sent: number;
+}
+
+export function createRavelryClient(config: RavelryConfig, fetcher: typeof fetch = fetch, timeoutMs = RAVELRY_TIMEOUT_MS): RavelryClient {
+  const auth = `Basic ${Buffer.from(`${config.keyUser}:${config.keyPassword}`).toString("base64")}`;
+  let sent = 0;
+  async function request(method: "GET" | "POST", path: string, form?: URLSearchParams): Promise<RavelryJson> {
+    if (!isAllowedRavelryRequest(method, path, config.username)) throw new Error("Ravelry request not on the allow-list");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    sent++;
+    let res: Response;
+    try {
+      res = await fetcher(`${config.apiBase}${path}`, {
+        method, redirect: "error", cache: "no-store", signal: controller.signal,
+        headers: { Authorization: auth, Accept: "application/json", "User-Agent": USER_AGENT, ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) },
+        ...(form ? { body: form.toString() } : {}),
+      });
+    } catch {
+      // Timeout, connection refused, DNS, a redirect: Ravelry didn't answer.
+      throw new RavelryError("busy", null);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new RavelryError(failureForStatus(res.status), res.status);
+    }
+    try {
+      const json = await res.json();
+      if (!json || typeof json !== "object" || Array.isArray(json)) throw new Error("not an object");
+      return json as RavelryJson;
+    } catch {
+      throw new RavelryError("bad_reply", res.status);
+    }
+  }
+  const user = encodeURIComponent(config.username);
+  const segment = (value: string | number) => {
+    const text = String(value);
+    if (!SEGMENT.test(text)) throw new RavelryError("bad_request", null);
+    return text;
+  };
+  return {
+    get sent() { return sent; },
+    async listProjects() {
+      const json = await request("GET", `/projects/${user}/list.json?sort=created_`);
+      return Array.isArray(json.projects) ? json.projects.filter((p): p is RavelryJson => Boolean(p) && typeof p === "object") : [];
+    },
+    async getProject(idOrPermalink) {
+      const json = await request("GET", `/projects/${user}/${segment(idOrPermalink)}.json`);
+      const project = json.project;
+      if (!project || typeof project !== "object") throw new RavelryError("bad_reply", 200);
+      return project as RavelryJson;
+    },
+    async getPattern(id) {
+      if (!Number.isInteger(id) || id <= 0) throw new RavelryError("bad_request", null);
+      const json = await request("GET", `/patterns/${id}.json`);
+      // The fixture answers `pattern`; the docs say `patterns`.
+      const pattern = json.pattern ?? json.patterns;
+      if (!pattern || typeof pattern !== "object" || Array.isArray(pattern)) throw new RavelryError("bad_reply", 200);
+      return pattern as RavelryJson;
+    },
+    async projectStatuses() {
+      const json = await request("POST", "/projects/project_statuses.json", new URLSearchParams());
+      const list = Array.isArray(json.project_statuses) ? json.project_statuses : [];
+      return list.flatMap((entry) => {
+        const e = entry as { id?: unknown; name?: unknown };
+        return typeof e.id === "number" && typeof e.name === "string" ? [{ id: e.id, name: e.name }] : [];
+      });
+    },
+    async updateProgress(projectId, update) {
+      if (!Number.isInteger(projectId) || projectId <= 0) throw new RavelryError("bad_request", null);
+      const body = progressUpdateBody(update);
+      const form = new URLSearchParams({ data: JSON.stringify(body) });
+      const json = await request("POST", `/projects/${user}/${projectId}.json`, form);
+      return (json.project && typeof json.project === "object" ? json.project : json) as RavelryJson;
+    },
+  };
+}

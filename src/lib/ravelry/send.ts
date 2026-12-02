@@ -1,0 +1,123 @@
+/**
+ * Ravelry 1/4: the Send progress rules that don't need the network (pure, browser-safe).
+ *
+ * Partial update is NOT proven by Ravelry's docs (0/4, Q3). So the send route keeps a full copy of the project taken
+ * right before the POST, re-reads it after, and `changedFields` compares every watched field; anything other than the
+ * progress bar (and the status, when one was picked) that changed is named in a loud warning with the copy's value.
+ *
+ * Progress reading (0/4, Q5): the bar is a number in the projects LIST but came back null on the single-project GET in
+ * the 12/2 fixtures. The fixture's null was on a project whose list entry was null too (never set), so null most likely
+ * means "not set". `readProgress` takes the single GET's number when it has one, else the list entry's, else null
+ * (shown as "not set", compared as 0); the send route only reads the list when the single GET gave null.
+ */
+type Json = Record<string, unknown>;
+
+export function readProgress(project: Json | null | undefined, listEntry?: Json | null): number | null {
+  for (const value of [project?.progress, listEntry?.progress]) {
+    const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+    if (Number.isFinite(n)) return Math.round(n);
+  }
+  return null;
+}
+
+/** "45%", "not set" (null). */
+export const ravelryPercentText = (value: number | null) => (value === null ? "not set" : `${value}%`);
+
+/** The fields compared before/after a send, in the words the warning uses. */
+export const WATCHED_FIELDS: readonly { key: string; label: string }[] = [
+  { key: "name", label: "Name" },
+  { key: "notes", label: "Notes" },
+  { key: "private_notes", label: "Private notes" },
+  { key: "needle_sizes", label: "Needles" },
+  { key: "pattern_id", label: "Pattern" },
+  { key: "pattern_name", label: "Pattern name" },
+  { key: "personal_source_name", label: "Pattern source" },
+  { key: "started", label: "Start date" },
+  { key: "started_day_set", label: "Start date" },
+  { key: "completed", label: "Finish date" },
+  { key: "completed_day_set", label: "Finish date" },
+  { key: "finish_by", label: "Finish by" },
+  { key: "project_status_id", label: "Status" },
+  { key: "tag_names", label: "Tags" },
+  { key: "made_for", label: "Made for" },
+  { key: "made_for_user_id", label: "Made for" },
+  { key: "size", label: "Size" },
+  { key: "rating", label: "Rating" },
+  { key: "craft_id", label: "Craft" },
+  { key: "gauge", label: "Gauge" },
+  { key: "row_gauge", label: "Gauge" },
+  { key: "gauge_divisor", label: "Gauge" },
+  { key: "gauge_pattern", label: "Gauge" },
+  { key: "gauge_repeats", label: "Gauge" },
+  { key: "packs", label: "Yarn" },
+  { key: "photos_count", label: "Photos" },
+];
+
+/** Empty is empty: null, "", [] and {} are the same; text line ends and edges don't count; lists of ids are sets. */
+export function normalizeField(key: string, value: unknown): unknown {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "string") { const text = value.replace(/\r\n/g, "\n").trim(); return text === "" ? null : text; }
+  if (Array.isArray(value)) {
+    if (!value.length) return null;
+    if (key === "needle_sizes" || key === "packs") {
+      return value.map((entry) => {
+        const e = entry as Json | number | string;
+        if (e && typeof e === "object") return String(e.id ?? JSON.stringify(e));
+        return String(e);
+      }).sort().join(",");
+    }
+    return value.map((entry) => (typeof entry === "string" ? entry.trim() : JSON.stringify(entry))).sort().join("\u0000");
+  }
+  if (typeof value === "object") { const json = JSON.stringify(value); return json === "{}" ? null : json; }
+  return value;
+}
+
+export interface ChangedField { key: string; label: string; before: unknown; after: unknown }
+
+/**
+ * Watched fields that differ between the copy and the re-read. A picked status may change the status; Finished may also
+ * set the finish date (Ravelry fills it), which is expected then.
+ */
+export function changedFields(before: Json, after: Json, picked: { status: boolean; finished: boolean }): ChangedField[] {
+  const skip = new Set<string>();
+  if (picked.status) skip.add("project_status_id");
+  if (picked.finished) { skip.add("completed"); skip.add("completed_day_set"); }
+  return WATCHED_FIELDS.filter((field) => !skip.has(field.key))
+    .filter((field) => JSON.stringify(normalizeField(field.key, before[field.key])) !== JSON.stringify(normalizeField(field.key, after[field.key])))
+    .map((field) => ({ key: field.key, label: field.label, before: before[field.key] ?? null, after: after[field.key] ?? null }));
+}
+
+/** "Notes, Needles and Start date" (labels once each). */
+export function changedLabelsText(changed: ChangedField[]): string {
+  const labels = [...new Set(changed.map((field) => field.label))];
+  return labels.length <= 1 ? labels[0] ?? "" : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
+}
+
+/** A value from the copy as plain text for the warning ("(empty)", needle names, at most `max` characters). */
+export function copyValueText(value: unknown, max = 400): string {
+  let text: string;
+  if (value === null || value === undefined || value === "" || (Array.isArray(value) && !value.length)) text = "(empty)";
+  else if (Array.isArray(value)) text = value.map((entry) => {
+    const e = entry as Json | string | number;
+    return e && typeof e === "object" ? String(e.name ?? e.yarn_name ?? e.id ?? "") : String(e);
+  }).join(", ");
+  else if (typeof value === "object") text = JSON.stringify(value);
+  else text = String(value);
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** The saved copy as a Baseline note (archived, linked to the project; made active only when a warning needs it). */
+export function copyNote(projectName: string, ravelryName: string, at: Date, project: Json): { title: string; body: string } {
+  const when = at.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
+  return {
+    title: `Ravelry copy before send · ${projectName} · ${when}`.slice(0, 200),
+    body: [
+      `The Ravelry project "${ravelryName}" exactly as Ravelry returned it right before Baseline sent progress (${at.toISOString()}).`,
+      "Baseline keeps it so anything Ravelry changed by mistake can be put back by hand on ravelry.com.",
+      "",
+      "```json",
+      JSON.stringify(project, null, 2).replace(/```/g, "`​``"),
+      "```",
+    ].join("\n"),
+  };
+}

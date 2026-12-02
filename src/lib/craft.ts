@@ -2,6 +2,7 @@
 import { etDateOf } from "@/lib/work-sessions/parse";
 import { LONG_RUN_MINUTES, SITTING_MAX_MINUTES, countFromCheckText, isCountItemText, timerElapsedAt, type OtherPartRows, type RowState, type RowWord } from "@/lib/craft/actions";
 import type { Database } from "@/types/supabase.generated";
+import type { RavelryState } from "@/lib/ravelry/types";
 
 type Row<T extends keyof Database["public"]["Tables"]> = Database["public"]["Tables"][T]["Row"];
 export type CraftPart = Pick<Row<"craft_parts">, "id" | "name" | "sort_order" | "total_rows" | "row_word" | "quarters" | "quarter" | "quarter_row" | "ridges" | "stitch_count">
@@ -446,7 +447,8 @@ export function buildCraftProjectList(input: CraftProjectListInput): CraftProjec
   }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 /** What the craft screen and GET /api/craft return: the view plus the switcher list. */
-export type CraftScreenView = CraftView & { projects: CraftProjectOption[] };
+/** Ravelry 1/4: `ravelry` is the link and imported yarn (null when it couldn't be read). */
+export type CraftScreenView = CraftView & { projects: CraftProjectOption[]; ravelry?: RavelryState | null };
 export const craftProjectHref = (projectId: string) => `/craft/${projectId}`;
 export const craftProjectOptionLabel = (option: Pick<CraftProjectOption, "name" | "progress">) =>
   option.progress ? `${option.name} · ${option.progress}` : option.name;
