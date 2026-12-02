@@ -12,6 +12,9 @@
     },
     "src/app/api/launch-metrics/sync/route.ts": {
       "maxDuration": 120
+    },
+    "src/app/api/craft/[projectId]/ravelry/send/route.ts": {
+      "maxDuration": 90
     }
   },
   "crons": [

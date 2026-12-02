@@ -18,7 +18,7 @@ export const RAVELRY_WORDS: Record<RavelryFailure, string> = {
 };
 
 /** A failure the person can simply try again (no queue, no auto retry: Retry sends the same thing once). */
-export const ravelryRetryable = (reason: string | null | undefined) => reason === "busy";
+export const ravelryRetryable = (reason: string | null | undefined) => reason === "busy" || reason === "unconfirmed";
 
 /** Small print on the Send sheet (plan §1). */
 export const SEND_SMALL_PRINT = "Only the progress bar (and status if you pick one) changes. Your Ravelry notes, yarn and photos are not touched.";

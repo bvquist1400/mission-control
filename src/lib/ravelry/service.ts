@@ -242,12 +242,34 @@ export async function sendPreview(supabase: Client, userId: string, projectId: s
   const partId = await scopePart(supabase, userId, projectId, query.part_id ?? null);
   const link = await linkedRef(supabase, userId, projectId, partId, true);
   const here = await hereProgress(supabase, userId, projectId, link.part_id);
-  const project = await client.getProject(link.project.ravelry_id ?? link.project.permalink);
+  // FR2 (Codex R2): an earlier send that was never checked is part of what the sheet shows, so a reopened sheet
+  // still offers Check again; while it is pending a failed read is never "nothing changed".
+  const pendingFor = async (id: number | null) => {
+    const copy = id === null ? null : await uncheckedCopy(supabase, userId, projectId, id);
+    return copy ? { copy_note_id: copy.id, copy_note_title: copy.title, sent_percent: copy.sending.progress } : null;
+  };
+  let project: RavelryJson;
+  try {
+    project = await client.getProject(link.project.ravelry_id ?? link.project.permalink);
+  } catch (error) {
+    const pending = error instanceof RavelryError && error.kind === "busy" ? await pendingFor(link.project.ravelry_id) : null;
+    if (pending) throw refuse(503, "unconfirmed", { pending }, UNCONFIRMED_WORDS);
+    throw error;
+  }
   assertOwnProject(project, config);
+  const ravelryId = typeof project.id === "number" ? project.id : null;
+  const pending = await pendingFor(ravelryId);
+  let progress: number | null;
+  try { progress = await freshProgress(config, client, project, now); }
+  catch (error) {
+    if (pending && error instanceof RavelryError && error.kind === "busy") throw refuse(503, "unconfirmed", { pending }, UNCONFIRMED_WORDS);
+    throw error;
+  }
   return {
+    pending,
     // FR1 (Fable P2-3 / Codex F2): what the sheet shows is what the send is bound to.
-    part_id: link.part_id, link_id: link.project.link_id, ravelry_id: typeof project.id === "number" ? project.id : null,
-    ravelry: { name: typeof project.name === "string" ? project.name : link.project.title, progress: await freshProgress(config, client, project, now),
+    part_id: link.part_id, link_id: link.project.link_id, ravelry_id: ravelryId,
+    ravelry: { name: typeof project.name === "string" ? project.name : link.project.title, progress,
       status_name: typeof project.status_name === "string" ? project.status_name : null, url: link.project.url },
     here,
   };
@@ -266,10 +288,12 @@ export type SendReply =
   | { status: "sent" | "mismatch"; percent: number; ravelry_progress: number | null; changed: Changed[];
       copy_note_id: string; copy_note_title: string; status_name: string | null; status_not_applied: string | null }
   /** FR1: the update may have reached Ravelry, but no re-read could confirm it. Never "nothing changed". */
-  | { status: "unconfirmed"; percent: number; copy_note_id: string; copy_note_title: string }
+  | { status: "unconfirmed"; percent: number; copy_note_id: string; copy_note_title: string; changed?: Changed[] }
   /** FR1: an earlier send was never checked; this tap checked it against its copy instead of sending. */
   | { status: "checked"; percent: number; sent_percent: number; ravelry_progress: number | null; changed: Changed[];
       copy_note_id: string; copy_note_title: string; status_name: string | null; status_not_applied: string | null };
+
+export const UNCONFIRMED_WORDS = "Sent, but Baseline couldn't confirm. Check on Ravelry.";
 
 const withTexts = (changed: ChangedField[]): Changed[] => changed.map((field) => ({
   ...field, before_text: copyValueText(field.before), after_text: copyValueText(field.after), before_full: copyValueText(field.before, 20_000),
@@ -364,6 +388,26 @@ export async function sendProgress(supabase: Client, userId: string, projectId: 
     const changedLink = () => refuse(409, "link_changed", {}, "The Ravelry link changed since this sheet opened. Nothing was sent. Open Send again.");
     if (!link || link.part_id !== partId || (link.project.ravelry_id !== null && link.project.ravelry_id !== wantedId)) throw changedLink();
     const here = await hereProgress(supabase, userId, projectId, link.part_id);
+
+    // FR2 (Codex R1): an earlier send that was never checked is looked up BEFORE any Ravelry read, and this tap only
+    // checks it: a verified read compares it with its copy ("checked"); any read that fails, or a bar Ravelry doesn't
+    // give, keeps it "unconfirmed". Never "Nothing changed", never a second update.
+    const earlier = await uncheckedCopy(supabase, userId, projectId, wantedId);
+    if (earlier) {
+      const unconfirmed = (changed: ChangedField[] = []): SendReply => ({ status: "unconfirmed", percent: percentFor(here, status) ?? earlier.sending.progress,
+        copy_note_id: earlier.id, copy_note_title: earlier.title, ...(changed.length ? { changed: withTexts(changed) } : {}) });
+      const check = await checkRead(config, client, wantedId, now.getTime());
+      if (!check) return unconfirmed();
+      const earlierPicked: Picked = { status_id: earlier.sending.project_status_id, finished: earlier.sending.finished };
+      const changed = changedFields(earlier.project, check.project, earlierPicked);
+      if (check.progress === null) return unconfirmed(changed);
+      const title = await settleCopy(supabase, userId, earlier, changed.length > 0);
+      listCache.delete(config.username);
+      return { status: "checked", percent: percentFor(here, status) ?? earlier.sending.progress, sent_percent: earlier.sending.progress, ravelry_progress: check.progress,
+        changed: withTexts(changed), copy_note_id: earlier.id, copy_note_title: title,
+        status_name: typeof check.project.status_name === "string" ? check.project.status_name : null, status_not_applied: statusNotApplied(check.project, earlierPicked) };
+    }
+
     if (status === "finished" && !here.all_finished) throw refuse(409, "not_finished", {}, "Finished is only offered once every part is finished.");
     const percent = percentFor(here, status);
     if (percent === null) throw refuse(409, "no_rows", {}, "There are no rows to count yet, so there is no % to send.");
@@ -385,20 +429,9 @@ export async function sendProgress(supabase: Client, userId: string, projectId: 
     const nowMs = now.getTime();
     const beforeProgress = await freshProgress(config, client, before, nowMs);
 
-    // An earlier send that was never checked: check it against its own copy now, send nothing on this tap.
-    const earlier = await uncheckedCopy(supabase, userId, projectId, wantedId);
-    if (earlier) {
-      const earlierPicked: Picked = { status_id: earlier.sending.project_status_id, finished: earlier.sending.finished };
-      const changed = changedFields(earlier.project, before, earlierPicked);
-      const title = await settleCopy(supabase, userId, earlier, changed.length > 0);
-      listCache.delete(config.username);
-      return { status: "checked", percent: target, sent_percent: earlier.sending.progress, ravelry_progress: beforeProgress, changed: withTexts(changed),
-        copy_note_id: earlier.id, copy_note_title: title, status_name: typeof before.status_name === "string" ? before.status_name : null,
-        status_not_applied: statusNotApplied(before, earlierPicked) };
-    }
-
     const statusChanges = statusId !== null && statusId !== before.project_status_id;
-    if ((beforeProgress ?? 0) === percent && !statusChanges) return { status: "same", ravelry_progress: beforeProgress, percent };
+    // FR2 (Opus P3): a missing bar proves nothing, so "already shows" needs a real number.
+    if (beforeProgress !== null && beforeProgress === percent && !statusChanges) return { status: "same", ravelry_progress: beforeProgress, percent };
     if ((beforeProgress ?? 0) > percent && body.confirm_lower !== true) {
       throw refuse(409, "lower", { ravelry_progress: beforeProgress, percent }, `Sending lowers Ravelry from ${beforeProgress}% to ${percent}%.`);
     }
@@ -438,6 +471,12 @@ export async function sendProgress(supabase: Client, userId: string, projectId: 
     }
     const changed = changedFields(before, check.project, picked);
     const notApplied = statusNotApplied(check.project, picked);
+    if (check.progress === null) {
+      // FR2 (Opus P3): no bar on the check read proves nothing: unconfirmed, the copy stays "not checked yet".
+      const { error } = await supabase.from("notes").update({ status: "active" }).eq("user_id", userId).eq("id", copy.id);
+      if (error) console.error("Ravelry send: the copy note wasn't made active", error.code ?? "");
+      return { status: "unconfirmed", percent: target, copy_note_id: copy.id, copy_note_title: copy.title, ...(changed.length ? { changed: withTexts(changed) } : {}) };
+    }
     if (postFailure && check.progress === beforeProgress && !changed.length && (picked.status_id === null || check.project.project_status_id === before.project_status_id)) {
       // Proven by the check read: the bar and every watched field are as before.
       await settleCopy(supabase, userId, copy, false);

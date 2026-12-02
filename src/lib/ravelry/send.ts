@@ -53,19 +53,30 @@ export const WATCHED_FIELDS: readonly { key: string; label: string }[] = [
   { key: "photos_count", label: "Photos" },
 ];
 
-/** FR1 (Codex F6): the parts of a yarn pack or a needle that count; compared as a set of these, never by id alone. */
+/**
+ * FR1 (Codex F6) / FR2 (Codex R3): the parts of a yarn pack or a needle that count; compared as a set of these, never
+ * by id alone. Packs: every attribute of Ravelry's Pack (full_for_owner); a nested yarn or yarn weight by its id and name.
+ */
 const ENTRY_FIELDS: Record<string, readonly string[]> = {
-  packs: ["id", "yarn_id", "yarn_name", "personal_name", "colorway", "dye_lot", "skeins", "total_yards", "total_grams", "total_meters", "total_ounces",
-    "yards_per_skein", "grams_per_skein", "meters_per_skein", "ounces_per_skein", "color_family_id", "stash_id", "shop_name", "purchased_date", "quantity_description"],
+  packs: ["id", "color_family_id", "colorway", "dye_lot", "grams_per_skein", "meters_per_skein", "ounces_per_skein", "personal_name", "prefer_metric_length",
+    "prefer_metric_weight", "primary_pack_id", "project_id", "purchased_date", "quantity_description", "shop_id", "shop_name", "skeins", "stash_id", "thread_size",
+    "total_grams", "total_meters", "total_ounces", "total_yards", "yards_per_skein", "yarn", "yarn_id", "yarn_name", "yarn_weight"],
   needle_sizes: ["id", "us", "metric", "us_steel", "hook", "crochet", "knitting"],
+};
+const canonicalValue = (v: unknown): unknown => {
+  if (v === undefined || v === "") return null;
+  if (typeof v === "string") return v.trim();
+  if (v && typeof v === "object" && !Array.isArray(v)) {
+    const o = v as Json;
+    const company = o.yarn_company_name ?? (o.yarn_company as Json | undefined)?.name ?? null;
+    return [o.id ?? null, o.name ?? null, company];
+  }
+  return v;
 };
 const canonicalEntry = (key: string, entry: unknown) => {
   if (!entry || typeof entry !== "object") return String(entry);
   const e = entry as Json;
-  return JSON.stringify(ENTRY_FIELDS[key].map((field) => {
-    const v = e[field];
-    return v === undefined || v === "" ? null : typeof v === "string" ? v.trim() : v;
-  }));
+  return JSON.stringify(ENTRY_FIELDS[key].map((field) => canonicalValue(e[field])));
 };
 
 /** Empty is empty: null, "", [] and {} are the same; text line ends and edges don't count; lists are order-free. */
