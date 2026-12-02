@@ -593,8 +593,9 @@ await test("Send failures: 429 → \"Ravelry didn't answer. Nothing changed.\" (
     r = await call(sendRoute.GET, linkedDb(), "send", "GET");
     assert.deepEqual([r.status, r.body.reason, r.body.error], [code, reason, text], String(status));
   }
-  // A 503 on the POST that didn't save: re-read once, nothing moved → "Nothing changed" with Retry.
-  fake = fakeRavelry({ fail: { "POST /projects/testknitter/900005.json": reply(503) } }); withRavelry(fake);
+  // A 503 on the POST that didn't save: re-read once, nothing moved → "Nothing changed" with Retry (FR2: provable only
+  // when Ravelry gives a bar; with none it is "unconfirmed", see FR2-5).
+  fake = fakeRavelry({ project: { ...structuredClone(FX.project), progress: 10 }, fail: { "POST /projects/testknitter/900005.json": reply(503) } }); withRavelry(fake);
   r = await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50 }));
   assert.deepEqual([r.status, r.body.reason], [503, "busy"]);
   assert.equal(fake.calls.at(-1).method, "GET");
@@ -608,9 +609,9 @@ await test("Send failures: 429 → \"Ravelry didn't answer. Nothing changed.\" (
   // FR1: after a write that may have landed, a failed check is "unconfirmed", never "nothing changed".
   assert.deepEqual([r.status, r.body.status], [200, "unconfirmed"]);
   // Sent but the bar didn't move: "mismatch", never success.
-  const stuck = fakeRavelry({ onUpdate: (cur) => cur }); withRavelry(stuck);
+  const stuck = fakeRavelry({ project: { ...structuredClone(FX.project), progress: 10 }, onUpdate: (cur) => cur }); withRavelry(stuck);
   r = await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50 }));
-  assert.deepEqual([r.body.status, r.body.ravelry_progress], ["mismatch", null]);
+  assert.deepEqual([r.body.status, r.body.ravelry_progress], ["mismatch", 10]);
 });
 await test("Send: no copy, no send (a failed note insert stops it before the POST); a second tap while one runs is refused; no secret in any reply or log", async () => {
   setEnv(ENV);
@@ -771,6 +772,9 @@ await test("FR1-6 (Codex F9): a pasted link with a broken % escape is the plain 
 // ── Screens ──────────────────────────────────────────────────────────────────
 registerHooks({ load(url, context, nextLoad) {
   if (url.startsWith("file:") && url.endsWith(".css")) return { format: "module", source: "export {};", shortCircuit: true };
+  // The dialog's portal can't render on the server: a plain dialog box with its children stands in (render tests only).
+  if (url.startsWith("file:") && url.endsWith("/components/ui/Modal.tsx")) return { format: "module", shortCircuit: true,
+    source: 'import { createElement } from "react"; export function Modal({ open, title, children }) { return open ? createElement("div", { role: "dialog", "aria-label": title }, children) : null; }' };
   if (url.startsWith("file:") && url.endsWith(".tsx")) {
     const fileName = fileURLToPath(url);
     const result = ts.transpileModule(readFileSync(fileName, "utf8"), { fileName, compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
@@ -839,8 +843,107 @@ await test("Copy: no vendor or assistant names in any new file; plain Ravelry wo
     assert.doesNotMatch(text, /Claude|Anthropic|OpenAI|ChatGPT/, file);
     assert.doesNotMatch(text, /setInterval\(/, `${file}: no polling`);
   }
-  assert.doesNotMatch(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"), /ravelry/i, "no Ravelry cron");
+  assert.doesNotMatch(JSON.stringify(JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8")).crons), /ravelry/i, "no Ravelry cron");
   assert.ok(statSync(new URL("./fixtures/ravelry/project.json", import.meta.url)).size > 0);
+});
+
+// Renders the Send sheet with its preview already loaded (the effect that reads it doesn't run on the server).
+const renderSheetWith = async (v, preview) => renderToStaticMarkup(createElement(ui.RavelrySendSheet, { projectId: PROJECT, view: v, link: v.ravelry.links[0], onClose() {}, onSent() {}, initialRead: preview }));
+// ── Fix round 2 (Codex R1–R3, Opus P2 + P3): each fails on 8fbb0a7 ─────────────────────────────────────────────
+const unconfirmedFirst = async ({ fail } = {}) => {
+  // Send 50%: Ravelry stores it and wipes the notes, then every single-project read after the update fails.
+  let posted = false;
+  const fake = fakeRavelry({ project: noted(), onUpdate: (cur, data) => { posted = true; return wipeNotes(cur, data); },
+    fail: fail ?? { "GET /projects/testknitter/900005.json": () => (posted ? new Response("busy", { status: 503 }) : null) } });
+  withRavelry(fake);
+  const db = linkedDb();
+  const r1 = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr2aaaaa1" })));
+  return { fake, db, r1, setPosted: (v) => { posted = v; } };
+};
+await test("FR2-1 (Codex R1): Check again whose own read fails again stays \"Sent, but Baseline couldn't confirm\" with the copy; never \"Nothing changed\", never a second update", async () => {
+  setEnv(ENV);
+  const { fake, db, r1 } = await unconfirmedFirst();
+  assert.equal(r1.body.status, "unconfirmed");
+  const r2 = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr2aaaaa2" })));
+  assert.notEqual(r2.body.error, "Ravelry didn't answer. Nothing changed.", JSON.stringify(r2.body));
+  assert.deepEqual([r2.status, r2.body.status, r2.body.copy_note_id], [200, "unconfirmed", db.tables.notes[0].id]);
+  assert.match(db.tables.notes[0].title, / · not checked yet$/);
+  // The list read failing instead (the single read has no bar) is the same.
+  let posted = false;
+  const listFake = fakeRavelry({ project: { ...noted(), progress: null }, listProgress: (cur) => cur.progress, onUpdate: (cur, data) => { posted = true; return { ...cur, ...data, progress: null }; },
+    fail: { "GET /projects/testknitter/list.json": () => (posted ? new Response("busy", { status: 503 }) : null) } });
+  withRavelry(listFake);
+  const db2 = linkedDb();
+  assert.equal((await quiet(() => call(sendRoute.POST, db2, "send", "POST", sendBody({ key: "fr2aaaaa3" })))).body.status, "unconfirmed");
+  const again = await quiet(() => call(sendRoute.POST, db2, "send", "POST", sendBody({ key: "fr2aaaaa4" })));
+  assert.equal(again.body.status, "unconfirmed", JSON.stringify(again.body));
+  assert.equal(posts(fake) + posts(listFake), 2, "one update per send, none on Check again");
+});
+await test("FR2-2 (Codex R2): a reopened sheet still knows: the preview carries the unchecked send, the sheet offers Check again even when the bar already matches", async () => {
+  setEnv(ENV);
+  const { db, r1, setPosted } = await unconfirmedFirst();
+  assert.equal(r1.body.status, "unconfirmed");
+  setPosted(false); // Ravelry reads work again
+  const pv = await call(sendRoute.GET, db, "send", "GET");
+  assert.equal(pv.status, 200, JSON.stringify(pv.body));
+  assert.deepEqual([pv.body.ravelry.progress, pv.body.here.percent], [50, 50]);
+  assert.deepEqual(pv.body.pending, { copy_note_id: db.tables.notes[0].id, copy_note_title: db.tables.notes[0].title, sent_percent: 50 });
+  // While the Ravelry read still fails, the reopened sheet hears "couldn't confirm", not "Nothing changed".
+  setPosted(true);
+  const down = await quiet(() => call(sendRoute.GET, db, "send", "GET"));
+  assert.deepEqual([down.status, down.body.reason, down.body.error], [503, "unconfirmed", "Sent, but Baseline couldn't confirm. Check on Ravelry."]);
+  assert.equal(words.ravelryRetryable(down.body.reason), true);
+  // The sheet itself: rendered with that preview loaded, it shows the earlier send and Check again (Send is not offered).
+  const v = screenView(linkedState());
+  const sheet = await renderSheetWith(v, pv.body);
+  assert.match(sheet, /An earlier send wasn&#x27;t confirmed/);
+  assert.match(sheet, />Check again</);
+  assert.doesNotMatch(sheet, /Ravelry already shows 50%/);
+  assert.doesNotMatch(sheet, />Send 50%</);
+});
+await test("FR2-3 (Codex R3): a yarn pack's yarn weight (and its other documented fields) erased or changed is named", () => {
+  const before = { packs: [{ id: 7, personal_name: "Wool", skeins: "2", yarn_weight: { id: 4, name: "Worsted" } }] };
+  assert.deepEqual(send.changedFields(before, { packs: [{ id: 7, personal_name: "Wool", skeins: "2", yarn_weight: null }] }, pick(null)).map((f) => f.key), ["packs"]);
+  assert.deepEqual(send.changedFields(before, { packs: [{ id: 7, personal_name: "Wool", skeins: "2", yarn_weight: { id: 5, name: "Aran" } }] }, pick(null)).map((f) => f.key), ["packs"]);
+  for (const [field, a, b] of [["shop_id", 3, null], ["thread_size", "10", null], ["primary_pack_id", 9, null], ["yarn", { id: 1, name: "Sueño" }, null], ["prefer_metric_weight", true, false]]) {
+    assert.deepEqual(send.changedFields({ packs: [{ id: 7, [field]: a }] }, { packs: [{ id: 7, [field]: b }] }, pick(null)).map((f) => f.key), ["packs"], field);
+  }
+  assert.deepEqual(send.changedFields(before, structuredClone(before), pick(null)), [], "unchanged packs stay quiet");
+});
+await test("FR2-4 (Opus P2): an unreadable answer from Baseline's send route (504 page, 502 HTML, 500 without a reason) is Check again, never \"Nothing changed\" + Send; the route gets 90 s", async () => {
+  // The sheet's fallback words for a reply it can't read never claim "Nothing changed".
+  const fallback = await ui.ravelryCall("/x", {}, async () => new Response("<html>", { status: 502 }));
+  assert.doesNotMatch(fallback.error, /Nothing changed/);
+  const as = async (res) => ui.sendReplyState(await ui.ravelryCall("/x", { method: "POST", body: "{}" }, async () => res));
+  for (const res of [new Response("An error occurred with your deployment\n\nFUNCTION_INVOCATION_TIMEOUT", { status: 504, headers: { "content-type": "text/plain" } }),
+    new Response("<html><body>Bad gateway</body></html>", { status: 502, headers: { "content-type": "text/html" } }),
+    new Response(JSON.stringify({ error: "Internal server error" }), { status: 500 }),
+    new Response("<html>ok?</html>", { status: 200 })]) {
+    const state = await as(res);
+    assert.equal(state.kind, "check", `${res.status}`);
+    assert.doesNotMatch(state.error, /Nothing changed/);
+  }
+  assert.equal((await ui.sendReplyState(await ui.ravelryCall("/x", {}, async () => { throw new TypeError("offline"); }))).kind, "check");
+  // Baseline's own refusals keep their meaning.
+  assert.equal((await as(new Response(JSON.stringify({ error: "x", reason: "lower", ravelry_progress: 70 }), { status: 409 }))).kind, "lower");
+  assert.deepEqual(await as(new Response(JSON.stringify({ error: "The Ravelry link changed…", reason: "link_changed" }), { status: 409 })), { kind: "refused", error: "The Ravelry link changed…", reason: "link_changed" });
+  assert.equal((await as(new Response(JSON.stringify({ status: "sent", percent: 5, ravelry_progress: 5, changed: [] }), { status: 200 }))).kind, "result");
+  const vercel = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  assert.equal(vercel.functions["src/app/api/craft/[projectId]/ravelry/send/route.ts"]?.maxDuration, 90);
+});
+await test("FR2-5 (Opus P3): a missing bar proves nothing: an update that timed out with no bar anywhere afterwards is unconfirmed, and a missing bar is never \"already shows\"", async () => {
+  setEnv(ENV);
+  // The single read and the list both have no bar for this project; the update's answer is lost.
+  const noBar = { ...structuredClone(FX.project), progress: null };
+  const fake = fakeRavelry({ project: noBar, list: [], onUpdate: (cur, data) => ({ ...cur, ...data, progress: null }) });
+  const inner = fake.fetcher;
+  http.setRavelryFetchForTests(async (url, init = {}) => { const res = await inner(url, init); if ((init.method ?? "GET") === "POST" && /900005\.json$/.test(url)) throw new TypeError("socket hang up"); return res; });
+  service.clearRavelryCaches();
+  const db = linkedDb({ task_checklist_items: [1, 2, 3, 4].map((n) => ({ ...item(PART1, n, false, 30), user_id: UID, task_id: "t1", sort_order: n })) });
+  const r = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ expected_percent: 0, key: "fr2eeeee1" })));
+  assert.notEqual(r.body.status, "same", "0% vs no bar is not 'already shows'");
+  assert.notEqual(r.body.error, "Ravelry didn't answer. Nothing changed.");
+  assert.equal(r.body.status, "unconfirmed", JSON.stringify(r.body));
 });
 
 http.setRavelryFetchForTests(null);
