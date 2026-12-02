@@ -53,19 +53,28 @@ export const WATCHED_FIELDS: readonly { key: string; label: string }[] = [
   { key: "photos_count", label: "Photos" },
 ];
 
-/** Empty is empty: null, "", [] and {} are the same; text line ends and edges don't count; lists of ids are sets. */
+/** FR1 (Codex F6): the parts of a yarn pack or a needle that count; compared as a set of these, never by id alone. */
+const ENTRY_FIELDS: Record<string, readonly string[]> = {
+  packs: ["id", "yarn_id", "yarn_name", "personal_name", "colorway", "dye_lot", "skeins", "total_yards", "total_grams", "total_meters", "total_ounces",
+    "yards_per_skein", "grams_per_skein", "meters_per_skein", "ounces_per_skein", "color_family_id", "stash_id", "shop_name", "purchased_date", "quantity_description"],
+  needle_sizes: ["id", "us", "metric", "us_steel", "hook", "crochet", "knitting"],
+};
+const canonicalEntry = (key: string, entry: unknown) => {
+  if (!entry || typeof entry !== "object") return String(entry);
+  const e = entry as Json;
+  return JSON.stringify(ENTRY_FIELDS[key].map((field) => {
+    const v = e[field];
+    return v === undefined || v === "" ? null : typeof v === "string" ? v.trim() : v;
+  }));
+};
+
+/** Empty is empty: null, "", [] and {} are the same; text line ends and edges don't count; lists are order-free. */
 export function normalizeField(key: string, value: unknown): unknown {
   if (value === undefined || value === null) return null;
   if (typeof value === "string") { const text = value.replace(/\r\n/g, "\n").trim(); return text === "" ? null : text; }
   if (Array.isArray(value)) {
     if (!value.length) return null;
-    if (key === "needle_sizes" || key === "packs") {
-      return value.map((entry) => {
-        const e = entry as Json | number | string;
-        if (e && typeof e === "object") return String(e.id ?? JSON.stringify(e));
-        return String(e);
-      }).sort().join(",");
-    }
+    if (key in ENTRY_FIELDS) return value.map((entry) => canonicalEntry(key, entry)).sort().join("\u0000");
     return value.map((entry) => (typeof entry === "string" ? entry.trim() : JSON.stringify(entry))).sort().join("\u0000");
   }
   if (typeof value === "object") { const json = JSON.stringify(value); return json === "{}" ? null : json; }
@@ -73,18 +82,33 @@ export function normalizeField(key: string, value: unknown): unknown {
 }
 
 export interface ChangedField { key: string; label: string; before: unknown; after: unknown }
+/** What the send asked for: the status id (null = Leave as is) and whether it was Finished. */
+export interface Picked { status_id: number | null; finished: boolean }
+
+const isEmpty = (key: string, value: unknown) => normalizeField(key, value) === null;
 
 /**
- * Watched fields that differ between the copy and the re-read. A picked status may change the status; Finished may also
- * set the finish date (Ravelry fills it), which is expected then.
+ * Watched fields that differ between the copy and the re-read (FR1, Fable P2-2 / Codex F6). Only what was asked for is
+ * let through: the status when it became exactly the picked one, and, with Finished, a finish date that was EMPTY and
+ * is now set (Ravelry may fill it). A finish date changed or erased is always named, and so is a status other than
+ * the picked one.
  */
-export function changedFields(before: Json, after: Json, picked: { status: boolean; finished: boolean }): ChangedField[] {
-  const skip = new Set<string>();
-  if (picked.status) skip.add("project_status_id");
-  if (picked.finished) { skip.add("completed"); skip.add("completed_day_set"); }
-  return WATCHED_FIELDS.filter((field) => !skip.has(field.key))
+export function changedFields(before: Json, after: Json, picked: Picked): ChangedField[] {
+  const expected = (key: string) => {
+    if (key === "project_status_id") return picked.status_id !== null && after.project_status_id === picked.status_id;
+    if (key === "completed" || key === "completed_day_set") return picked.finished && isEmpty("completed", before.completed) && !isEmpty("completed", after.completed);
+    return false;
+  };
+  return WATCHED_FIELDS
     .filter((field) => JSON.stringify(normalizeField(field.key, before[field.key])) !== JSON.stringify(normalizeField(field.key, after[field.key])))
+    .filter((field) => !expected(field.key))
     .map((field) => ({ key: field.key, label: field.label, before: before[field.key] ?? null, after: after[field.key] ?? null }));
+}
+
+/** A picked status that the re-read doesn't show (null = fine or nothing picked). */
+export function statusNotApplied(after: Json, picked: Picked): string | null {
+  if (picked.status_id === null || after.project_status_id === picked.status_id) return null;
+  return typeof after.status_name === "string" ? after.status_name : "unchanged";
 }
 
 /** "Notes, Needles and Start date" (labels once each). */
@@ -106,18 +130,40 @@ export function copyValueText(value: unknown, max = 400): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** The saved copy as a Baseline note (archived, linked to the project; made active only when a warning needs it). */
-export function copyNote(projectName: string, ravelryName: string, at: Date, project: Json): { title: string; body: string } {
+/**
+ * The saved copy as a Baseline note, linked to the project. FR1: until a re-read has checked the send, the title ends
+ * with COPY_UNCHECKED, so a later send (on any server) checks against this copy first instead of trusting "already
+ * shows". The first lines say what was sent, so that check knows what to expect.
+ */
+export const COPY_TITLE_PREFIX = "Ravelry copy before send · ";
+export const COPY_UNCHECKED = " · not checked yet";
+export function copyNote(projectName: string, ravelryName: string, at: Date, project: Json, sending: { percent: number; status_id: number | null; status_name: string | null; finished: boolean }): { title: string; body: string } {
   const when = at.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
   return {
-    title: `Ravelry copy before send · ${projectName} · ${when}`.slice(0, 200),
+    title: `${`${COPY_TITLE_PREFIX}${projectName} · ${when}`.slice(0, 180)}${COPY_UNCHECKED}`,
     body: [
       `The Ravelry project "${ravelryName}" exactly as Ravelry returned it right before Baseline sent progress (${at.toISOString()}).`,
       "Baseline keeps it so anything Ravelry changed by mistake can be put back by hand on ravelry.com.",
+      `Sending: ${JSON.stringify({ progress: sending.percent, project_status_id: sending.status_id, status_name: sending.status_name, finished: sending.finished })}`,
       "",
       "```json",
-      JSON.stringify(project, null, 2).replace(/```/g, "`​``"),
+      JSON.stringify(project, null, 2).replace(/```/g, "`\u200b``"),
       "```",
     ].join("\n"),
   };
+}
+
+/** The copy and what was being sent, read back from a copy note (null when the body isn't one Baseline wrote). */
+export function readCopyNote(body: string): { project: Json; sending: { progress: number; project_status_id: number | null; status_name: string | null; finished: boolean } } | null {
+  try {
+    const sendingLine = body.match(/^Sending: (\{.*\})$/m)?.[1];
+    const start = body.indexOf("```json\n"), end = body.lastIndexOf("\n```");
+    if (!sendingLine || start < 0 || end <= start) return null;
+    const project = JSON.parse(body.slice(start + 8, end).replace(/`\u200b``/g, "```")) as Json;
+    const sending = JSON.parse(sendingLine) as { progress: number; project_status_id: number | null; status_name: string | null; finished: boolean };
+    if (!project || typeof project !== "object" || !Number.isInteger(sending.progress)) return null;
+    return { project, sending };
+  } catch {
+    return null;
+  }
 }

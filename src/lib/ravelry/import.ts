@@ -33,7 +33,9 @@ export function parseRavelryProjectUrl(input: string, username: string): ParsedP
   let url: URL;
   try { url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`); } catch { return { ok: false, reason: "bad_link" }; }
   if (!["ravelry.com", "www.ravelry.com"].includes(url.hostname.toLowerCase())) return { ok: false, reason: "bad_link" };
-  const parts = url.pathname.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
+  let parts: string[];
+  // FR1 (Codex F9): a broken % escape is a plain "not a project link", never a 500.
+  try { parts = url.pathname.split("/").filter(Boolean).map((part) => decodeURIComponent(part)); } catch { return { ok: false, reason: "bad_link" }; }
   if (parts.length < 3 || parts[0] !== "projects" || !SEGMENT.test(parts[1]) || !SEGMENT.test(parts[2])) return { ok: false, reason: "bad_link" };
   if (parts[1].toLowerCase() !== username.toLowerCase()) return { ok: false, reason: "not_yours" };
   const id = url.hash.match(/^#id=([1-9][0-9]{0,15})$/)?.[1];

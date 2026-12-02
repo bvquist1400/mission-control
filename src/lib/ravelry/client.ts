@@ -86,32 +86,42 @@ export function createRavelryClient(config: RavelryConfig, fetcher: typeof fetch
   let sent = 0;
   async function request(method: "GET" | "POST", path: string, form?: URLSearchParams): Promise<RavelryJson> {
     if (!isAllowedRavelryRequest(method, path, config.username)) throw new Error("Ravelry request not on the allow-list");
+    // FR1 (Codex F8): one deadline for the whole exchange, headers AND body. A body that stalls past it is "busy"
+    // (for the update, the service then checks Ravelry before saying anything about what changed).
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let expired = false;
+    let onExpire: () => void = () => {};
+    const deadline = new Promise<never>((_, reject) => { onExpire = () => reject(new RavelryError("busy", null)); });
+    deadline.catch(() => {});
+    const timer = setTimeout(() => { expired = true; controller.abort(); onExpire(); }, timeoutMs);
     sent++;
-    let res: Response;
     try {
-      res = await fetcher(`${config.apiBase}${path}`, {
-        method, redirect: "error", cache: "no-store", signal: controller.signal,
-        headers: { Authorization: auth, Accept: "application/json", "User-Agent": USER_AGENT, ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) },
-        ...(form ? { body: form.toString() } : {}),
-      });
-    } catch {
-      // Timeout, connection refused, DNS, a redirect: Ravelry didn't answer.
-      throw new RavelryError("busy", null);
+      let res: Response;
+      try {
+        res = await Promise.race([fetcher(`${config.apiBase}${path}`, {
+          method, redirect: "error", cache: "no-store", signal: controller.signal,
+          headers: { Authorization: auth, Accept: "application/json", "User-Agent": USER_AGENT, ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) },
+          ...(form ? { body: form.toString() } : {}),
+        }), deadline]);
+      } catch {
+        // Timeout, connection refused, DNS, a redirect: Ravelry didn't answer.
+        throw new RavelryError("busy", null);
+      }
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        throw new RavelryError(failureForStatus(res.status), res.status);
+      }
+      let json: unknown;
+      try {
+        json = await Promise.race([res.json(), deadline]);
+      } catch {
+        if (expired) { await res.body?.cancel().catch(() => {}); throw new RavelryError("busy", null); }
+        throw new RavelryError("bad_reply", res.status);
+      }
+      if (!json || typeof json !== "object" || Array.isArray(json)) throw new RavelryError("bad_reply", res.status);
+      return json as RavelryJson;
     } finally {
       clearTimeout(timer);
-    }
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      throw new RavelryError(failureForStatus(res.status), res.status);
-    }
-    try {
-      const json = await res.json();
-      if (!json || typeof json !== "object" || Array.isArray(json)) throw new Error("not an object");
-      return json as RavelryJson;
-    } catch {
-      throw new RavelryError("bad_reply", res.status);
     }
   }
   const user = encodeURIComponent(config.username);

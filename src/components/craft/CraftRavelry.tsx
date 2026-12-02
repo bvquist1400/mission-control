@@ -6,7 +6,7 @@
  * reaches Ravelry without a tap: the line and the card read only Baseline's own tables; the list, the preview and the
  * send each call Ravelry once they are opened.
  */
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input, Select } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
@@ -320,14 +320,26 @@ function ImportPreview({ data, view }: { data: Preview; view: CraftView }) {
 }
 
 // ── Send progress sheet ──────────────────────────────────────────────────────
-interface SendRead { part_id: string | null; ravelry: { name: string; progress: number | null; status_name: string | null; url: string }; here: RavelryProgress }
+interface SendRead { part_id: string | null; link_id: string; ravelry_id: number | null; ravelry: { name: string; progress: number | null; status_name: string | null; url: string }; here: RavelryProgress }
 interface ChangedView { key: string; label: string; before_text: string; after_text: string; before_full?: string }
-export interface SendResult { status: "same" | "sent" | "mismatch"; percent: number; ravelry_progress: number | null; changed?: ChangedView[]; copy_note_title?: string; status_name?: string | null }
+export interface SendResult {
+  status: "same" | "sent" | "mismatch" | "unconfirmed" | "checked"; percent: number; ravelry_progress?: number | null; changed?: ChangedView[];
+  copy_note_title?: string; status_name?: string | null; status_not_applied?: string | null; sent_percent?: number;
+}
 
-/** The outcome in words: success only when Ravelry's re-read shows the number. */
+/** The outcome in words (FR1): success only when Ravelry's check read shows it; never "nothing changed" after a write that may have landed. */
 export function sendResultText(result: SendResult): string {
+  const shows = ravelryPercentText(result.ravelry_progress ?? null);
+  const statusNote = result.status_not_applied ? ` The status is still ${result.status_not_applied}.` : "";
   if (result.status === "same") return `Ravelry already shows ${result.percent}%. Nothing was sent.`;
-  if (result.status === "mismatch") return `Sent, but Ravelry still shows ${ravelryPercentText(result.ravelry_progress)}. Check on Ravelry.`;
+  if (result.status === "unconfirmed") return "Sent, but Baseline couldn't confirm. Check on Ravelry.";
+  if (result.status === "checked") {
+    const ok = result.ravelry_progress === result.sent_percent && !result.status_not_applied;
+    return ok ? `Checked the earlier send: Ravelry shows ${shows}.` : `Checked the earlier send of ${result.sent_percent}%: Ravelry shows ${shows}.${statusNote}`;
+  }
+  if (result.status === "mismatch") return result.ravelry_progress === result.percent && result.status_not_applied
+    ? `Sent, but the status didn't change on Ravelry.${statusNote} Check on Ravelry.`
+    : `Sent, but Ravelry still shows ${shows}.${statusNote} Check on Ravelry.`;
   return `Ravelry now shows ${result.percent}%.`;
 }
 
@@ -339,7 +351,8 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
   const [status, setStatus] = useState<RavelryStatusChoice>("keep");
   const [state, setState] = useState<{ busy: boolean; error: string | null; reason: string | null; lower: { from: number | null } | null; result: SendResult | null }>(
     { busy: false, error: null, reason: null, lower: null, result: null });
-  const key = useMemo(sheetKey, []);
+  // A new key for each new send; "Check again" after an unconfirmed send is a new request (the server checks the copy).
+  const [key, setKey] = useState(sheetKey);
   const asked = useRef(false);
   async function load() {
     asked.current = true;
@@ -366,14 +379,22 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
     event?.preventDefault();
     if (state.busy || percent === null || !read.data) return;
     setState((current) => ({ ...current, busy: true, error: null, reason: null }));
+    // Bound to what this sheet showed (FR1): the link row, its scope and the Ravelry project id.
     const reply = await ravelryCall<SendResult & { percent?: number; ravelry_progress?: number | null }>(`/api/craft/${projectId}/ravelry/send`, {
-      method: "POST", body: JSON.stringify({ part_id: link.part_id, expected_percent: percent, status, confirm_lower: lowers || state.lower !== null, key }),
+      method: "POST", body: JSON.stringify({ part_id: read.data.part_id, link_id: read.data.link_id, ravelry_id: read.data.ravelry_id, expected_percent: percent, status,
+        confirm_lower: lowers || state.lower !== null, key }),
     }, fetcher);
+    setKey(sheetKey());
     if (reply.ok && reply.body) {
       const result = reply.body as SendResult;
       if (result.status === "sent" && !(result.changed?.length)) { onSent(result); return; }
       setState({ busy: false, error: null, reason: null, lower: null, result });
-      if (result.status !== "same") onSent(result);
+      if (result.status === "sent" || result.status === "mismatch" || result.status === "checked") onSent(result);
+      return;
+    }
+    if (reply.status === null) {
+      // The connection to Baseline dropped: the send may or may not have reached Ravelry. The next tap checks first.
+      setState({ busy: false, error: "Baseline didn't answer, so the send may or may not have reached Ravelry. Tap Check again.", reason: "check", lower: null, result: null });
       return;
     }
     if (reply.reason === "lower") { setState({ busy: false, error: null, reason: null, lower: { from: reply.body?.ravelry_progress ?? null }, result: null }); return; }
@@ -382,6 +403,10 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
   }
 
   const result = state.result;
+  // After an unconfirmed send (or a dropped answer) the only next step is a check; after a check that didn't land, a fresh send.
+  const checkAgain = result?.status === "unconfirmed" || state.reason === "check";
+  const sendAgain = result?.status === "checked" && (result.ravelry_progress ?? 0) !== percent && !same;
+  const again = () => setState({ busy: false, error: null, reason: null, lower: null, result: null });
   return (
     <Sheet title="Send progress to Ravelry" onClose={onClose}>
       <form onSubmit={send}>
@@ -412,14 +437,16 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
         </div>}
         {result && <SendOutcome result={result} url={read.data?.ravelry.url ?? link.project.url} />}
         <div className="craft-sheet-foot">
-          {result ? <p className={result.status === "sent" && !result.changed?.length ? "craft-sheet-preview" : "craft-sheet-warn"} role="status">{sendResultText(result)}{result.changed?.length ? " Ravelry changed more than the bar: see above." : ""}</p>
+          {result ? <p className={(result.status === "sent" || result.status === "checked") && !result.changed?.length && !result.status_not_applied ? "craft-sheet-preview" : "craft-sheet-warn"} role="status">{sendResultText(result)}{result.changed?.length ? " Ravelry changed more than the bar: see above." : ""}</p>
             : lowers ? <p className="craft-sheet-warn" role="status">Sending lowers Ravelry from {ravelryNow}% to {percent}%. Did you move the bar on Ravelry yourself, or rip back {word}s here?</p>
             : same ? <p className="craft-sheet-preview" role="status">Ravelry already shows {percent}%. Nothing to send.</p>
             : <p className="craft-sheet-preview">{SEND_SMALL_PRINT}</p>}
           {state.error && <p className="craft-sheet-error" role="alert">{state.error}</p>}
           <div className="craft-sheet-actions">
             <Button type="button" variant="secondary" size="lg" onClick={onClose} disabled={state.busy}>{result ? "Close" : lowers ? "Keep Ravelry's" : "Cancel"}</Button>
-            {result ? <a className="craft-link-button" href={read.data?.ravelry.url ?? link.project.url} target="_blank" rel="noopener noreferrer">View on Ravelry ↗</a>
+            {checkAgain ? <Button type="button" variant="primary" size="lg" disabled={state.busy} aria-busy={state.busy || undefined} onClick={() => { void send(); }}>{state.busy ? "Checking…" : "Check again"}</Button>
+              : sendAgain ? <Button type="button" variant="primary" size="lg" onClick={again}>Send again…</Button>
+              : result ? <a className="craft-link-button" href={read.data?.ravelry.url ?? link.project.url} target="_blank" rel="noopener noreferrer">View on Ravelry ↗</a>
               : read.error && ravelryRetryable(read.reason) ? <Button type="button" variant="primary" size="lg" onClick={() => void load()}>Retry</Button>
               : <Button type="submit" variant="primary" size="lg" disabled={state.busy || read.loading || !read.data || percent === null || same} aria-busy={state.busy || undefined}>
                 {state.busy ? "Sending…" : ravelryRetryable(state.reason) ? "Retry" : lowers ? "Send anyway" : `Send ${percent ?? "–"}%`}
@@ -438,6 +465,14 @@ function SendOutcome({ result, url }: { result: SendResult; url: string }) {
   useEffect(() => { alarm.current?.scrollIntoView?.({ block: "start" }); }, []);
   return (
     <>
+      {result.status === "unconfirmed" && (
+        <div className="rv-alarm" role="alert" ref={alarm}>
+          <h3>Sent, but Baseline couldn&apos;t confirm</h3>
+          <p>The send left Baseline, but Ravelry didn&apos;t answer when Baseline checked. It may or may not have changed. Look at the project on Ravelry; Check again compares it with the copy.</p>
+          <p>A full copy from before the send is saved in Baseline{result.copy_note_title ? <> as the note &ldquo;{result.copy_note_title}&rdquo;</> : null}, on this project&apos;s notes.</p>
+          <p><a href={url} target="_blank" rel="noopener noreferrer">Open the project on Ravelry ↗</a></p>
+        </div>
+      )}
       {changed.length > 0 && (
         <div className="rv-alarm" role="alert" ref={alarm}>
           <h3>Ravelry changed more than the progress bar</h3>
