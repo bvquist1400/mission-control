@@ -15,9 +15,12 @@ import {
   UNDO_TOAST_MS, VIEW_REFRESH_MS, checkBatches, sittingRowsAddedText, clockOffsetMs, clockText, frogReason, minutesText, nextExistingRow, rowsText, savedSittingText, timerElapsedAt, toastUndo,
   writeFailureText,
 } from "@/lib/craft/actions";
+import { RavelryCard, RavelryCardSheet, RavelryLine, RavelryLinkSheet, RavelrySendSheet, hereFor, ravelryCall, sendResultText, type LastSend, type SendResult } from "@/components/craft/CraftRavelry";
+import { linkForPart, type RavelryState } from "@/lib/ravelry/types";
+import { percentFor } from "@/lib/ravelry/progress";
 import "./craft.css";
 
-type Screen = CraftView & { projects?: CraftProjectOption[] };
+type Screen = CraftView & { projects?: CraftProjectOption[]; ravelry?: RavelryState | null };
 type SheetName = "log" | "log-then-start" | "undo" | "fix" | "total" | "note" | "timer" | "new-day" | "parts" | "check-first" | "pace" | "add-rows";
 interface Failure { text: string; retry: (() => void) | null }
 type Act = (label: string, kind: Parameters<Send>[0], body: Record<string, unknown>, onOk?: (reply: SendReply) => void, onNotOk?: (reply: SendReply) => boolean, method?: "POST" | "DELETE") => Promise<SendReply>;
@@ -40,7 +43,11 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   const [undoTo, setUndoTo] = useState<number | undefined>(undefined);
   const [undoMode, setUndoMode] = useState<"undo" | "rip">("undo");
   // S3 F3: what the server actually saved (or ripped back), shown once the sheet closes.
-  const [saved, setSaved] = useState<{ text: string; id: number } | null>(null);
+  const [saved, setSaved] = useState<{ text: string; id: number; action?: { label: string; onClick: () => void }; href?: string } | null>(null);
+  // Ravelry 1/4: the link / Import again / Send / Pattern & yarn sheets, and the last send this visit (for the line).
+  const [ravelrySheet, setRavelrySheet] = useState<"link" | "again" | "send" | "card" | null>(null);
+  const [lastSend, setLastSend] = useState<LastSend | null>(null);
+  const [ravelryBusy, setRavelryBusy] = useState(false);
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [sheet, setSheet] = useState<SheetName | null>(null);
   const [check, setCheck] = useState<BandCheck | null>(null);
@@ -56,7 +63,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
 
   const accept = useCallback((next: Screen | undefined | null) => {
     if (!next || next.project?.id !== projectId) return;
-    setView((previous) => ({ ...next, projects: next.projects ?? previous.projects }));
+    setView((previous) => ({ ...next, projects: next.projects ?? previous.projects, ravelry: next.ravelry !== undefined ? next.ravelry : previous.ravelry }));
     setOffset(clockOffsetMs(next.server_now, Date.now()));
   }, [projectId]);
 
@@ -148,15 +155,37 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   // Craft estimates E3: "Add rows" on the sittings saved with time but no rows (the screen's part).
   const noRowSittings = estimate?.sittings_without_rows ?? [];
   const addRows = part && noRowSittings.length > 0 ? () => setSheet("add-rows") : undefined;
-  function confirm(text: string) {
+  function confirm(text: string, extra: { action?: { label: string; onClick: () => void }; href?: string } = {}) {
     if (savedTimer.current) clearTimeout(savedTimer.current);
     const id = Date.now();
-    setSaved({ text, id });
+    setSaved({ text, id, ...extra });
     savedTimer.current = setTimeout(() => setSaved((current) => (current?.id === id ? null : current)), 10_000);
   }
   function onSittingSaved(reply: SendReply) {
     const result = reply.body?.result as Parameters<typeof savedSittingText>[0] | undefined;
-    if (part && result) confirm(savedSittingText(result, part.row_word === "round" ? "round" : "row", part.name, view.parts));
+    if (!part || !result) return;
+    // Ravelry 1/4: the one-tap nudge. It only opens the Send sheet; nothing is sent without the sheet's own tap.
+    const fresh = (reply.body?.view as Screen | undefined) ?? view;
+    const link = fresh.ravelry?.available ? linkForPart(fresh.ravelry, fresh.active_part?.id ?? null) : null;
+    const pct = link ? percentFor(hereFor(fresh, link) ?? { percent: null }, "keep") : null;
+    const nudge = link && pct !== null ? { action: { label: `Send ${pct}% to Ravelry`, onClick: () => { setSaved(null); setRavelrySheet("send"); } } } : {};
+    confirm(savedSittingText(result, part.row_word === "round" ? "round" : "row", part.name, view.parts), nudge);
+  }
+  const ravelryLink = linkForPart(view.ravelry, part?.id ?? null);
+  function onRavelrySent(result: SendResult) {
+    setLastSend({ percent: result.ravelry_progress ?? result.percent, at: Date.now(), part_id: ravelryLink?.part_id ?? null });
+    if (result.status === "sent" && !result.changed?.length) {
+      setRavelrySheet(null);
+      confirm(`✓ ${sendResultText(result)}`, ravelryLink ? { href: ravelryLink.project.url } : {});
+    }
+  }
+  async function unlinkRavelry() {
+    if (!ravelryLink) return;
+    setRavelryBusy(true);
+    const reply = await ravelryCall<{ view: Screen }>(`/api/craft/${projectId}/ravelry/link`, { method: "DELETE", body: JSON.stringify({ part_id: ravelryLink.part_id }) });
+    setRavelryBusy(false);
+    if (reply.ok && reply.body?.view) { accept(reply.body.view); setRavelrySheet(null); confirm("Unlinked from Ravelry. Imported yarn and the needles line stay."); }
+    else setFailure({ text: reply.error ?? "Not unlinked. Try again.", retry: null });
   }
   function onRipped(reply: SendReply) {
     const result = reply.body?.result as { from_row?: number; to_row?: number; excluded?: string[] } | undefined;
@@ -219,6 +248,8 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
     : timer.running ? `Since ${new Date(timer.sitting_started_at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })}`
     : `Paused${timer.paused_at ? ` · stopped ${minutesText(Math.max(0, (nowMs - Date.parse(timer.paused_at)) / 60000))} ago` : ""}`;
   const leftOn = timer && timer.long_run && leftOnOk !== timer.sitting_started_at;
+  const ravelryMenu = view.ravelry && (view.ravelry.available || ravelryLink)
+    ? [{ label: "Ravelry…", onSelect: () => setRavelrySheet(ravelryLink ? "card" : "link") }] : [];
 
   return (
     <main className="craft-screen">
@@ -231,11 +262,13 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
             { label: `Undo ${word}s…`, onSelect: () => openUndo("undo") }, { label: "Fix count…", onSelect: () => setSheet("fix") },
             { label: "Ripped back…", onSelect: () => openUndo("rip") },
             { label: `Change total ${word}s…`, onSelect: () => openTotal(null) }, { label: "Parts…", onSelect: () => setSheet("parts") }, { label: "Add a note…", onSelect: () => setSheet("note") },
-          ] : view.parts.length ? [{ label: "Parts…", onSelect: () => setSheet("parts") }] : undefined} />
+            ...ravelryMenu,
+          ] : view.parts.length ? [{ label: "Parts…", onSelect: () => setSheet("parts") }, ...ravelryMenu] : ravelryMenu.length ? ravelryMenu : undefined} />
       </header>
       <div className="craft-columns">
         <section className="craft-front" aria-label="Current progress">
-          <div className="craft-project"><p className="craft-eyebrow">{view.craft === "knit" ? "Knitting" : view.craft === "crochet" ? "Crochet" : "Craft"}</p>{(view.projects?.length ?? 0) > 1 ? <CraftProjectSwitcher currentId={view.project.id} currentName={view.project.name} projects={view.projects ?? []} /> : <h2>{view.project.name}</h2>}{view.gear && <p>{view.gear}</p>}</div>
+          <div className="craft-project"><p className="craft-eyebrow">{view.craft === "knit" ? "Knitting" : view.craft === "crochet" ? "Crochet" : "Craft"}</p>{(view.projects?.length ?? 0) > 1 ? <CraftProjectSwitcher currentId={view.project.id} currentName={view.project.name} projects={view.projects ?? []} /> : <h2>{view.project.name}</h2>}{view.gear && <p>{view.gear}</p>}
+            <RavelryLine state={view.ravelry} view={view} lastSend={lastSend} onLink={() => setRavelrySheet("link")} onSend={() => setRavelrySheet("send")} onCard={() => setRavelrySheet("card")} /></div>
           <div className="craft-part"><span className="craft-eyebrow">{allFinished ? "Project progress" : "Active part"}</span><h3>{part?.name ?? (allFinished ? "All parts finished" : "No parts yet")}</h3>{part?.stitch_count !== null && part?.stitch_count !== undefined && <p>{part.stitch_count} stitches</p>}
             {view.parts.length > 0 && <button type="button" className="craft-parts-open" onClick={() => setSheet("parts")} aria-label={`Parts (${view.parts.length}): work on another part or change a total`}>Parts</button>}</div>
           {estimate && <CraftTodayBox estimate={estimate} onOpen={() => setSheet("pace")} onAddRows={addRows} />}
@@ -292,7 +325,8 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
           <div className="craft-s2">
             {saved && (
               <div className="craft-toast craft-saved" role="status">
-                <span>{saved.text}</span>
+                <span>{saved.text}{saved.action && <> <button type="button" className="rv-nudge" onClick={saved.action.onClick}>{saved.action.label}</button></>}
+                  {saved.href && <> <a className="rv-nudge" href={saved.href} target="_blank" rel="noopener noreferrer">View ↗</a></>}</span>
                 <button type="button" onClick={() => setSaved(null)} aria-label="Dismiss">×</button>
               </div>
             )}
@@ -352,6 +386,11 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
         </section>
         <aside className="craft-inside" aria-label="Project details">
           <CraftPaceSection estimate={estimate} projectId={projectId} reload={paceKey} onAddRows={addRows} />
+          {view.ravelry && (view.ravelry.available || ravelryLink) && (
+            <section className="rv-section" aria-label="Pattern and yarn"><h2>Pattern &amp; yarn</h2>
+              <RavelryCard state={view.ravelry} view={view} link={ravelryLink} busy={ravelryBusy} onLink={() => setRavelrySheet("link")} onImportAgain={() => setRavelrySheet("again")} onUnlink={() => { void unlinkRavelry(); }} />
+            </section>
+          )}
           <section><h2>Parts</h2><PartsList view={view} estimate={estimate} busy={busy?.startsWith("part-") ? busy.slice(5) : null}
             onPick={(partId) => { void act(`part-${partId}`, "part", { part_id: partId, expected_part_id: part?.id ?? null }); }} onChangeTotal={(partId) => openTotal(partId)} />
             {view.frogs.length > 0 && (
@@ -397,6 +436,12 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
           if (reply.ok) { setSheet(null); return null; }
           return reply.error;
         }} />}
+      {ravelrySheet === "link" && <RavelryLinkSheet projectId={projectId} view={view} onClose={() => setRavelrySheet(null)} onLinked={(next) => { accept(next); setRavelrySheet(null); confirm("Linked to Ravelry. Pattern & yarn imported."); }} />}
+      {ravelrySheet === "again" && ravelryLink && <RavelryLinkSheet projectId={projectId} view={view} again={{ ravelry_id: ravelryLink.project.ravelry_id, url: ravelryLink.project.url, part_id: ravelryLink.part_id }}
+        onClose={() => setRavelrySheet(null)} onLinked={(next) => { accept(next); setRavelrySheet(null); confirm("Imported again from Ravelry."); }} />}
+      {ravelrySheet === "send" && ravelryLink && <RavelrySendSheet projectId={projectId} view={view} link={ravelryLink} onClose={() => setRavelrySheet(null)} onSent={onRavelrySent} />}
+      {ravelrySheet === "card" && view.ravelry && <RavelryCardSheet state={view.ravelry} view={view} link={ravelryLink} busy={ravelryBusy} onClose={() => setRavelrySheet(null)}
+        onLink={() => setRavelrySheet("link")} onImportAgain={() => setRavelrySheet("again")} onUnlink={() => { void unlinkRavelry(); }} />}
       {part && <BandCloseSheet key={check?.segment_id ?? "none"} check={check} onClose={() => setCheck(null)} part={part} send={send} />}
       <TimerConflictSheet other={conflict} onClose={() => setConflict(null)} onDiscardAndStart={async () => {
         if (!conflict) return null;

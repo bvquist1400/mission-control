@@ -251,7 +251,7 @@ const recentSends = new Map<string, { at: number; reply: SendReply }>();
 
 export type SendReply =
   | { status: "same"; ravelry_progress: number | null; percent: number }
-  | { status: "sent" | "mismatch"; percent: number; ravelry_progress: number | null; changed: (ChangedField & { before_text: string; after_text: string })[];
+  | { status: "sent" | "mismatch"; percent: number; ravelry_progress: number | null; changed: (ChangedField & { before_text: string; after_text: string; before_full: string })[];
       copy_note_id: string; copy_note_title: string; status_name: string | null };
 
 async function saveCopy(supabase: Client, userId: string, projectId: string, projectName: string, ravelryName: string, project: RavelryJson, at: Date) {
@@ -328,7 +328,7 @@ export async function sendProgress(supabase: Client, userId: string, projectId: 
     const finish = async (after: RavelryJson, reply: RavelryJson | null): Promise<SendReply> => {
       const afterProgress = readProgress(after) ?? readProgress(reply) ?? await freshProgress(config, client, after, nowMs + 1);
       const changed = changedFields(before, after, { status: statusId !== null, finished: status === "finished" }).map((field) => ({
-        ...field, before_text: copyValueText(field.before), after_text: copyValueText(field.after),
+        ...field, before_text: copyValueText(field.before), after_text: copyValueText(field.after), before_full: copyValueText(field.before, 20_000),
       }));
       if (changed.length) {
         // Something else changed: the copy comes out of the archive so it shows on the project's notes.
