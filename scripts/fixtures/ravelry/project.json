@@ -1,0 +1,66 @@
+{
+  "project": {
+    "comments_count": 0,
+    "completed": null,
+    "craft_id": 2,
+    "created_at": "2026/11/19 20:19:29 -0500",
+    "favorites_count": 0,
+    "finish_by": null,
+    "id": 900005,
+    "made_for": null,
+    "made_for_user_id": null,
+    "name": "<text: 22 chars>",
+    "pattern_id": 900006,
+    "permalink": "aaa-aaa-aaaaaaaa-aaaaa",
+    "personal_source_name": null,
+    "progress": null,
+    "project_status_changed": "<text: 25 chars>",
+    "project_status_id": 1,
+    "rating": null,
+    "size": null,
+    "started": "2026/11/19",
+    "updated_at": "2026/11/19 20:19:29 -0500",
+    "user_id": 900001,
+    "links": {
+      "self": {
+        "href": "https://www.ravelry.com/<path removed>"
+      }
+    },
+    "personal_attributes": {
+      "favorited": false,
+      "bookmark_id": null
+    },
+    "pattern_name": "<text: 22 chars>",
+    "craft_name": "Knitting",
+    "status_name": "In progress",
+    "tag_names": [],
+    "notes_html": "<text: 0 chars>",
+    "notes": "<text: 0 chars>",
+    "needle_sizes": [],
+    "photos_count": 0,
+    "ends_per_inch": null,
+    "picks_per_inch": null,
+    "gauge": null,
+    "row_gauge": null,
+    "gauge_repeats": null,
+    "gauge_divisor": null,
+    "gauge_pattern": null,
+    "private_notes_html": null,
+    "private_notes": null,
+    "completed_day_set": false,
+    "started_day_set": true,
+    "photos": [],
+    "packs": [],
+    "user": {
+      "id": 900001,
+      "username": "testknitter",
+      "tiny_photo_url": null,
+      "small_photo_url": null,
+      "photo_url": null,
+      "large_photo_url": null,
+      "profile_country_code": null
+    },
+    "tools": []
+  },
+  "comments": []
+}

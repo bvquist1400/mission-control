@@ -1,0 +1,279 @@
+{
+  "pattern": {
+    "comments_count": 93,
+    "created_at": "2007/04/05 17:09:59 -0400",
+    "currency": "<text: 3 chars>",
+    "difficulty_average": 1.370193401592719,
+    "difficulty_count": 4395,
+    "downloadable": true,
+    "favorites_count": 35364,
+    "free": true,
+    "gauge": 20,
+    "gauge_divisor": 4,
+    "gauge_pattern": "<text: 7 chars>",
+    "gauge_repeats": null,
+    "generally_available": "<text: 25 chars>",
+    "has_uk_terminology": false,
+    "has_us_terminology": false,
+    "id": 900006,
+    "name": "<text: 22 chars>",
+    "pdf_url": "<text: 0 chars>",
+    "permalink": "aaa-aaa-aaaaaaaa-aaaaa",
+    "price": null,
+    "projects_count": 13224,
+    "published": "<text: 10 chars>",
+    "queued_projects_count": 6715,
+    "rating_average": 4.654648025508953,
+    "rating_count": 4077,
+    "row_gauge": null,
+    "updated_at": "2018/11/05 21:28:32 -0500",
+    "url": "<link: 77 chars>",
+    "yardage": null,
+    "yardage_max": null,
+    "yarn_list_type": null,
+    "personal_attributes": {
+      "favorited": false,
+      "bookmark_id": null,
+      "queued": false,
+      "in_library": false
+    },
+    "sizes_available": "<text: 0 chars>",
+    "product_id": null,
+    "unlisted_product_ids": null,
+    "currency_symbol": "<text: 1 chars>",
+    "ravelry_download": false,
+    "download_location": {
+      "type": "<text: 8 chars>",
+      "free": true,
+      "url": "<link: 77 chars>"
+    },
+    "pdf_in_library": false,
+    "volumes_in_library": [],
+    "gauge_description": "<text: 34 chars>",
+    "yarn_weight_description": "<text: 15 chars>",
+    "yardage_description": "<text: 6 chars>",
+    "pattern_needle_sizes": [
+      {
+        "id": 8,
+        "us": "8 ",
+        "metric": 5,
+        "us_steel": null,
+        "crochet": false,
+        "knitting": true,
+        "hook": "H",
+        "name": "US 8  - 5.0 mm",
+        "pretty_metric": "5"
+      }
+    ],
+    "notes_html": "<text: 237 chars>",
+    "notes": "<text: 228 chars>",
+    "languages": [
+      {
+        "code": "<text: 2 chars>",
+        "id": 900008,
+        "name": "<text: 7 chars>",
+        "permalink": "aa",
+        "short_name": "<text: 7 chars>",
+        "universal": false
+      }
+    ],
+    "packs": [
+      {
+        "id": 900009,
+        "primary_pack_id": null,
+        "project_id": null,
+        "skeins": null,
+        "stash_id": null,
+        "total_grams": null,
+        "total_meters": null,
+        "total_ounces": null,
+        "total_yards": null,
+        "yarn_id": null,
+        "yarn_name": "<text: 8 chars>",
+        "yarn_weight": null,
+        "colorway": null,
+        "shop_name": null,
+        "yarn": null,
+        "quantity_description": null,
+        "personal_name": "<name>",
+        "dye_lot": null,
+        "color_family_id": null,
+        "grams_per_skein": null,
+        "yards_per_skein": null,
+        "meters_per_skein": null,
+        "ounces_per_skein": null,
+        "prefer_metric_weight": true,
+        "prefer_metric_length": false,
+        "shop_id": null,
+        "thread_size": null,
+        "purchased_date": null
+      }
+    ],
+    "printings": [
+      {
+        "created_at": "2007/11/27 01:14:50 -0500",
+        "id": 900010,
+        "pattern_id": 900006,
+        "pattern_not_available": false,
+        "primary_source": true,
+        "pattern_source": {
+          "amazon_rating": null,
+          "amazon_url": null,
+          "author": "<text: 0 chars>",
+          "id": 900011,
+          "list_price": null,
+          "name": "<text: 11 chars>",
+          "out_of_print": false,
+          "pattern_source_type_id": 900012,
+          "patterns_count": 17,
+          "permalink": "aaaa-aaaaaa",
+          "price": null,
+          "shelf_image_path": null,
+          "url": "<link: 30 chars>",
+          "pattern_source_type": {
+            "id": 900012,
+            "name": "<text: 7 chars>",
+            "requires_url": true,
+            "long_name": "<text: 7 chars>",
+            "can_add_to_library": false
+          }
+        }
+      }
+    ],
+    "yarn_weight": {
+      "crochet_gauge": null,
+      "id": 12,
+      "knit_gauge": "20",
+      "max_gauge": null,
+      "min_gauge": null,
+      "name": "Worsted",
+      "ply": "10",
+      "wpi": "9"
+    },
+    "craft": {
+      "id": 2,
+      "name": "Knitting",
+      "permalink": "aaaaaaaa"
+    },
+    "pattern_categories": [
+      {
+        "id": 900013,
+        "name": "<text: 5 chars>",
+        "permalink": "aaaaa",
+        "parent": {
+          "id": 900014,
+          "name": "<text: 12 chars>",
+          "permalink": "aaaa-aaaaa",
+          "parent": {
+            "id": 900015,
+            "name": "<text: 11 chars>",
+            "permalink": "aaaaaaaaaaa",
+            "parent": {
+              "id": 900016,
+              "name": "<text: 10 chars>",
+              "permalink": "aaaaaaaaaa"
+            }
+          }
+        }
+      }
+    ],
+    "pattern_attributes": [
+      {
+        "id": 900012,
+        "permalink": "aaaaaa"
+      },
+      {
+        "id": 900017,
+        "permalink": "aaaaa"
+      },
+      {
+        "id": 900018,
+        "permalink": "aaaa"
+      },
+      {
+        "id": 900019,
+        "permalink": "aaaaa"
+      },
+      {
+        "id": 900020,
+        "permalink": "aaaaaaaaaa"
+      },
+      {
+        "id": 900021,
+        "permalink": "aaaaaa"
+      },
+      {
+        "id": 900022,
+        "permalink": "aaaaaaaa"
+      },
+      {
+        "id": 900023,
+        "permalink": "aaaaaaaaa"
+      },
+      {
+        "id": 900024,
+        "permalink": "aaaaaaa-aaaaaaa"
+      },
+      {
+        "id": 900025,
+        "permalink": "aaaaaa-aaaa"
+      }
+    ],
+    "pattern_author": {
+      "crochet_pattern_count": 0,
+      "favorites_count": 3988,
+      "id": 900026,
+      "knitting_pattern_count": 44,
+      "name": "<text: 22 chars>",
+      "patterns_count": 44,
+      "permalink": "aaaaaaaaa-aaaaa-aaaaaa",
+      "notes": "<text: 0 chars>",
+      "notes_html": null,
+      "users": [
+        {
+          "fave_curse": "<text: 67 chars>",
+          "first_name": "<name>",
+          "id": 900027,
+          "location": "<text: 24 chars>",
+          "username": "testknitter",
+          "tiny_photo_url": "https://images.example.invalid/photo.jpg",
+          "small_photo_url": "https://images.example.invalid/photo.jpg",
+          "photo_url": "https://images.example.invalid/photo.jpg",
+          "large_photo_url": "https://images.example.invalid/photo.jpg",
+          "about_me": "<text: 158 chars>",
+          "about_me_html": "<text: 251 chars>",
+          "profile_country_code": "<text: 2 chars>",
+          "user_sites": [],
+          "fave_colors": "<text: 41 chars>"
+        }
+      ]
+    },
+    "photos": [
+      {
+        "id": 900028,
+        "sort_order": 1,
+        "user_id": 900029,
+        "x_offset": 0,
+        "y_offset": 0,
+        "square_url": "https://images.example.invalid/photo.jpg",
+        "medium_url": "https://images.example.invalid/photo.jpg",
+        "thumbnail_url": "https://images.example.invalid/photo.jpg",
+        "small_url": "https://images.example.invalid/photo.jpg",
+        "flickr_url": "<link: 51 chars>",
+        "shelved_url": "https://images.example.invalid/photo.jpg",
+        "medium2_url": "https://images.example.invalid/photo.jpg",
+        "small2_url": "https://images.example.invalid/photo.jpg",
+        "caption": null,
+        "caption_html": null,
+        "copyright_holder": null,
+        "aspect_ratio": 1.2345679012345678
+      }
+    ],
+    "pattern_type": {
+      "clothing": true,
+      "id": 1,
+      "name": "Scarf",
+      "permalink": "aaaaa"
+    }
+  }
+}

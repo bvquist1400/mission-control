@@ -21,7 +21,13 @@ type Client = SupabaseClient<Database>;
 
 /** A refusal the route turns into `{ error, reason, ...extra }` with this status. */
 export class RavelryRefusal extends Error {
-  constructor(readonly status: number, readonly reason: string, message: string, readonly extra: Record<string, unknown> = {}) { super(message); }
+  readonly status: number;
+  readonly reason: string;
+  readonly extra: Record<string, unknown>;
+  constructor(status: number, reason: string, message: string, extra: Record<string, unknown> = {}) {
+    super(message);
+    this.status = status; this.reason = reason; this.extra = extra;
+  }
 }
 const refuse = (status: number, reason: RavelryFailure | string, extra: Record<string, unknown> = {}, message?: string) =>
   new RavelryRefusal(status, reason, message ?? RAVELRY_WORDS[reason as RavelryFailure] ?? "Not done.", extra);

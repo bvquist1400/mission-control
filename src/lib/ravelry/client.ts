@@ -17,9 +17,13 @@ export const RAVELRY_TIMEOUT_MS = 10_000;
 const USER_AGENT = "Baseline-personal/1.0";
 
 export class RavelryError extends Error {
-  constructor(readonly kind: Exclude<RavelryFailure, "not_set_up" | "not_yours" | "bad_link">, readonly status: number | null) {
+  readonly kind: Exclude<RavelryFailure, "not_set_up" | "not_yours" | "bad_link">;
+  readonly status: number | null;
+  constructor(kind: Exclude<RavelryFailure, "not_set_up" | "not_yours" | "bad_link">, status: number | null) {
     super(`Ravelry request failed (${kind}${status === null ? "" : `, HTTP ${status}`})`);
     this.name = "RavelryError";
+    this.kind = kind;
+    this.status = status;
   }
 }
 
