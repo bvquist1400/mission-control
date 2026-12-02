@@ -18,6 +18,9 @@ for (const name of ["RAVELRY_USERNAME", "RAVELRY_KEY_USER", "RAVELRY_KEY_PASSWOR
 const strayFetches = [];
 globalThis.fetch = async (input) => { strayFetches.push(String(typeof input === "string" ? input : input.url)); throw new Error("network is off in test-ravelry"); };
 
+// FR1 fail-before-fix: RAVELRY_TEST_BASE=1 runs this file against 0c69a9b (no link binding fields, the old compare shape).
+const BASE = process.env.RAVELRY_TEST_BASE === "1";
+const pick = (statusId, finished = false) => (BASE ? { status: statusId !== null, finished } : { status_id: statusId, finished });
 const UID = "00000000-0000-4000-8000-0000000000aa";
 const OTHER = "00000000-0000-4000-8000-0000000000bb";
 const KEY_USER = "key-user-SECRET-1234", KEY_PASS = "key-pass-SECRET-5678";
@@ -52,7 +55,7 @@ const quietErrors = [];
 async function quiet(fn) { const e = console.error; console.error = (...args) => quietErrors.push(args.map(String).join(" ")); try { return await fn(); } finally { console.error = e; } }
 
 // ── A fake Ravelry: answers like api.ravelry.com, records every request ────────
-function fakeRavelry({ project = structuredClone(FX.project), list = structuredClone(FX.list), pattern = structuredClone(FX.pattern), onUpdate, fail = {} } = {}) {
+function fakeRavelry({ project = structuredClone(FX.project), list = structuredClone(FX.list), pattern = structuredClone(FX.pattern), onUpdate, afterUpdate, listProgress, fail = {} } = {}) {
   const calls = [];
   let current = project;
   const reply = (status, body) => new Response(body === undefined ? "" : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -64,7 +67,7 @@ function fakeRavelry({ project = structuredClone(FX.project), list = structuredC
     const f = fail[key];
     if (typeof f === "function") { const out = await f(call, calls.filter((c) => `${c.method} ${c.path}` === key).length); if (out) return out; }
     else if (f) return f;
-    if (call.method === "GET" && u.pathname === "/projects/testknitter/list.json") return reply(200, { projects: list.map((entry) => (entry.id === current.id ? { ...entry, progress: current.progress } : entry)), collections: [], paginator: null });
+    if (call.method === "GET" && u.pathname === "/projects/testknitter/list.json") return reply(200, { projects: list.map((entry) => (entry.id === current.id ? { ...entry, progress: listProgress ? listProgress(current) : current.progress } : entry)), collections: [], paginator: null });
     if (call.method === "GET" && u.pathname.startsWith("/projects/testknitter/")) {
       const ref = decodeURIComponent(u.pathname.split("/").pop().replace(/\.json$/, ""));
       if (ref === current.permalink || ref === String(current.id)) return reply(200, { project: current, comments: [] });
@@ -75,7 +78,7 @@ function fakeRavelry({ project = structuredClone(FX.project), list = structuredC
     if (call.method === "POST" && u.pathname === `/projects/testknitter/${current.id}.json`) {
       const data = JSON.parse(new URLSearchParams(call.body).get("data"));
       current = onUpdate ? onUpdate(current, data) : { ...current, ...data };
-      return reply(200, { project: current });
+      return afterUpdate ? afterUpdate(current) : reply(200, { project: current });
     }
     return reply(404, { error: "no route" });
   };
@@ -302,20 +305,20 @@ await test("His list from the fixture: newest first, progress read from the list
 // ── Compare before / after ───────────────────────────────────────────────────
 await test("Compare: only the bar moved → nothing named; notes wiped, needles replaced, dates or name changed → each named with the copy's value", () => {
   const before = { ...FX.project, notes: "Cast on 30 with the long tail.", private_notes: "Gift for Mom", needle_sizes: [{ id: 8, name: "US 8 - 5.0 mm" }], progress: 10 };
-  assert.deepEqual(send.changedFields(before, { ...before, progress: 42, updated_at: "later", project_status_changed: "later" }, { status: false, finished: false }), []);
+  assert.deepEqual(send.changedFields(before, { ...before, progress: 42, updated_at: "later", project_status_changed: "later" }, pick(null)), []);
   const wiped = { ...before, progress: 42, notes: null, private_notes: "", needle_sizes: [], started: null, name: "Untitled" };
-  const changed = send.changedFields(before, wiped, { status: false, finished: false });
+  const changed = send.changedFields(before, wiped, pick(null));
   assert.deepEqual(changed.map((f) => f.key), ["name", "notes", "private_notes", "needle_sizes", "started"]);
   assert.equal(send.changedLabelsText(changed), "Name, Notes, Private notes, Needles and Start date");
   assert.equal(send.copyValueText(changed.find((f) => f.key === "needle_sizes").before), "US 8 - 5.0 mm");
   assert.equal(send.copyValueText(null), "(empty)");
   // A picked status may change the status; Finished may set the finish date. Not picked → named.
   const finished = { ...before, project_status_id: 2, completed: "2026/12/02", completed_day_set: true };
-  assert.deepEqual(send.changedFields(before, finished, { status: true, finished: true }), []);
-  assert.deepEqual(send.changedFields(before, finished, { status: false, finished: false }).map((f) => f.key), ["completed", "completed_day_set", "project_status_id"]);
+  assert.deepEqual(send.changedFields(before, finished, pick(2, true)), []);
+  assert.deepEqual(send.changedFields(before, finished, pick(null)).map((f) => f.key), ["completed", "completed_day_set", "project_status_id"]);
   // Empty is empty: "" vs null vs [] never warns; line endings and order of tags don't either.
-  assert.deepEqual(send.changedFields({ notes: "", tag_names: ["a", "b"], packs: [] }, { notes: null, tag_names: ["b", "a"], packs: null }, { status: false, finished: false }), []);
-  assert.deepEqual(send.changedFields({ notes: "a\r\nb" }, { notes: "a\nb" }, { status: false, finished: false }), []);
+  assert.deepEqual(send.changedFields({ notes: "", tag_names: ["a", "b"], packs: [] }, { notes: null, tag_names: ["b", "a"], packs: null }, pick(null)), []);
+  assert.deepEqual(send.changedFields({ notes: "a\r\nb" }, { notes: "a\nb" }, pick(null)), []);
 });
 await test("Progress reading: the single project's number, else the list entry's (the 12/2 fixtures: null on both for the In progress project, 45 on the list for another)", () => {
   assert.equal(send.readProgress(FX.project, FX.list.find((p) => p.id === FX.project.id)), null);
@@ -324,8 +327,11 @@ await test("Progress reading: the single project's number, else the list entry's
   assert.equal(send.ravelryPercentText(null), "not set");
 });
 await test("Copy note: the whole project as JSON in a code block, titled with the project and time; a ``` in his notes can't close the block", () => {
-  const note = send.copyNote("Mom's Scarf", "One Row Scarf", new Date("2026-12-02T19:42:00Z"), { ...FX.project, notes: "a ``` b" });
-  assert.equal(note.title, "Ravelry copy before send · Mom's Scarf · Dec 2, 2:42 PM");
+  const sending = { percent: 50, status_id: null, status_name: null, finished: false };
+  const note = BASE ? send.copyNote("Mom's Scarf", "One Row Scarf", new Date("2026-12-02T19:42:00Z"), { ...FX.project, notes: "a ``` b" })
+    : send.copyNote("Mom's Scarf", "One Row Scarf", new Date("2026-12-02T19:42:00Z"), { ...FX.project, notes: "a ``` b" }, sending);
+  assert.equal(note.title, `Ravelry copy before send · Mom's Scarf · Dec 2, 2:42 PM${BASE ? "" : " · not checked yet"}`);
+  if (!BASE) assert.deepEqual(send.readCopyNote(note.body), { project: { ...FX.project, notes: "a ``` b" }, sending: { progress: 50, project_status_id: null, status_name: null, finished: false } });
   const json = note.body.slice(note.body.indexOf("```json\n") + 8, note.body.lastIndexOf("\n```"));
   assert.equal(note.body.match(/```/g).length, 2);
   assert.equal(JSON.parse(json.replace(/`​``/g, "```")).id, 900005);
@@ -367,6 +373,7 @@ function fakeDb(seed = {}) {
       eq(col, val) { entry.filters.push(`eq ${col}`); conds.push((row) => row[col] === val); return q; },
       in(col, vals) { entry.filters.push(`in ${col}`); conds.push((row) => vals.includes(row[col])); return q; },
       is(col, val) { conds.push((row) => (row[col] ?? null) === val); return q; },
+      like(col, pattern) { entry.filters.push(`like ${col}`); const re = new RegExp(`^${pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".")}$`, "s"); conds.push((row) => re.test(String(row[col] ?? ""))); return q; },
       order() { return q; }, limit() { return q; },
       insert(value) { op = "insert"; entry.op = op; payload = value; return q; },
       update(value) { op = "update"; entry.op = op; payload = value; return q; },
@@ -388,6 +395,13 @@ const req = (db, path, method = "GET", body, { user = UID, source = "session" } 
 };
 async function call(handler, db, path, method, body, opts) { const res = await handler(req(db, path, method, body, opts), { params: Promise.resolve({ projectId: PROJECT }) }); return { status: res.status, body: await res.json().catch(() => null) }; }
 function withRavelry(fake) { http.setRavelryFetchForTests(fake.fetcher); service.clearRavelryCaches(); }
+if (!BASE) service.setCheckRetryMsForTests(0);
+/** The send body the sheet posts (FR1: bound to the link row and Ravelry project it showed). */
+const sendBody = (extra = {}) => {
+  const body = { part_id: null, link_id: "link-p", ravelry_id: 900005, expected_percent: 50, status: "keep", ...extra };
+  if (BASE) { delete body.link_id; delete body.ravelry_id; }
+  return body;
+};
 const linkedDb = (extra = {}) => fakeDb({
   craft_links: [
     { id: "link-p", user_id: UID, project_id: PROJECT, part_id: null, kind: "ravelry", title: FX.project.name, url: "https://www.ravelry.com/projects/testknitter/aaa-aaa-aaaaaaaa-aaaaa#id=900005", sort_order: 0, created_at: "2026-12-01T00:00:00Z" },
@@ -497,7 +511,7 @@ await test("Send (happy path): read fresh → copy saved (archived note on the p
   assert.equal(preview.status, 200);
   assert.deepEqual([preview.body.ravelry.progress, preview.body.here.percent, preview.body.here.by], [null, 50, "stitches"]);
   fake.calls.length = 0;
-  const r = await call(sendRoute.POST, db, "send", "POST", { part_id: null, expected_percent: 50, status: "keep", key: "abcdefgh1" });
+  const r = await call(sendRoute.POST, db, "send", "POST", sendBody({ key: "abcdefgh1" }));
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual([r.body.status, r.body.percent, r.body.ravelry_progress, r.body.changed], ["sent", 50, 50, []]);
   assert.deepEqual(fake.calls.map((c) => `${c.method} ${c.path}`), ["GET /projects/testknitter/900005.json", "GET /projects/testknitter/list.json", "POST /projects/testknitter/900005.json", "GET /projects/testknitter/900005.json"]);
@@ -513,7 +527,7 @@ await test("Send (happy path): read fresh → copy saved (archived note on the p
   assert.ok(order >= 0);
   // A repeat of the same tap (same key) returns the same answer without calling Ravelry again.
   const n = fake.calls.length;
-  assert.deepEqual((await call(sendRoute.POST, db, "send", "POST", { part_id: null, expected_percent: 50, status: "keep", key: "abcdefgh1" })).body, r.body);
+  assert.deepEqual((await call(sendRoute.POST, db, "send", "POST", sendBody({ key: "abcdefgh1" }))).body, r.body);
   assert.equal(fake.calls.length, n);
 });
 await test("Send (the big one): Ravelry wipes notes and needles on the update → loud warning naming them, the copy's values, the saved note made active", async () => {
@@ -521,7 +535,7 @@ await test("Send (the big one): Ravelry wipes notes and needles on the update �
   const start = { ...structuredClone(FX.project), notes: "Long tail cast on. Slip first stitch.", needle_sizes: [{ id: 8, name: "US 8 - 5.0 mm" }], progress: 10 };
   const fake = fakeRavelry({ project: start, onUpdate: (cur, data) => ({ ...cur, ...data, notes: null, needle_sizes: [] }) }); withRavelry(fake);
   const db = linkedDb();
-  const r = await call(sendRoute.POST, db, "send", "POST", { expected_percent: 50 });
+  const r = await call(sendRoute.POST, db, "send", "POST", sendBody({ expected_percent: 50 }));
   assert.equal(r.status, 200);
   assert.equal(r.body.status, "sent");
   assert.deepEqual(r.body.changed.map((f) => [f.label, f.before_text, f.after_text]), [["Notes", "Long tail cast on. Slip first stitch.", "(empty)"], ["Needles", "US 8 - 5.0 mm", "(empty)"]]);
@@ -533,27 +547,27 @@ await test("Send: Ravelry ahead → 409 lower with both numbers, nothing written
   setEnv(ENV);
   const fake = fakeRavelry({ project: { ...structuredClone(FX.project), progress: 70 } }); withRavelry(fake);
   const db = linkedDb();
-  const low = await call(sendRoute.POST, db, "send", "POST", { expected_percent: 50 });
+  const low = await call(sendRoute.POST, db, "send", "POST", sendBody({ expected_percent: 50 }));
   assert.deepEqual([low.status, low.body.reason, low.body.ravelry_progress, low.body.percent, low.body.error], [409, "lower", 70, 50, "Sending lowers Ravelry from 70% to 50%."]);
   assert.equal(fake.calls.filter((c) => c.method === "POST").length, 0);
   assert.equal(db.tables.notes.length, 0);
-  const ok = await call(sendRoute.POST, db, "send", "POST", { expected_percent: 50, confirm_lower: true });
+  const ok = await call(sendRoute.POST, db, "send", "POST", sendBody({ expected_percent: 50, confirm_lower: true }));
   assert.deepEqual([ok.status, ok.body.status, ok.body.ravelry_progress], [200, "sent", 50]);
   const same = fakeRavelry({ project: { ...structuredClone(FX.project), progress: 50 } }); withRavelry(same);
-  const r = await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50 });
+  const r = await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50 }));
   assert.deepEqual(r.body, { status: "same", ravelry_progress: 50, percent: 50 });
   assert.equal(same.calls.filter((c) => c.method === "POST").length, 0);
 });
 await test("Send: the sheet's number is re-checked on the server (409 changed, no Ravelry call); Finished only when every part is; a picked status sends its id from Ravelry's list", async () => {
   setEnv(ENV);
   const fake = fakeRavelry(); withRavelry(fake);
-  const changed = await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 40 });
+  const changed = await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 40 }));
   assert.deepEqual([changed.status, changed.body.reason, changed.body.percent], [409, "changed", 50]);
   assert.equal(fake.calls.length, 0);
-  assert.equal((await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50, status: "finished" })).body.reason, "not_finished");
-  assert.equal((await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50, status: "done" })).status, 400);
-  assert.equal((await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50, extra: 1 })).status, 400);
-  const r = await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50, status: "in_progress" });
+  assert.equal((await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50, status: "finished" }))).body.reason, "not_finished");
+  assert.equal((await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50, status: "done" }))).status, 400);
+  assert.equal((await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50, extra: 1 }))).status, 400);
+  const r = await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50, status: "in_progress" }));
   assert.equal(r.body.status, "sent");
   const post = fake.calls.find((c) => c.method === "POST" && c.path.endsWith("900005.json"));
   assert.deepEqual(JSON.parse(new URLSearchParams(post.body).get("data")), { progress: 50, project_status_id: 1 });
@@ -561,9 +575,9 @@ await test("Send: the sheet's number is re-checked on the server (409 changed, n
   // All parts finished: 100% only with Finished (2), else 99.
   const doneDb = linkedDb({ task_checklist_items: [1, 2, 3, 4].map((n) => ({ ...item(PART1, n, true, 30), user_id: UID, task_id: "t1", sort_order: n })) });
   const fin = fakeRavelry(); withRavelry(fin);
-  assert.equal((await call(sendRoute.POST, doneDb, "send", "POST", { expected_percent: 100, status: "keep" })).body.percent, 99);
+  assert.equal((await call(sendRoute.POST, doneDb, "send", "POST", sendBody({ expected_percent: 100, status: "keep" }))).body.percent, 99);
   const fin2 = fakeRavelry(); withRavelry(fin2);
-  const f = await call(sendRoute.POST, doneDb, "send", "POST", { expected_percent: 100, status: "finished" });
+  const f = await call(sendRoute.POST, doneDb, "send", "POST", sendBody({ expected_percent: 100, status: "finished" }));
   assert.deepEqual([f.body.status, f.body.percent], ["sent", 100]);
   assert.deepEqual(JSON.parse(new URLSearchParams(fin2.calls.find((c) => c.method === "POST" && c.path.endsWith("900005.json")).body).get("data")), { progress: 100, project_status_id: 2 });
 });
@@ -571,7 +585,7 @@ await test("Send failures: 429 → \"Ravelry didn't answer. Nothing changed.\" (
   setEnv(ENV);
   const reply = (status) => new Response("{}", { status });
   let fake = fakeRavelry({ fail: { "POST /projects/testknitter/900005.json": reply(429) } }); withRavelry(fake);
-  let r = await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50 });
+  let r = await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50 }));
   assert.deepEqual([r.status, r.body.reason, r.body.error], [503, "busy", "Ravelry didn't answer. Nothing changed."]);
   assert.equal(fake.calls.at(-1).method, "POST", "no re-read after a 429");
   for (const [status, code, reason, text] of [[401, 502, "key", "Ravelry didn't accept the key. Check it in Vercel."], [403, 502, "key", "Ravelry didn't accept the key. Check it in Vercel."], [404, 404, "gone", "That Ravelry project is gone. Link another?"]]) {
@@ -581,21 +595,21 @@ await test("Send failures: 429 → \"Ravelry didn't answer. Nothing changed.\" (
   }
   // A 503 on the POST that didn't save: re-read once, nothing moved → "Nothing changed" with Retry.
   fake = fakeRavelry({ fail: { "POST /projects/testknitter/900005.json": reply(503) } }); withRavelry(fake);
-  r = await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50 });
+  r = await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50 }));
   assert.deepEqual([r.status, r.body.reason], [503, "busy"]);
   assert.equal(fake.calls.at(-1).method, "GET");
   // A timeout on the POST that DID save: the re-read shows it, so it is reported as sent (and compared).
   const saved = fakeRavelry({ fail: { "POST /projects/testknitter/900005.json": async () => { saved.project.progress = 50; return reply(504); } } }); withRavelry(saved);
-  r = await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50 });
+  r = await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50 }));
   assert.deepEqual([r.status, r.body.status, r.body.ravelry_progress], [200, "sent", 50]);
   // ...and when even the re-read fails, it says it couldn't check.
   const dark = fakeRavelry({ fail: { "POST /projects/testknitter/900005.json": reply(500), "GET /projects/testknitter/900005.json": (c, n) => (n > 1 ? reply(500) : null) } }); withRavelry(dark);
-  r = await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50 });
-  assert.deepEqual([r.status, r.body.reason], [503, "unknown"]);
-  assert.match(r.body.error, /couldn't check it/);
+  r = await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50 }));
+  // FR1: after a write that may have landed, a failed check is "unconfirmed", never "nothing changed".
+  assert.deepEqual([r.status, r.body.status], [200, "unconfirmed"]);
   // Sent but the bar didn't move: "mismatch", never success.
   const stuck = fakeRavelry({ onUpdate: (cur) => cur }); withRavelry(stuck);
-  r = await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50 });
+  r = await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50 }));
   assert.deepEqual([r.body.status, r.body.ravelry_progress], ["mismatch", null]);
 });
 await test("Send: no copy, no send (a failed note insert stops it before the POST); a second tap while one runs is refused; no secret in any reply or log", async () => {
@@ -603,21 +617,155 @@ await test("Send: no copy, no send (a failed note insert stops it before the POS
   quietErrors.length = 0;
   const fake = fakeRavelry(); withRavelry(fake);
   const db = linkedDb(); db.failOn.add("insert notes");
-  const r = await quiet(() => call(sendRoute.POST, db, "send", "POST", { expected_percent: 50 }));
+  const r = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ expected_percent: 50 })));
   assert.deepEqual([r.status, r.body.reason], [500, "copy_failed"]);
   assert.equal(fake.calls.filter((c) => c.method === "POST").length, 0);
   // Double tap: the first send is held inside Ravelry's GET while the second arrives.
   let release; const gate = new Promise((resolve) => { release = resolve; });
   const slow = fakeRavelry({ fail: { "GET /projects/testknitter/900005.json": async (c, n) => { if (n === 1) await gate; return null; } } }); withRavelry(slow);
-  const first = call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50 });
+  const first = call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50 }));
   await new Promise((resolve) => setTimeout(resolve, 20));
-  const second = await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50 });
+  const second = await call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ expected_percent: 50 }));
   assert.deepEqual([second.status, second.body.reason], [409, "in_flight"]);
   release();
   assert.equal((await first).body.status, "sent");
   assert.equal(slow.calls.filter((c) => c.method === "POST").length, 1, "one POST for two taps");
   for (const line of quietErrors) assert.doesNotMatch(line, /SECRET|Basic /);
   assert.doesNotMatch(JSON.stringify(r.body) + JSON.stringify(second.body), /SECRET/);
+});
+
+// ── Fix round 1 (Fable 6c80974f + Codex F2/F4/F5/F6/F8/F9): each fails on 0c69a9b ──────────────────────────────
+const posts = (fake) => fake.calls.filter((c) => c.method === "POST" && /\/projects\/testknitter\/\d+\.json$/.test(c.path)).length;
+const wipeNotes = (cur, data) => ({ ...cur, ...data, notes: null, private_notes: null });
+const noted = () => ({ ...structuredClone(FX.project), notes: "Long tail cast on.", private_notes: "Gift", progress: 10 });
+await test("FR1-1a (Fable P-A): the update answers 2xx with nothing Baseline can read → it still checks Ravelry and names the wiped notes; never \"nothing changed\"", async () => {
+  setEnv(ENV);
+  const fake = fakeRavelry({ project: noted(), onUpdate: wipeNotes, afterUpdate: () => new Response(null, { status: 204 }) }); withRavelry(fake);
+  const db = linkedDb();
+  const r = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr1aaaaaa" })));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual([r.body.status, r.body.ravelry_progress], ["sent", 50]);
+  assert.ok(r.body.changed.some((f) => f.key === "notes"), "the wiped notes are named");
+  assert.equal(db.tables.notes[0].status, "active");
+});
+await test("FR1-1b (Fable P-B / Codex F5): the update lands, the check read fails twice → \"unconfirmed\" with the copy on the project; the next tap checks the copy (names the wiped notes), sends nothing", async () => {
+  setEnv(ENV);
+  let posted = false;
+  const fake = fakeRavelry({ project: noted(), onUpdate: (cur, data) => { posted = true; return wipeNotes(cur, data); },
+    fail: { "GET /projects/testknitter/900005.json": (c, n) => (posted && n <= 3 ? new Response("busy", { status: 503 }) : null) } });
+  withRavelry(fake);
+  const db = linkedDb();
+  const r1 = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr1bbbbb1" })));
+  assert.equal(r1.status, 200, JSON.stringify(r1.body));
+  assert.equal(r1.body.status, "unconfirmed");
+  assert.notEqual(r1.body.error, "Ravelry didn't answer. Nothing changed.");
+  assert.equal(db.tables.notes[0].status, "active", "the copy shows on the project's notes");
+  assert.match(db.tables.notes[0].title, / · not checked yet$/);
+  assert.equal(r1.body.copy_note_id, db.tables.notes[0].id);
+  // Check again (a new key): Ravelry now shows 50, but it is NOT "already shows": the copy is compared first.
+  const r2 = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr1bbbbb2" })));
+  assert.equal(r2.body.status, "checked", JSON.stringify(r2.body));
+  assert.deepEqual([r2.body.sent_percent, r2.body.ravelry_progress], [50, 50]);
+  assert.deepEqual(r2.body.changed.map((f) => f.key), ["notes", "private_notes"]);
+  assert.equal(posts(fake), 1, "checking never sends again");
+  assert.doesNotMatch(db.tables.notes[0].title, /not checked yet/, "checked now");
+  assert.equal(db.tables.notes[0].status, "active");
+  // The tap after that is an ordinary send again ("already shows").
+  assert.equal((await call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr1bbbbb3" }))).body.status, "same");
+});
+await test("FR1-1c (Fable P-B2): the first check read gets a 429 → one more try, then the compare runs and names the wiped notes", async () => {
+  setEnv(ENV);
+  let posted = false, once = false;
+  const fake = fakeRavelry({ project: noted(), onUpdate: (cur, data) => { posted = true; return wipeNotes(cur, data); },
+    fail: { "GET /projects/testknitter/900005.json": () => { if (posted && !once) { once = true; return new Response("slow down", { status: 429 }); } return null; } } });
+  withRavelry(fake);
+  const r = await quiet(() => call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ key: "fr1ccccc1" })));
+  assert.equal(r.body.status, "sent", JSON.stringify(r.body));
+  assert.ok(r.body.changed.some((f) => f.key === "notes"));
+});
+await test("FR1-1d (Fable P-C / Codex F5): the update times out but saved; the single project never carries the bar → the list is read after the write, so it is \"sent\", not \"nothing changed\"", async () => {
+  setEnv(ENV);
+  let listBar = 10;
+  const fake = fakeRavelry({ project: { ...structuredClone(FX.project), progress: null }, listProgress: () => listBar,
+    onUpdate: (cur, data) => { listBar = data.progress; return cur; },
+    fail: { "POST /projects/testknitter/900005.json": async (c) => { const data = JSON.parse(new URLSearchParams(c.body).get("data")); listBar = data.progress; return null; } } });
+  // The POST is applied (list moves) but its answer never comes.
+  const inner = fake.fetcher;
+  http.setRavelryFetchForTests(async (url, init = {}) => { const res = await inner(url, init); if ((init.method ?? "GET") === "POST" && /900005\.json$/.test(url)) throw new TypeError("socket hang up"); return res; });
+  service.clearRavelryCaches();
+  const r = await quiet(() => call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ key: "fr1ddddd1" })));
+  assert.notEqual(r.body.error, "Ravelry didn't answer. Nothing changed.");
+  assert.deepEqual([r.status, r.body.status, r.body.ravelry_progress], [200, "sent", 50]);
+});
+await test("FR1-2 (Fable P-D / Codex F4): success comes from the check read, never the update's echo (single read null, list still 10, echo 50 → mismatch)", async () => {
+  setEnv(ENV);
+  const fake = fakeRavelry({ project: { ...structuredClone(FX.project), progress: null }, listProgress: () => 10,
+    onUpdate: (cur) => cur, afterUpdate: (cur) => new Response(JSON.stringify({ project: { ...cur, progress: 50 } }), { status: 200 }) });
+  withRavelry(fake);
+  const r = await quiet(() => call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ key: "fr1eeeee1" })));
+  assert.deepEqual([r.body.status, r.body.ravelry_progress], ["mismatch", 10]);
+  const afterPost = fake.calls.slice(fake.calls.findIndex((c) => c.method === "POST" && c.path.endsWith("900005.json")) + 1);
+  assert.ok(afterPost.some((c) => c.path.endsWith("/list.json")), "the list is read again after the write");
+});
+await test("FR1-3a (Fable P-E / Codex F6): a picked status Ravelry didn't apply is not success: mismatch, naming the status it still has", async () => {
+  setEnv(ENV);
+  const fake = fakeRavelry({ project: { ...structuredClone(FX.project), progress: 10, project_status_id: 3, status_name: "Hibernating" }, onUpdate: (cur, data) => ({ ...cur, progress: data.progress }) });
+  withRavelry(fake);
+  const r = await quiet(() => call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ status: "in_progress", key: "fr1fffff1" })));
+  assert.equal(r.body.status, "mismatch", JSON.stringify(r.body));
+  assert.equal(r.body.status_not_applied, "Hibernating");
+});
+await test("FR1-3b (Fable P-S / Codex F6): with Finished, only an EMPTY finish date may become set; an erased or changed date is named; yarn packs are compared by content", () => {
+  assert.ok(send.changedFields({ completed: "2025/12/24", completed_day_set: true }, { completed: null, completed_day_set: false }, pick(2, true)).length > 0, "erased date");
+  assert.ok(send.changedFields({ completed: "2025/12/24" }, { completed: "2026/12/02" }, pick(2, true)).some((f) => f.key === "completed"), "changed date");
+  assert.deepEqual(send.changedFields({ completed: null, project_status_id: 1 }, { completed: "2026/12/02", completed_day_set: true, project_status_id: 2 }, pick(2, true)), [], "empty → set with Finished is expected");
+  assert.deepEqual(send.changedFields({ project_status_id: 1 }, { project_status_id: 3 }, pick(2, true)).map((f) => f.key), ["project_status_id"], "another status than the picked one");
+  const packs = send.changedFields({ packs: [{ id: 7, colorway: "Blue", skeins: "2" }] }, { packs: [{ id: 7, colorway: "Red", skeins: "0" }] }, pick(null));
+  assert.deepEqual(packs.map((f) => f.key), ["packs"], "same id, other contents");
+  assert.deepEqual(send.changedFields({ packs: [{ id: 1, colorway: "A" }, { id: 2, colorway: "B" }] }, { packs: [{ id: 2, colorway: "B" }, { id: 1, colorway: "A" }] }, pick(null)), [], "order doesn't count");
+});
+await test("FR1-4 (Fable P-R / Codex F2): the send is bound to the link and Ravelry project the sheet showed; relinked or a part link gone → 409 before any Ravelry call", async () => {
+  setEnv(ENV);
+  const other = { ...structuredClone(FX.project), id: 900099, permalink: "other-project", name: "OTHER", progress: 10 };
+  const fake = fakeRavelry({ project: other, list: [{ ...structuredClone(FX.list[0]), id: 900099, progress: 10 }] }); withRavelry(fake);
+  const relinked = fakeDb({ craft_links: [{ id: "link-new", user_id: UID, project_id: PROJECT, part_id: null, kind: "ravelry", title: "OTHER", url: "https://www.ravelry.com/projects/testknitter/other-project#id=900099", sort_order: 0, created_at: "2026-12-02T00:00:00Z" }] });
+  const r = await quiet(() => call(sendRoute.POST, relinked, "send", "POST", sendBody({ key: "fr1ggggg1" })));
+  assert.deepEqual([r.status, r.body.reason], [409, "link_changed"], JSON.stringify(r.body));
+  assert.equal(fake.calls.length, 0, "no Ravelry call at all");
+  // Same link row id but it now points at another Ravelry project.
+  const repointed = linkedDb(); repointed.tables.craft_links[0].url = "https://www.ravelry.com/projects/testknitter/other-project#id=900099";
+  assert.equal((await quiet(() => call(sendRoute.POST, repointed, "send", "POST", sendBody({ key: "fr1ggggg2" })))).body.reason, "link_changed");
+  // The sheet showed a part link (Mitten 2); it was unlinked, so the whole-project link would be used: refused.
+  const partDb = linkedDb({ craft_parts: [{ ...part(PART1, "Mitten 1", 4), project_id: PROJECT, user_id: UID }, { ...part(PART2, "Mitten 2", 4, { sort: 1 }), project_id: PROJECT, user_id: UID }] });
+  const p = await quiet(() => call(sendRoute.POST, partDb, "send", "POST", sendBody({ part_id: PART2, link_id: "link-part-gone", key: "fr1ggggg3" })));
+  assert.deepEqual([p.status, p.body.reason], [409, "link_changed"]);
+  assert.equal(posts(fake), 0);
+  if (!BASE) {
+    // The preview hands the sheet what it binds to.
+    withRavelry(fakeRavelry());
+    const pv = await call(sendRoute.GET, linkedDb(), "send", "GET");
+    assert.deepEqual([pv.body.link_id, pv.body.part_id, pv.body.ravelry_id], ["link-p", null, 900005]);
+  }
+});
+await test("FR1-5 (Codex F8): the 10 s deadline covers the body: headers on time, a stalled body → busy, and the request is aborted", async () => {
+  let aborted = false;
+  const stall = async (url, init) => {
+    init.signal.addEventListener("abort", () => { aborted = true; });
+    return { ok: true, status: 200, body: { cancel: async () => {} }, json: () => new Promise((resolve) => setTimeout(() => resolve({ project: { id: 1 } }), 200)) };
+  };
+  const c = client.createRavelryClient(CONFIG, stall, 20);
+  const started = Date.now();
+  await assert.rejects(c.getProject("x"), (e) => e instanceof client.RavelryError && e.kind === "busy");
+  assert.ok(Date.now() - started < 150, "gave up at the deadline, not when the body arrived");
+  assert.ok(aborted);
+});
+await test("FR1-6 (Codex F9): a pasted link with a broken % escape is the plain \"isn't a Ravelry project link\", not a 500", async () => {
+  assert.deepEqual(imp.parseRavelryProjectUrl("https://www.ravelry.com/projects/testknitter/%", "testknitter"), { ok: false, reason: "bad_link" });
+  setEnv(ENV);
+  const fake = fakeRavelry(); withRavelry(fake);
+  const r = await quiet(() => call(linkRoute.GET, fakeDb(), `link?url=${encodeURIComponent("https://www.ravelry.com/projects/testknitter/%E0%A4%A")}`, "GET"));
+  assert.deepEqual([r.status, r.body.reason], [400, "bad_link"]);
+  assert.equal(fake.calls.length, 0);
 });
 
 // ── Screens ──────────────────────────────────────────────────────────────────
@@ -669,6 +817,12 @@ await test("Screens: the card names the pattern, designer, yarn (typed yarn mark
   assert.equal(ui.sendResultText({ status: "sent", percent: 42, ravelry_progress: 42 }), "Ravelry now shows 42%.");
   assert.equal(ui.sendResultText({ status: "mismatch", percent: 42, ravelry_progress: 31 }), "Sent, but Ravelry still shows 31%. Check on Ravelry.");
   assert.equal(ui.sendResultText({ status: "same", percent: 42, ravelry_progress: 42 }), "Ravelry already shows 42%. Nothing was sent.");
+  // FR1: the words after a write that may have landed, a check of an earlier send, and a status that didn't change.
+  assert.equal(ui.sendResultText({ status: "unconfirmed", percent: 42 }), "Sent, but Baseline couldn't confirm. Check on Ravelry.");
+  assert.equal(ui.sendResultText({ status: "checked", percent: 42, sent_percent: 42, ravelry_progress: 42 }), "Checked the earlier send: Ravelry shows 42%.");
+  assert.equal(ui.sendResultText({ status: "checked", percent: 45, sent_percent: 42, ravelry_progress: 31 }), "Checked the earlier send of 42%: Ravelry shows 31%.");
+  assert.equal(ui.sendResultText({ status: "mismatch", percent: 42, ravelry_progress: 42, status_not_applied: "Hibernating" }), "Sent, but the status didn't change on Ravelry. The status is still Hibernating. Check on Ravelry.");
+  for (const status of ["unconfirmed", "checked", "mismatch"]) assert.doesNotMatch(ui.sendResultText({ status, percent: 1, sent_percent: 1, ravelry_progress: 2 }), /Nothing changed/);
   assert.equal(words.SEND_SMALL_PRINT, "Only the progress bar (and status if you pick one) changes. Your Ravelry notes, yarn and photos are not touched.");
 });
 await test("Screens: the client call turns a dropped connection into \"Ravelry didn't answer\" with Retry, and a refusal into its plain words", async () => {
