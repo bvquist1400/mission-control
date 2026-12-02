@@ -386,7 +386,6 @@ const req = (db, path, method = "GET", body, { user = UID, source = "session" } 
   writeInternalAuthContext(r, { supabase: db, userId: user, user: { id: user }, authSource: source });
   return r;
 };
-const ctx = { params: Promise.resolve({ projectId: PROJECT }) };
 async function call(handler, db, path, method, body, opts) { const res = await handler(req(db, path, method, body, opts), { params: Promise.resolve({ projectId: PROJECT }) }); return { status: res.status, body: await res.json().catch(() => null) }; }
 function withRavelry(fake) { http.setRavelryFetchForTests(fake.fetcher); service.clearRavelryCaches(); }
 const linkedDb = (extra = {}) => fakeDb({
@@ -586,7 +585,7 @@ await test("Send failures: 429 → \"Ravelry didn't answer. Nothing changed.\" (
   assert.deepEqual([r.status, r.body.reason], [503, "busy"]);
   assert.equal(fake.calls.at(-1).method, "GET");
   // A timeout on the POST that DID save: the re-read shows it, so it is reported as sent (and compared).
-  const saved = fakeRavelry({ fail: { "POST /projects/testknitter/900005.json": async (c) => { saved.project.progress = 50; return reply(504); } } }); withRavelry(saved);
+  const saved = fakeRavelry({ fail: { "POST /projects/testknitter/900005.json": async () => { saved.project.progress = 50; return reply(504); } } }); withRavelry(saved);
   r = await call(sendRoute.POST, linkedDb(), "send", "POST", { expected_percent: 50 });
   assert.deepEqual([r.status, r.body.status, r.body.ravelry_progress], [200, "sent", 50]);
   // ...and when even the re-read fails, it says it couldn't check.
