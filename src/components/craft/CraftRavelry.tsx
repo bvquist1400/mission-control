@@ -49,7 +49,7 @@ export function RavelryLine({ state, view, lastSend, onLink, onSend, onCard }: {
 }) {
   if (!state) return null;
   const link = linkForPart(state, view.active_part?.id ?? null);
-  if (!state.available && !link) return <p className="rv-line" data-off=""><b>Ravelry</b><span>{RAVELRY_WORDS.not_set_up}</span></p>;
+  if (!state.available && !link) return <p className="rv-line" data-off="" aria-label={RAVELRY_WORDS.not_set_up}><b>Ravelry</b><span>isn&apos;t set up</span></p>;
   if (!link) {
     return <p className="rv-line"><b>Ravelry</b><span>not linked</span><button type="button" className="rv-go" onClick={onLink}>Link project</button></p>;
   }
@@ -63,7 +63,7 @@ export function RavelryLine({ state, view, lastSend, onLink, onSend, onCard }: {
         : <span><span className="rv-pct">{here === null ? "–" : `${here}%`}</span> here</span>}
       {link.part_id && <span>· {view.parts.find((part) => part.id === link.part_id)?.name ?? "one part"}</span>}
       {state.available ? (!sentHere || sentHere.percent !== here) && here !== null && <button type="button" className="rv-go" onClick={onSend}>Send</button>
-        : <span>· {RAVELRY_WORDS.not_set_up}</span>}
+        : <span>· isn&apos;t set up</span>}
       <button type="button" className="rv-go rv-card-open" onClick={onCard}>Pattern &amp; yarn</button>
     </p>
   );
@@ -301,7 +301,9 @@ function ImportPreview({ data, view }: { data: Preview; view: CraftView }) {
       <div className="rv-card">
         <div>
           <p className="rv-k">Pattern</p>
-          {plan.pattern ? <><p className="rv-v">{plan.pattern.name}</p><p className="rv-s">{[plan.pattern.designer, plan.pattern.free ? "free" : null].filter(Boolean).join(" · ") || "Designer not listed"}</p></>
+          {plan.pattern ? <><p className="rv-v">{plan.pattern.name}</p><p className="rv-s">{plan.pattern.url
+            ? [plan.pattern.designer, plan.pattern.free ? "free" : null].filter(Boolean).join(" · ") || "Designer not listed"
+            : "Not a Ravelry pattern page, so no pattern link is saved."}</p></>
             : <p className="rv-s">No Ravelry pattern on this project.</p>}
         </div>
         <div>
@@ -388,7 +390,8 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
         {read.error && <p className="craft-sheet-error" role="alert">{read.error}</p>}
         {read.data && (
           <div className="rv-pair">
-            <div className="rv-from"><p className="rv-k">Ravelry now</p><p className="rv-big">{ravelryPercentText(ravelryNow)}</p>{read.data.ravelry.status_name && <p className="rv-s">{read.data.ravelry.status_name}</p>}</div>
+            <div className="rv-from"><p className="rv-k">Ravelry now</p><p className="rv-big">{ravelryNow ?? 0}%</p>
+              <p className="rv-s">{[ravelryNow === null ? "not set" : null, read.data.ravelry.status_name].filter(Boolean).join(" · ")}</p></div>
             <span className="rv-arrow" aria-hidden="true">→</span>
             <div><p className="rv-k">Will show</p><p className="rv-big">{percent === null ? "–" : `${percent}%`}</p>{status !== "keep" && <p className="rv-s">{status === "finished" ? "Finished" : "In progress"}</p>}</div>
           </div>
@@ -396,7 +399,7 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
         {percent !== null && <div className="rv-bar" aria-hidden="true"><i style={{ width: `${percent}%` }} />{ravelryNow !== null && <b style={{ left: `${Math.min(100, ravelryNow)}%` }} />}</div>}
         {here.parts.length > 1 && <ul className="rv-parts" aria-label="By part">{here.parts.map((part) => <li key={part.part_id}><span>{part.name}</span><span>{partProgressText(part, here.by, word)}</span></li>)}</ul>}
         <p className="craft-sheet-hint">{here.percent === null ? `No ${word}s to count yet.` : progressBasisText(here, word)}</p>
-        <div className="craft-field">
+        {!result && <div className="craft-field">
           <p className="rv-k">Status{read.data?.ravelry.status_name ? ` · Ravelry: ${read.data.ravelry.status_name}` : ""}</p>
           <div className="craft-toggle" role="group" aria-label="Status">
             <Button type="button" variant="toggle" size="sm" active={status === "keep"} onClick={() => setStatus("keep")}>Leave as is</Button>
@@ -406,12 +409,13 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
           {here.all_finished
             ? <p className="craft-sheet-hint">Every part is finished. Pick Finished to send 100%.</p>
             : <p className="craft-sheet-hint">Finished turns on once every part is finished. Until then the % stops at 99.</p>}
-        </div>
-        {lowers && !result && <p className="craft-sheet-warn" role="status">Sending lowers Ravelry from {ravelryNow}% to {percent}%. Did you move the bar on Ravelry yourself, or rip back {word}s here?</p>}
-        {same && !result && <p className="craft-sheet-preview" role="status">Ravelry already shows {percent}%. Nothing to send.</p>}
+        </div>}
         {result && <SendOutcome result={result} url={read.data?.ravelry.url ?? link.project.url} />}
         <div className="craft-sheet-foot">
-          <p className="craft-sheet-preview">{SEND_SMALL_PRINT}</p>
+          {result ? <p className={result.status === "sent" && !result.changed?.length ? "craft-sheet-preview" : "craft-sheet-warn"} role="status">{sendResultText(result)}{result.changed?.length ? " Ravelry changed more than the bar: see above." : ""}</p>
+            : lowers ? <p className="craft-sheet-warn" role="status">Sending lowers Ravelry from {ravelryNow}% to {percent}%. Did you move the bar on Ravelry yourself, or rip back {word}s here?</p>
+            : same ? <p className="craft-sheet-preview" role="status">Ravelry already shows {percent}%. Nothing to send.</p>
+            : <p className="craft-sheet-preview">{SEND_SMALL_PRINT}</p>}
           {state.error && <p className="craft-sheet-error" role="alert">{state.error}</p>}
           <div className="craft-sheet-actions">
             <Button type="button" variant="secondary" size="lg" onClick={onClose} disabled={state.busy}>{result ? "Close" : lowers ? "Keep Ravelry's" : "Cancel"}</Button>
@@ -429,11 +433,13 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
 
 function SendOutcome({ result, url }: { result: SendResult; url: string }) {
   const changed = result.changed ?? [];
+  const alarm = useRef<HTMLDivElement>(null);
+  // The warning is the most important thing on the sheet: bring it into view (a phone shows the top of the sheet).
+  useEffect(() => { alarm.current?.scrollIntoView?.({ block: "start" }); }, []);
   return (
     <>
-      <p className={result.status === "sent" ? "craft-sheet-preview" : "craft-sheet-warn"} role="status">{sendResultText(result)}</p>
       {changed.length > 0 && (
-        <div className="rv-alarm" role="alert">
+        <div className="rv-alarm" role="alert" ref={alarm}>
           <h3>Ravelry changed more than the progress bar</h3>
           <p>Changed: <strong>{[...new Set(changed.map((field) => field.label))].join(", ")}</strong>. Check the project on Ravelry. Here is what it said before the send:</p>
           <ul>{changed.map((field) => (

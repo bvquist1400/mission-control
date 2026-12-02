@@ -97,7 +97,12 @@ export interface ImportPlan {
 export function patternYards(pattern: Json | null): number | null {
   if (!pattern) return null;
   const max = num(pattern.yardage_max), min = num(pattern.yardage);
-  return max ?? min ?? null;
+  if (max !== null || min !== null) return max ?? min;
+  // Only the text ("200 – 300 yards"): its largest number, when it is in yards.
+  const text = str(pattern.yardage_description);
+  if (!text || !/\byards?\b|\byds?\b/i.test(text)) return null;
+  const numbers = (text.replace(/(\d),(\d{3})/g, "$1$2").match(/\d+(?:\.\d+)?/g) ?? []).map(Number).filter((n) => n > 0 && n < 100_000);
+  return numbers.length ? Math.max(...numbers) : null;
 }
 
 export function buildImportPlan(project: Json, pattern: Json | null, username: string): ImportPlan {

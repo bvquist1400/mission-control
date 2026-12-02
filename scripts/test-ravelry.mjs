@@ -269,6 +269,10 @@ await test("Import yarn packs (from the docs; UNPROVEN on a real project): brand
   assert.equal(plan.gear, "US 7 / 4.5 mm · 18 sts × 24 rows = 4 in stockinette", "yardage sits on the yarn, not the needles line");
   const long = imp.buildImportPlan({ ...project, packs: [{ yarn_name: "Y".repeat(200), colorway: "C".repeat(80), dye_lot: "L", yarn_weight: { name: "W".repeat(40) } }] }, null, "testknitter");
   assert.ok(long.yarns[0].name.length <= 120 && long.yarns[0].color.length <= 60 && long.yarns[0].weight.length <= 30, "fits 071's craft_yarns checks");
+  assert.equal(imp.patternYards({ yardage_description: "200 – 300 yards" }), 300, "the text's top number when only the text is given");
+  assert.equal(imp.patternYards({ yardage_description: "1,250 yds" }), 1250);
+  assert.equal(imp.patternYards({ yardage_description: "400 meters" }), null, "not yards: left blank");
+  assert.equal(imp.patternYards({ yardage: 300, yardage_max: null, yardage_description: "999 yards" }), 300);
   const hook = imp.needleText({ hook: "H", metric: 5, pretty_metric: "5", crochet: true, knitting: false });
   assert.equal(hook, "H / 5 mm");
 });
@@ -633,7 +637,7 @@ const screenView = (ravelry) => ({ ...view([part(PART1, "Scarf", 4)], [1, 2, 3, 
 const linkedState = () => state.buildRavelryState(true, linkedDb().tables.craft_links, []);
 await test("Screens: the line reads \"isn't set up\" (no button), \"not linked · Link project\", or \"50% here · Send · Pattern & yarn\"; Pattern & yarn sits in the right column", () => {
   const off = renderToStaticMarkup(createElement(ui.RavelryLine, { state: { available: false, links: [], yarns: [] }, view: screenView(null), lastSend: null, onLink() {}, onSend() {}, onCard() {} }));
-  assert.match(off, /Ravelry<\/b><span>Ravelry isn&#x27;t set up<\/span>/);
+  assert.match(off, /aria-label="Ravelry isn&#x27;t set up"><b>Ravelry<\/b><span>isn&#x27;t set up<\/span>/);
   assert.doesNotMatch(off, /<button/);
   const unlinked = renderToStaticMarkup(createElement(ui.RavelryLine, { state: { available: true, links: [], yarns: [] }, view: screenView(null), lastSend: null, onLink() {}, onSend() {}, onCard() {} }));
   assert.match(unlinked, /not linked<\/span><button type="button" class="rv-go">Link project<\/button>/);
