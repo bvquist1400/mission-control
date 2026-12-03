@@ -1054,6 +1054,76 @@ await test("FR3-4 (Codex FR2-F2): reopening while a send is pending, an unreadab
   }
 });
 
+// ── Fix round 4 (Codex FR3-F1, FR3-F2): each fails on 91fe2ba ───────────────────────────────────────────────────
+await test("FR4-1 (Codex FR3-F1): a list entry whose progress is unreadable (a string, {}, false, a missing key) is unknown: the lost-reply send stays unconfirmed, the marker stays, never \"Nothing changed\"", async () => {
+  setEnv(ENV);
+  const variants = [["a string", { progress: "unreadable" }], ["{}", { progress: {} }], ["false", { progress: false }], ["missing key", {}]];
+  const failedVariants = [];
+  for (const [name, entryProgress] of variants) try {
+    let posted = false;
+    const fake = fakeRavelry({ project: notSet(), onUpdate: (cur) => { posted = true; return cur; } }); // single reads keep progress null
+    const inner = fake.fetcher;
+    http.setRavelryFetchForTests(async (url, init = {}) => {
+      const method = init.method ?? "GET", path = new URL(url).pathname;
+      if (method === "POST" && path.endsWith("/900005.json")) { await inner(url, init); throw new TypeError("socket hang up"); } // saved, reply lost
+      if (method === "GET" && path.endsWith("/list.json") && posted) {
+        fake.calls.push({ method, path });
+        const entry = { ...structuredClone(FX.list.find((e) => e.id === 900005)) };
+        delete entry.progress;
+        return new Response(JSON.stringify({ projects: [{ ...entry, ...entryProgress }] }), { status: 200 });
+      }
+      return inner(url, init);
+    });
+    service.clearRavelryCaches();
+    const db = linkedDb();
+    const r = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr4aaaaa1" })));
+    assert.notEqual(r.body.error, "Ravelry didn't answer. Nothing changed.", name);
+    assert.deepEqual([r.status, r.body.status], [200, "unconfirmed"], `${name}: ${JSON.stringify(r.body)}`);
+    assert.match(db.tables.notes[0].title, / · not checked yet$/, `${name}: the marker stays`);
+    assert.equal(db.tables.notes[0].status, "active", name);
+    assert.equal(posts(fake), 1, name);
+  } catch (e) { failedVariants.push(`${name}: ${e.message.split("\n")[0]}`); }
+  assert.deepEqual(failedVariants, [], "every variant stays unconfirmed");
+});
+await test("FR4-2 (Codex FR3-F2): on reopen with a send pending, a project record that isn't one ({project:[]}, {project:{}}, {project:[]} + an HTML list, another project's id) keeps the pending state from the stored link and Check again; no write, the marker stays, never \"Nothing changed\"", async () => {
+  setEnv(ENV);
+  const reply = (body, status = 200) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+  const variants = [
+    ["{project:[]}", { "GET /projects/testknitter/900005.json": () => reply({ project: [] }) }],
+    ["{project:{}}", { "GET /projects/testknitter/900005.json": () => reply({ project: {} }) }],
+    ["{project:[]} + HTML list", { "GET /projects/testknitter/900005.json": () => reply({ project: [] }), "GET /projects/testknitter/list.json": () => reply("<html>", 200) }],
+    ["another project's id", { "GET /projects/testknitter/900005.json": () => reply({ project: { ...noted(), id: 900099 } }) }],
+  ];
+  const failedVariants = [];
+  for (const [name, bad] of variants) try {
+    let phase = "send", posted = false;
+    const fail = {};
+    for (const [route, f] of Object.entries(bad)) fail[route] = (c) => (phase === "reopen" ? f(c) : null);
+    const onProject = fail["GET /projects/testknitter/900005.json"];
+    fail["GET /projects/testknitter/900005.json"] = (c) => (posted && phase === "send" ? reply("busy", 503) : onProject(c));
+    const fake = fakeRavelry({ project: noted(), onUpdate: (cur, data) => { posted = true; return wipeNotes(cur, data); }, fail });
+    withRavelry(fake);
+    const db = linkedDb();
+    assert.equal((await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr4bbbbb1" })))).body.status, "unconfirmed", name);
+    phase = "reopen";
+    const pv = await quiet(() => call(sendRoute.GET, db, "send", "GET"));
+    assert.equal(pv.status, 200, `${name}: ${JSON.stringify(pv.body)}`);
+    assert.deepEqual([pv.body.pending?.copy_note_id, pv.body.pending?.sent_percent, pv.body.ravelry_id, pv.body.ravelry.unreadable], [db.tables.notes[0].id, 50, 900005, true], name);
+    assert.doesNotMatch(JSON.stringify(pv.body), /Nothing changed/, name);
+    const sheet = await renderSheetWith(screenView(linkedState()), pv.body);
+    assert.match(sheet, />Check again</, name);
+    assert.doesNotMatch(sheet, /Nothing changed|>Send 50%</, name);
+    assert.match(db.tables.notes[0].title, / · not checked yet$/, `${name}: the marker stays`);
+    assert.equal(posts(fake), 1, `${name}: no write on reopen`);
+  } catch (e) { failedVariants.push(`${name}: ${e.message.split("\n")[0]}`); }
+  assert.deepEqual(failedVariants, [], "every variant keeps the pending state");
+  // A malformed record is an unreadable read at the client too.
+  for (const body of [{ project: [] }, { project: {} }, { project: { id: "900005" } }, { project: { id: 0 } }]) {
+    await assert.rejects(client.createRavelryClient(CONFIG, async () => new Response(JSON.stringify(body), { status: 200 })).getProject(900005), (e) => e.kind === "bad_reply", JSON.stringify(body));
+  }
+  await assert.rejects(client.createRavelryClient(CONFIG, async () => new Response(JSON.stringify({ project: { id: 7 } }), { status: 200 })).getProject(900005), (e) => e.kind === "bad_reply", "another id");
+});
+
 http.setRavelryFetchForTests(null);
 assert.deepEqual(strayFetches, [], "nothing reached the network");
 console.log(`Ravelry: ${passed} passed, ${failed} failed`);
