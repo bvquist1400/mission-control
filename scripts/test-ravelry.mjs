@@ -888,11 +888,11 @@ await test("FR2-2 (Codex R2): a reopened sheet still knows: the preview carries 
   assert.equal(pv.status, 200, JSON.stringify(pv.body));
   assert.deepEqual([pv.body.ravelry.progress, pv.body.here.percent], [50, 50]);
   assert.deepEqual(pv.body.pending, { copy_note_id: db.tables.notes[0].id, copy_note_title: db.tables.notes[0].title, sent_percent: 50 });
-  // While the Ravelry read still fails, the reopened sheet hears "couldn't confirm", not "Nothing changed".
+  // While the Ravelry read still fails, the reopened sheet keeps the pending send (FR3: a 200 preview with Check again).
   setPosted(true);
   const down = await quiet(() => call(sendRoute.GET, db, "send", "GET"));
-  assert.deepEqual([down.status, down.body.reason, down.body.error], [503, "unconfirmed", "Sent, but Baseline couldn't confirm. Check on Ravelry."]);
-  assert.equal(words.ravelryRetryable(down.body.reason), true);
+  assert.equal(down.status, 200, JSON.stringify(down.body));
+  assert.deepEqual([down.body.pending?.copy_note_id, down.body.ravelry.unreadable], [db.tables.notes[0].id, true]);
   // The sheet itself: rendered with that preview loaded, it shows the earlier send and Check again (Send is not offered).
   const v = screenView(linkedState());
   const sheet = await renderSheetWith(v, pv.body);
@@ -928,8 +928,7 @@ await test("FR2-4 (Opus P2): an unreadable answer from Baseline's send route (50
   assert.equal((await as(new Response(JSON.stringify({ error: "x", reason: "lower", ravelry_progress: 70 }), { status: 409 }))).kind, "lower");
   assert.deepEqual(await as(new Response(JSON.stringify({ error: "The Ravelry link changed…", reason: "link_changed" }), { status: 409 })), { kind: "refused", error: "The Ravelry link changed…", reason: "link_changed" });
   assert.equal((await as(new Response(JSON.stringify({ status: "sent", percent: 5, ravelry_progress: 5, changed: [] }), { status: 200 }))).kind, "result");
-  const vercel = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
-  assert.equal(vercel.functions["src/app/api/craft/[projectId]/ravelry/send/route.ts"]?.maxDuration, 90);
+  assert.equal(sendRoute.maxDuration, 90, "FR3: in the route file itself");
 });
 await test("FR2-5 (Opus P3): a missing bar proves nothing: an update that timed out with no bar anywhere afterwards is unconfirmed, and a missing bar is never \"already shows\"", async () => {
   setEnv(ENV);
@@ -944,6 +943,115 @@ await test("FR2-5 (Opus P3): a missing bar proves nothing: an update that timed 
   assert.notEqual(r.body.status, "same", "0% vs no bar is not 'already shows'");
   assert.notEqual(r.body.error, "Ravelry didn't answer. Nothing changed.");
   assert.equal(r.body.status, "unconfirmed", JSON.stringify(r.body));
+});
+
+// ── Fix round 3 (Opus FR2 regression + P3, Codex FR2-F1/F2): each fails on a8b6c0b ─────────────────────────────
+const notSet = (extra = {}) => ({ ...structuredClone(FX.project), progress: null, notes: "KEEP", ...extra }); // the 12/2 shape: null on the single read AND on its list entry
+await test("FR3-N-11 (Opus): a listed \"not set\" bar is a real value: the send goes, before = not set; a 503 that didn't save is proven \"Nothing changed\" and the next tap sends again; a 200 that leaves it unset is mismatch, never success", async () => {
+  setEnv(ENV);
+  // Happy path from "not set".
+  let fake = fakeRavelry({ project: notSet() }); withRavelry(fake);
+  const pv = await call(sendRoute.GET, linkedDb(), "send", "GET");
+  assert.deepEqual([pv.body.ravelry.progress, pv.body.pending], [null, null]);
+  const ok = await quiet(() => call(sendRoute.POST, linkedDb(), "send", "POST", sendBody({ key: "fr3aaaaa1" })));
+  assert.deepEqual([ok.body.status, ok.body.ravelry_progress], ["sent", 50], JSON.stringify(ok.body));
+  // 503, nothing saved, every read works: proven unchanged, then the next tap sends.
+  fake = fakeRavelry({ project: notSet(), fail: { "POST /projects/testknitter/900005.json": (c, n) => (n === 1 ? new Response("busy", { status: 503 }) : null) } }); withRavelry(fake);
+  const db = linkedDb();
+  const r1 = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr3aaaaa2" })));
+  assert.deepEqual([r1.status, r1.body.reason, r1.body.error], [503, "busy", "Ravelry didn't answer. Nothing changed."], JSON.stringify(r1.body));
+  assert.doesNotMatch(db.tables.notes[0].title, /not checked yet/, "the copy is settled");
+  const r2 = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr3aaaaa3" })));
+  assert.equal(r2.body.status, "sent", JSON.stringify(r2.body));
+  assert.equal(posts(fake), 2);
+  // 200 but Ravelry leaves the bar unset: mismatch "still shows not set", and the next tap may send again.
+  fake = fakeRavelry({ project: notSet(), onUpdate: (cur) => cur }); withRavelry(fake);
+  const db2 = linkedDb();
+  const m = await quiet(() => call(sendRoute.POST, db2, "send", "POST", sendBody({ key: "fr3aaaaa4" })));
+  assert.deepEqual([m.body.status, m.body.ravelry_progress], ["mismatch", null], JSON.stringify(m.body));
+  assert.equal(ui.sendResultText(m.body), "Sent, but Ravelry still shows not set. Check on Ravelry.");
+  assert.notEqual((await quiet(() => call(sendRoute.POST, db2, "send", "POST", sendBody({ key: "fr3aaaaa5" })))).body.status, "unconfirmed");
+  // A pending copy checked against "not set" settles ("checked"), and Send comes back.
+  let posted = false;
+  fake = fakeRavelry({ project: notSet(), onUpdate: (cur) => { posted = true; return cur; },
+    fail: { "GET /projects/testknitter/900005.json": () => (posted && !fake.settled ? new Response("busy", { status: 503 }) : null) } }); withRavelry(fake);
+  const db3 = linkedDb();
+  assert.equal((await quiet(() => call(sendRoute.POST, db3, "send", "POST", sendBody({ key: "fr3aaaaa6" })))).body.status, "unconfirmed");
+  fake.settled = true;
+  const c = await quiet(() => call(sendRoute.POST, db3, "send", "POST", sendBody({ key: "fr3aaaaa7" })));
+  assert.deepEqual([c.body.status, c.body.ravelry_progress], ["checked", null], JSON.stringify(c.body));
+  const pv3 = await call(sendRoute.GET, db3, "send", "GET");
+  assert.equal(pv3.body.pending, null, "nothing pending: Send is back");
+});
+await test("FR3-N-12 (Opus): a project missing from the list (no bar anywhere) is unknown: after the update it is \"unconfirmed\" and the next tap is a check (Check again), with one update", async () => {
+  setEnv(ENV);
+  const fake = fakeRavelry({ project: notSet(), list: [], onUpdate: (cur) => cur }); withRavelry(fake);
+  const db = linkedDb();
+  const r1 = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr3bbbbb1" })));
+  assert.equal(r1.body.status, "unconfirmed", JSON.stringify(r1.body));
+  const pv = await call(sendRoute.GET, db, "send", "GET");
+  assert.equal(pv.body.pending?.copy_note_id, db.tables.notes[0].id);
+  const sheet = await renderSheetWith(screenView(linkedState()), pv.body);
+  assert.match(sheet, />Check again</);
+  const r2 = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr3bbbbb2" })));
+  assert.equal(r2.body.status, "unconfirmed");
+  assert.equal(posts(fake), 1);
+});
+await test("FR3-2 (Opus P3): maxDuration 90 is set in the send route file itself, and vercel.json has no second, conflicting entry for it", () => {
+  assert.equal(sendRoute.maxDuration, 90);
+  assert.match(readFileSync(new URL("../src/app/api/craft/[projectId]/ravelry/send/route.ts", import.meta.url), "utf8"), /^export const maxDuration = 90;$/m);
+  const vercel = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  assert.ok(!Object.keys(vercel.functions ?? {}).some((key) => /ravelry/i.test(key)), "no glob entry for the Ravelry routes");
+});
+await test("FR3-3 (Codex FR2-F1): a yarn pack's total paid or its currency changing alone gives the loud warning (all 30 documented Pack fields)", async () => {
+  const pack = { id: 7, personal_name: "Wool", total_paid_currency: "USD", total_paid: 24.5 };
+  assert.deepEqual(send.changedFields({ packs: [pack] }, { packs: [{ ...pack, total_paid: null }] }, pick(null)).map((f) => f.key), ["packs"]);
+  assert.deepEqual(send.changedFields({ packs: [pack] }, { packs: [{ ...pack, total_paid_currency: null }] }, pick(null)).map((f) => f.key), ["packs"]);
+  setEnv(ENV);
+  for (const [field, value] of [["total_paid", 30], ["total_paid_currency", "CAD"]]) {
+    const fake = fakeRavelry({ project: { ...structuredClone(FX.project), progress: 10, packs: [pack] }, onUpdate: (cur, data) => ({ ...cur, ...data, packs: [{ ...pack, [field]: value }] }) });
+    withRavelry(fake);
+    const db = linkedDb();
+    const r = await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: `fr3ccc${field.length}x` })));
+    assert.deepEqual(r.body.changed.map((f) => f.label), ["Yarn"], field);
+    assert.equal(db.tables.notes[0].status, "active", `${field}: the copy shows on the project's notes`);
+  }
+});
+await test("FR3-4 (Codex FR2-F2): reopening while a send is pending, an unreadable Ravelry read (503, 504, dropped connection, HTML, garbled JSON, an array, the list unreadable) keeps the pending state and Check again; never \"Nothing changed\", never a write, the marker stays", async () => {
+  setEnv(ENV);
+  const kinds = [
+    ["503", () => new Response("busy", { status: 503 })],
+    ["504", () => new Response("gateway", { status: 504 })],
+    ["dropped", () => { throw new TypeError("socket hang up"); }],
+    ["HTML", () => new Response("<html>unreadable</html>", { status: 200 })],
+    ["garbled JSON", () => new Response("{\"project\": {", { status: 200 })],
+    ["array", () => new Response("[]", { status: 200 })],
+  ];
+  for (const [name, bad] of [...kinds.map(([n, f]) => [n, { "GET /projects/testknitter/900005.json": f }]),
+    ["list HTML", { "GET /projects/testknitter/list.json": () => new Response("<html>", { status: 200 }) }]]) {
+    // An unconfirmed send first (the check reads fail), then the reopen meets the unreadable read.
+    let phase = "send";
+    const failing = {};
+    for (const [route, f] of Object.entries(bad)) failing[route] = (c) => (phase === "send" ? null : f(c));
+    failing["GET /projects/testknitter/900005.json"] ??= () => null;
+    const sendFail = failing["GET /projects/testknitter/900005.json"];
+    let posted = false;
+    const fake = fakeRavelry({ project: { ...noted(), progress: name === "list HTML" ? null : 10 }, onUpdate: (cur, data) => { posted = true; const next = wipeNotes(cur, data); return name === "list HTML" ? { ...next, progress: null } : next; },
+      fail: { ...failing, "GET /projects/testknitter/900005.json": (c) => (posted && phase === "send" ? new Response("busy", { status: 503 }) : sendFail(c)) } });
+    withRavelry(fake);
+    const db = linkedDb();
+    assert.equal((await quiet(() => call(sendRoute.POST, db, "send", "POST", sendBody({ key: "fr3ddddd1" })))).body.status, "unconfirmed", name);
+    phase = "reopen";
+    const pv = await quiet(() => call(sendRoute.GET, db, "send", "GET"));
+    assert.equal(pv.status, 200, `${name}: ${JSON.stringify(pv.body)}`);
+    assert.doesNotMatch(JSON.stringify(pv.body), /Nothing changed/, name);
+    assert.deepEqual([pv.body.pending?.copy_note_id, pv.body.ravelry.unreadable], [db.tables.notes[0].id, true], name);
+    assert.match(db.tables.notes[0].title, / · not checked yet$/, `${name}: the marker stays`);
+    const sheet = await renderSheetWith(screenView(linkedState()), pv.body);
+    assert.match(sheet, />Check again</, name);
+    assert.doesNotMatch(sheet, /Nothing changed|>Send 50%</, name);
+    assert.equal(posts(fake), 1, `${name}: no write on reopen`);
+  }
 });
 
 http.setRavelryFetchForTests(null);
