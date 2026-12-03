@@ -323,7 +323,8 @@ function ImportPreview({ data, view }: { data: Preview; view: CraftView }) {
 export interface SendRead { part_id: string | null; link_id: string; ravelry_id: number | null;
   /** FR2: an earlier send that was never checked (from the server's saved copy, so it survives closing the sheet). */
   pending?: { copy_note_id: string; copy_note_title: string; sent_percent: number } | null;
-  ravelry: { name: string; progress: number | null; status_name: string | null; url: string }; here: RavelryProgress }
+  /** FR3: `unreadable` = Ravelry didn't answer (or answered something unreadable) while a send is pending. */
+  ravelry: { name: string; progress: number | null; status_name: string | null; url: string; unreadable?: boolean }; here: RavelryProgress }
 interface ChangedView { key: string; label: string; before_text: string; after_text: string; before_full?: string }
 export interface SendResult {
   status: "same" | "sent" | "mismatch" | "unconfirmed" | "checked"; percent: number; ravelry_progress?: number | null; changed?: ChangedView[];
@@ -439,8 +440,8 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
         {read.error && <p className="craft-sheet-error" role="alert">{read.error}</p>}
         {read.data && (
           <div className="rv-pair">
-            <div className="rv-from"><p className="rv-k">Ravelry now</p><p className="rv-big">{ravelryNow ?? 0}%</p>
-              <p className="rv-s">{[ravelryNow === null ? "not set" : null, read.data.ravelry.status_name].filter(Boolean).join(" · ")}</p></div>
+            <div className="rv-from"><p className="rv-k">Ravelry now</p><p className="rv-big">{read.data.ravelry.unreadable ? "?" : `${ravelryNow ?? 0}%`}</p>
+              <p className="rv-s">{read.data.ravelry.unreadable ? "Ravelry didn't answer" : [ravelryNow === null ? "not set" : null, read.data.ravelry.status_name].filter(Boolean).join(" · ")}</p></div>
             <span className="rv-arrow" aria-hidden="true">→</span>
             <div><p className="rv-k">Will show</p><p className="rv-big">{percent === null ? "–" : `${percent}%`}</p>{status !== "keep" && <p className="rv-s">{status === "finished" ? "Finished" : "In progress"}</p>}</div>
           </div>

@@ -225,10 +225,20 @@ async function linkedRef(supabase: Client, userId: string, projectId: string, pa
 
 /** Ravelry's bar now: the single project's number, else (only when it is null) the list entry's, read fresh. */
 async function freshProgress(config: RavelryConfig, client: RavelryClient, project: RavelryJson, now: number): Promise<number | null> {
+  return (await progressRead(config, client, project, now)).value;
+}
+
+/**
+ * FR3 (Opus FR2 regression): the bar WITH certainty. Known = the single project has a number, or the FRESH list has the
+ * project's entry (its null is Ravelry's "not set": a real value that can be compared and shown). Unknown only when
+ * the list has no entry for it; then nothing may be proven from it.
+ */
+async function progressRead(config: RavelryConfig, client: RavelryClient, project: RavelryJson, now: number): Promise<{ value: number | null; known: boolean }> {
   const own = readProgress(project);
-  if (own !== null) return own;
+  if (own !== null) return { value: own, known: true };
   const list = await projectList(config, client, now, true);
-  return readProgress(null, list.find((entry) => entry.id === project.id) ?? null);
+  const entry = list.find((e) => e.id === project.id) ?? null;
+  return entry ? { value: readProgress(null, entry), known: true } : { value: null, known: false };
 }
 
 /** Baseline's number for a link's scope, from the server's own view of the craft screen. */
@@ -248,12 +258,22 @@ export async function sendPreview(supabase: Client, userId: string, projectId: s
     const copy = id === null ? null : await uncheckedCopy(supabase, userId, projectId, id);
     return copy ? { copy_note_id: copy.id, copy_note_title: copy.title, sent_percent: copy.sending.progress } : null;
   };
+  // FR3 (Codex FR2-F2): with a send pending, a read Ravelry didn't answer or answered with something unreadable
+  // (timeout, 5xx, a dropped connection, HTML, garbled JSON) keeps the pending state: the sheet still gets a preview
+  // with `pending` and offers Check again. Never "nothing changed", never a write, the copy stays "not checked yet".
+  const unreadable = (error: unknown) => error instanceof RavelryError && (error.kind === "busy" || error.kind === "bad_reply");
+  const pendingPreview = (ravelryId: number, pending: NonNullable<Awaited<ReturnType<typeof pendingFor>>>, project: RavelryJson | null) => ({
+    pending, part_id: link.part_id, link_id: link.project.link_id, ravelry_id: ravelryId,
+    ravelry: { name: typeof project?.name === "string" ? project.name : link.project.title, progress: null, status_name: typeof project?.status_name === "string" ? project.status_name : null,
+      url: link.project.url, unreadable: true },
+    here,
+  });
   let project: RavelryJson;
   try {
     project = await client.getProject(link.project.ravelry_id ?? link.project.permalink);
   } catch (error) {
-    const pending = error instanceof RavelryError && error.kind === "busy" ? await pendingFor(link.project.ravelry_id) : null;
-    if (pending) throw refuse(503, "unconfirmed", { pending }, UNCONFIRMED_WORDS);
+    const pending = unreadable(error) ? await pendingFor(link.project.ravelry_id) : null;
+    if (pending && link.project.ravelry_id !== null) return pendingPreview(link.project.ravelry_id, pending, null);
     throw error;
   }
   assertOwnProject(project, config);
@@ -262,7 +282,7 @@ export async function sendPreview(supabase: Client, userId: string, projectId: s
   let progress: number | null;
   try { progress = await freshProgress(config, client, project, now); }
   catch (error) {
-    if (pending && error instanceof RavelryError && error.kind === "busy") throw refuse(503, "unconfirmed", { pending }, UNCONFIRMED_WORDS);
+    if (pending && ravelryId !== null && unreadable(error)) return pendingPreview(ravelryId, pending, project);
     throw error;
   }
   return {
@@ -293,7 +313,6 @@ export type SendReply =
   | { status: "checked"; percent: number; sent_percent: number; ravelry_progress: number | null; changed: Changed[];
       copy_note_id: string; copy_note_title: string; status_name: string | null; status_not_applied: string | null };
 
-export const UNCONFIRMED_WORDS = "Sent, but Baseline couldn't confirm. Check on Ravelry.";
 
 const withTexts = (changed: ChangedField[]): Changed[] => changed.map((field) => ({
   ...field, before_text: copyValueText(field.before), after_text: copyValueText(field.after), before_full: copyValueText(field.before, 20_000),
@@ -337,13 +356,14 @@ async function uncheckedCopy(supabase: Client, userId: string, projectId: string
  * read has none (the 12/2 fixture shape), never from the update's own reply. One more try after a short wait; null
  * when it still can't be read (then nothing may be claimed).
  */
-async function checkRead(config: RavelryConfig, client: RavelryClient, ravelryId: number, now: number): Promise<{ project: RavelryJson; progress: number | null } | null> {
+async function checkRead(config: RavelryConfig, client: RavelryClient, ravelryId: number, now: number): Promise<{ project: RavelryJson; progress: number | null; known: boolean } | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt) await new Promise((resolve) => setTimeout(resolve, checkRetryMs));
     try {
       const project = await client.getProject(ravelryId);
       if (project.id !== ravelryId) return null;
-      return { project, progress: await freshProgress(config, client, project, now + attempt + 1) };
+      const read = await progressRead(config, client, project, now + attempt + 1);
+      return { project, progress: read.value, known: read.known };
     } catch (error) {
       if (!(error instanceof RavelryError) || error.kind === "key" || error.kind === "gone") return null;
     }
@@ -400,7 +420,7 @@ export async function sendProgress(supabase: Client, userId: string, projectId: 
       if (!check) return unconfirmed();
       const earlierPicked: Picked = { status_id: earlier.sending.project_status_id, finished: earlier.sending.finished };
       const changed = changedFields(earlier.project, check.project, earlierPicked);
-      if (check.progress === null) return unconfirmed(changed);
+      if (!check.known) return unconfirmed(changed);
       const title = await settleCopy(supabase, userId, earlier, changed.length > 0);
       listCache.delete(config.username);
       return { status: "checked", percent: percentFor(here, status) ?? earlier.sending.progress, sent_percent: earlier.sending.progress, ravelry_progress: check.progress,
@@ -427,7 +447,8 @@ export async function sendProgress(supabase: Client, userId: string, projectId: 
     assertOwnProject(before, config);
     if (before.id !== wantedId) throw changedLink();
     const nowMs = now.getTime();
-    const beforeProgress = await freshProgress(config, client, before, nowMs);
+    const beforeRead = await progressRead(config, client, before, nowMs);
+    const beforeProgress = beforeRead.value;
 
     const statusChanges = statusId !== null && statusId !== before.project_status_id;
     // FR2 (Opus P3): a missing bar proves nothing, so "already shows" needs a real number.
@@ -471,13 +492,14 @@ export async function sendProgress(supabase: Client, userId: string, projectId: 
     }
     const changed = changedFields(before, check.project, picked);
     const notApplied = statusNotApplied(check.project, picked);
-    if (check.progress === null) {
-      // FR2 (Opus P3): no bar on the check read proves nothing: unconfirmed, the copy stays "not checked yet".
+    if (!check.known) {
+      // FR2 (Opus P3) / FR3: a bar Ravelry doesn't give at all (no list entry) proves nothing: unconfirmed, the copy stays
+      // "not checked yet". A listed "not set" (null) is a known value: compared below, never success on its own.
       const { error } = await supabase.from("notes").update({ status: "active" }).eq("user_id", userId).eq("id", copy.id);
       if (error) console.error("Ravelry send: the copy note wasn't made active", error.code ?? "");
       return { status: "unconfirmed", percent: target, copy_note_id: copy.id, copy_note_title: copy.title, ...(changed.length ? { changed: withTexts(changed) } : {}) };
     }
-    if (postFailure && check.progress === beforeProgress && !changed.length && (picked.status_id === null || check.project.project_status_id === before.project_status_id)) {
+    if (postFailure && beforeRead.known && check.progress === beforeProgress && !changed.length && (picked.status_id === null || check.project.project_status_id === before.project_status_id)) {
       // Proven by the check read: the bar and every watched field are as before.
       await settleCopy(supabase, userId, copy, false);
       throw refusalFor(postFailure.kind === "bad_reply" ? new RavelryError("busy", null) : postFailure);

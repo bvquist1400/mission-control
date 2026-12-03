@@ -60,7 +60,7 @@ export const WATCHED_FIELDS: readonly { key: string; label: string }[] = [
 const ENTRY_FIELDS: Record<string, readonly string[]> = {
   packs: ["id", "color_family_id", "colorway", "dye_lot", "grams_per_skein", "meters_per_skein", "ounces_per_skein", "personal_name", "prefer_metric_length",
     "prefer_metric_weight", "primary_pack_id", "project_id", "purchased_date", "quantity_description", "shop_id", "shop_name", "skeins", "stash_id", "thread_size",
-    "total_grams", "total_meters", "total_ounces", "total_yards", "yards_per_skein", "yarn", "yarn_id", "yarn_name", "yarn_weight"],
+    "total_grams", "total_paid", "total_paid_currency", "total_meters", "total_ounces", "total_yards", "yards_per_skein", "yarn", "yarn_id", "yarn_name", "yarn_weight"],
   needle_sizes: ["id", "us", "metric", "us_steel", "hook", "crochet", "knitting"],
 };
 const canonicalValue = (v: unknown): unknown => {
