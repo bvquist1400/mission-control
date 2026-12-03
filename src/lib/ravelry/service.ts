@@ -238,7 +238,13 @@ async function progressRead(config: RavelryConfig, client: RavelryClient, projec
   if (own !== null) return { value: own, known: true };
   const list = await projectList(config, client, now, true);
   const entry = list.find((e) => e.id === project.id) ?? null;
-  return entry ? { value: readProgress(null, entry), known: true } : { value: null, known: false };
+  // FR4 (Codex FR3-F1): only an explicit null ("not set") or a finite number is a known value. A string, {}, false, an
+  // array, NaN or a missing key is unreadable: unknown, so it can never prove anything.
+  if (!entry || !Object.prototype.hasOwnProperty.call(entry, "progress")) return { value: null, known: false };
+  const raw = entry.progress;
+  if (raw === null) return { value: null, known: true };
+  if (typeof raw === "number" && Number.isFinite(raw)) return { value: Math.round(raw), known: true };
+  return { value: null, known: false };
 }
 
 /** Baseline's number for a link's scope, from the server's own view of the craft screen. */
@@ -270,14 +276,15 @@ export async function sendPreview(supabase: Client, userId: string, projectId: s
   });
   let project: RavelryJson;
   try {
-    project = await client.getProject(link.project.ravelry_id ?? link.project.permalink);
+    project = await client.getProject(link.project.ravelry_id ?? link.project.permalink, link.project.ravelry_id);
   } catch (error) {
     const pending = unreadable(error) ? await pendingFor(link.project.ravelry_id) : null;
     if (pending && link.project.ravelry_id !== null) return pendingPreview(link.project.ravelry_id, pending, null);
     throw error;
   }
   assertOwnProject(project, config);
-  const ravelryId = typeof project.id === "number" ? project.id : null;
+  // FR4: the pending identity comes from the stored link when it has one, never only from the reply.
+  const ravelryId = link.project.ravelry_id ?? (typeof project.id === "number" ? project.id : null);
   const pending = await pendingFor(ravelryId);
   let progress: number | null;
   try { progress = await freshProgress(config, client, project, now); }

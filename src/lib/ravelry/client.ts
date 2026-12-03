@@ -72,7 +72,8 @@ export function isAllowedRavelryRequest(method: string, path: string, username: 
 
 export interface RavelryClient {
   listProjects(): Promise<RavelryJson[]>;
-  getProject(idOrPermalink: string | number): Promise<RavelryJson>;
+  /** FR4: the record must be an object with a positive whole-number id (and, when given, exactly `expectedId`), else bad_reply. */
+  getProject(idOrPermalink: string | number, expectedId?: number | null): Promise<RavelryJson>;
   getPattern(id: number): Promise<RavelryJson>;
   projectStatuses(): Promise<{ id: number; name: string }[]>;
   /** The one write. The body is rebuilt here from the allow-list, whatever the caller passed. */
@@ -136,11 +137,17 @@ export function createRavelryClient(config: RavelryConfig, fetcher: typeof fetch
       const json = await request("GET", `/projects/${user}/list.json?sort=created_`);
       return Array.isArray(json.projects) ? json.projects.filter((p): p is RavelryJson => Boolean(p) && typeof p === "object") : [];
     },
-    async getProject(idOrPermalink) {
+    async getProject(idOrPermalink, expectedId) {
       const json = await request("GET", `/projects/${user}/${segment(idOrPermalink)}.json`);
-      const project = json.project;
-      if (!project || typeof project !== "object") throw new RavelryError("bad_reply", 200);
-      return project as RavelryJson;
+      const project = json.project as RavelryJson | undefined;
+      // FR4 (Codex FR3-F2): {project:[]}, {project:{}}, an id that isn't a positive whole number, or another project's
+      // id are unreadable reads, not a project.
+      if (!project || typeof project !== "object" || Array.isArray(project)) throw new RavelryError("bad_reply", 200);
+      const id = project.id;
+      if (typeof id !== "number" || !Number.isInteger(id) || id <= 0) throw new RavelryError("bad_reply", 200);
+      if (typeof idOrPermalink === "number" && id !== idOrPermalink) throw new RavelryError("bad_reply", 200);
+      if (expectedId !== undefined && expectedId !== null && id !== expectedId) throw new RavelryError("bad_reply", 200);
+      return project;
     },
     async getPattern(id) {
       if (!Number.isInteger(id) || id <= 0) throw new RavelryError("bad_request", null);
