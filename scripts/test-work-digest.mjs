@@ -986,5 +986,106 @@ await test("2c7f07d5 F1: the digit rule counts any script's digits (fullwidth, A
   assert.equal(result.ok, false);
 });
 
+// ---------------------------------------------------------------------------
+// Fix round 1 (Codex F1, F2 on e1a7975; Opus P3s): one allow-list for every
+// field a suggestion from mail can carry, walked on Save, Accept and read
+// ---------------------------------------------------------------------------
+
+const LEAKY_URL = "https://example.org/record/123456789";
+
+await test("FR1 F1 (Codex P3 probe): Accept checks the stored digest lines too; a pre-fix row with １２３４５６ in its cited line can't become a task", async () => {
+  const world = makeWorld([amNote()]);
+  await save(world, { edition: "am", date: DATE, content: {}, items: [rawDigestItem()] });
+  // A row saved by the old ASCII-only rule: its cited line has fullwidth digits.
+  world.tables.brief_items[0].source.work_digest.lines = ["Check migrated record １２３４５６"];
+  await rejects(acceptOne(world, "AM-1029"), 400, /#1\.source\.work_digest\.lines\[0\] has a run of six or more digits; a suggestion from the work digest can't carry it\. Dismiss it instead/);
+  assert.equal(world.rpcCalls.length, 0, "no transition");
+  assert.equal(world.tables.tasks.length, 0, "no task");
+});
+
+await test("FR1 F2 (Codex P2 probe): a co-cited meeting URL is dropped on Save, on read and on Accept; it never reaches tasks.source_url or the description", async () => {
+  const world = makeWorld([amNote()]);
+  const ref = rawDigestItem().source.work_digest;
+  await save(world, { edition: "am", date: DATE, content: {}, items: [rawDigestItem({}, { source: { work_digest: ref, meetings: [{ id: "fixture-meeting", title: "Fixture discussion", url: LEAKY_URL, lines: ["Review fixture"] }] } })] });
+  assert.equal(world.tables.brief_items[0].source.meetings[0].url, null, "Save keeps no meeting link on a suggestion from mail");
+  // A row stored before this fix, with the link in it.
+  world.tables.brief_items[0].source.meetings[0].url = LEAKY_URL;
+  const accepted = await acceptOne(world, "AM-1029");
+  assert.equal(accepted.results[0].ok, true, JSON.stringify(accepted.results[0]));
+  const task = world.tables.tasks[0];
+  assert.equal(task.source_url, `/r/note/${NOTE_AM}`, "the task links the digest note, not the meeting URL");
+  assert.ok(!task.description.includes("example.org") && !task.description.includes("123456789"), task.description);
+  // (Accept read the stored row through the same read the page and API use, asItemRow; see the wiring test.)
+  // A meeting-only suggestion keeps its Granola link (not mail).
+  const plain = parseSave([{ kind: "proposed_task", title: "x", source: { meetings: [{ id: "m1", title: "Sync", url: "https://notes.granola.ai/d/m1", lines: ["a"] }] } }]);
+  assert.equal(plain.value.items[0].source.meetings[0].url, "https://notes.granola.ai/d/m1");
+});
+
+await test("FR1 allow-list: fields not on DIGEST_PROPOSAL_FIELDS are dropped (Save, read, Accept); listed non-text fields must have their exact shape", async () => {
+  assert.equal(typeof validate.screenDigestProposal, "function");
+  assert.deepEqual(Object.keys(validate.DIGEST_PROPOSAL_FIELDS.meeting), ["id", "title", "start", "lines"], "no url");
+  assert.ok(!("detail" in validate.DIGEST_PROPOSAL_FIELDS.payload) && !("options" in validate.DIGEST_PROPOSAL_FIELDS.payload));
+  const ref = rawDigestItem().source.work_digest;
+  const saved = parseSave([rawDigestItem({}, { detail: "uncited 123456789", source: { work_digest: ref, meetings: [{ id: "m1", title: "Sync", lines: ["fine"], url: LEAKY_URL }] } })]);
+  assert.equal(saved.ok, true, saved.errors?.join("; "));
+  const item = saved.value.items[0];
+  assert.equal(item.payload.detail, undefined);
+  assert.deepEqual(Object.keys(item.source.meetings[0]).sort(), ["id", "lines", "start", "title", "url"]);
+  assert.equal(item.source.meetings[0].url, null);
+  // Stored junk on an old row: dropped on read, so Accept never copies it.
+  const world = makeWorld([amNote()]);
+  await save(world, { edition: "am", date: DATE, content: {}, items: [rawDigestItem()] });
+  Object.assign(world.tables.brief_items[0].payload, { detail: "Call 856-555-0142", notes: "123456789" });
+  world.tables.brief_items[0].source.extra = { leak: "123456789" };
+  const accepted = await acceptOne(world, "AM-1029");
+  assert.equal(accepted.results[0].ok, true);
+  assert.ok(!/856-555|123456789/.test(JSON.stringify(world.tables.tasks[0])), JSON.stringify(world.tables.tasks[0]));
+  // Shapes: a meeting id with spaces or a free-text start is refused, naming the field.
+  for (const [meeting, reason] of [
+    [{ id: "record 123", title: "Sync", lines: [] }, /items\[0\]\.source\.meetings\[0\]\.id must be a plain identifier/],
+    [{ id: "m1", title: "Sync", start: "Oct 29 2026 10:00", lines: [] }, /items\[0\]\.source\.meetings\[0\]\.start must be a date-time/],
+  ]) {
+    const bad = parseSave([rawDigestItem({}, { source: { work_digest: ref, meetings: [meeting] } })]);
+    assert.equal(bad.ok, false);
+    assert.ok(bad.errors.some((error) => reason.test(error)), bad.errors.join("; "));
+  }
+  const iso = parseSave([rawDigestItem({}, { source: { work_digest: ref, meetings: [{ id: "calendar:bG9jYWx8YWJj-_", title: "Sync", start: "2026-10-29T14:00:00Z", lines: [] }] } })]);
+  assert.equal(iso.ok, true, iso.errors?.join("; "));
+});
+
+await test("FR1 Opus P3: a repeat Accept on an already-accepted row is a no-op even when its stored text fails the check now", async () => {
+  const world = makeWorld([amNote()]);
+  await save(world, { edition: "am", date: DATE, content: {}, items: [rawDigestItem()] });
+  const first = await acceptOne(world, "AM-1029");
+  assert.equal(first.results[0].ok, true);
+  world.tables.brief_items[0].payload.title = "Additional record 123456789";
+  const again = await acceptOne(world, "AM-1029");
+  assert.equal(again.results[0].ok, true);
+  assert.equal(again.results[0].already, true);
+  assert.equal(world.tables.tasks.length, 1, "no second task");
+});
+
+await test("FR1 Opus P3: the phone, email, web and word rules catch fullwidth and other-script forms", () => {
+  need(wd, "workDigestTextProblem");
+  assert.equal(wd.workDigestTextProblem("Call ５５５-１２３-４５６７ today"), "has a phone number");
+  assert.equal(wd.workDigestTextProblem("Call ٨٥٦-٥٥٥-٠١٤٢ today"), "has a phone number");
+  assert.equal(wd.workDigestTextProblem("Ask bob＠example.com"), "has an email address");
+  assert.equal(wd.workDigestTextProblem("See ｗｗｗ.example.org"), "has a web address");
+  assert.equal(wd.workDigestTextProblem("Check the ＭＲＮ"), "has a word the digest must never contain");
+  assert.equal(wd.workDigestTextProblem("Saif will check the record on Friday."), null);
+  const note = filed(AM_FIXTURE.replace("asked Saif to check", "asked bob＠example.com to check"));
+  assert.match(wd.parseWorkDigestNote(note).reason, /email address/);
+});
+
+await test("FR1 wiring: Save, read, Accept and the task builder all go through screenDigestProposal", () => {
+  const svc = readFileSync(path.join(ROOT, "src/lib/briefs/service.ts"), "utf8");
+  const val = readFileSync(path.join(ROOT, "src/lib/briefs/validate.ts"), "utf8");
+  assert.match(val, /const screened = screenDigestProposal\(\{ payload, source: \{ meetings, work_digest: workDigest \} \}, path\);/);
+  assert.match(svc, /return screenDigestProposal\(normalized, ""\)\.item;/);
+  assert.match(svc, /const \{ problems: fieldProblems \} = screenDigestProposal\(item, `#\$\{action\.n\}`\);/);
+  assert.match(svc, /const item = screenDigestProposal\(rawItem, ""\)\.item;/);
+  assert.ok(!/digestProposalTextProblems/.test(svc + val), "the old field list is gone");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

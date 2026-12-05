@@ -165,11 +165,30 @@ function quotedTooLong(text: string): boolean {
  * suggestion that cites the digest (Baseline task 2c7f07d5).
  */
 export function workDigestTextProblem(text: string): string | null {
+  const form = scanForm(text);
   for (const rule of SCAN_RULES) {
-    if (rule.pattern.test(text)) return `has ${rule.label}`;
+    if (rule.pattern.test(form)) return `has ${rule.label}`;
   }
-  if (quotedTooLong(text)) return "quotes more than three words";
+  if (quotedTooLong(form)) return "quotes more than three words";
   return null;
+}
+
+/** The digit 0-9 a Unicode decimal digit stands for: Nd digits come in runs of ten, 0 to 9. */
+function asciiDigit(digit: string): string {
+  const code = digit.codePointAt(0) ?? 0;
+  let before = 0;
+  while (before < 60 && /\p{Nd}/u.test(String.fromCodePoint(code - before - 1))) before += 1;
+  return String(before % 10);
+}
+
+/**
+ * The text as the rules read it: NFKC folds fullwidth and compatibility forms
+ * ("５５５", "＠", "ｗｗｗ", "ＭＲＮ") to plain ones, and any script's decimal
+ * digits become 0-9, so the phone, email, web and word rules catch them like
+ * the digit rule does (Opus P3 on e1a7975). Only ever scanned, never stored.
+ */
+function scanForm(text: string): string {
+  return text.normalize("NFKC").replace(/\p{Nd}/gu, asciiDigit);
 }
 
 function scanProblem(lines: string[]): string | null {

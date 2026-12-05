@@ -25,7 +25,7 @@ import {
 } from "@/lib/briefs/due";
 import type { TodayBriefStatus } from "@/lib/briefs/button";
 import { buildBriefNotice, telegramNotifierFromEnv, type BriefNotifier } from "@/lib/briefs/notify";
-import { digestProposalTextProblems, normalizeBriefContent, normalizeStoredWorkDigestRef } from "@/lib/briefs/validate";
+import { normalizeBriefContent, normalizeStoredWorkDigestRef, screenDigestProposal } from "@/lib/briefs/validate";
 import type { SaveWarning } from "@/lib/briefs/text-cut";
 import {
   checkWorkDigestBody,
@@ -187,7 +187,10 @@ function asItemRow(row: Record<string, unknown>): BriefItemRow {
   void _dropped;
   const source = (workDigest ? { ...rest, work_digest: workDigest } : rest) as BriefItemRow["source"];
   const priorDue = Array.isArray(item.prior_due) ? (item.prior_due as BriefPriorDue[]) : null;
-  return { ...item, source, payload: item.payload ?? { title: "" }, task_ids: item.task_ids ?? [], prior_due: priorDue };
+  const normalized: BriefItemRow = { ...item, source, payload: item.payload ?? { title: "" }, task_ids: item.task_ids ?? [], prior_due: priorDue };
+  // A suggestion from mail keeps only the allow-listed fields on every read too, so
+  // a stored row's detail or meeting link never reaches the page, the API or Accept.
+  return screenDigestProposal(normalized, "").item;
 }
 
 /**
@@ -1223,7 +1226,9 @@ export function proposalTaskSource(item: Pick<BriefItemRow, "source">): { tags: 
  * transaction as the state change, owned by Brent (058) with this due date
  * (null = none), so the due-date boost is part of its first priority score.
  */
-async function buildProposalTask(supabase: AnySupabase, userId: string, brief: BriefRow, item: BriefItemRow, dueAt: string | null) {
+async function buildProposalTask(supabase: AnySupabase, userId: string, brief: BriefRow, rawItem: BriefItemRow, dueAt: string | null) {
+  // A suggestion from mail is rebuilt from the allow-list first: nothing else reaches the task.
+  const item = screenDigestProposal(rawItem, "").item;
   const title = item.payload.title.slice(0, 500);
   // A proposal that cites the work digest carries only its attribution and the
   // validated lines: never `detail`, even on a row stored with one.
@@ -1461,11 +1466,12 @@ export async function actOnBriefItems(
     if (action.date && action.action !== "move") {
       problems.push(`#${action.n}: date only applies to move`);
     }
-    // A suggestion from the work digest saved before every field was privacy-checked
-    // (2c7f07d5): its title would become the task's title, so Accept checks it again.
-    if (action.action === "accept" && item.kind === "proposed_task" && item.source.work_digest) {
-      const textProblems = digestProposalTextProblems(item, `#${action.n}`);
-      if (textProblems.length) problems.push(`${textProblems.join("; ")}. Dismiss it instead`);
+    // A suggestion from the work digest saved before every field was checked (2c7f07d5):
+    // Accept walks the same allow-list as Save, the cited digest lines included. An
+    // item already accepted is a repeat (no-op below), never refused.
+    if (action.action === "accept" && item.kind === "proposed_task" && item.source.work_digest && item.state !== "accepted") {
+      const { problems: fieldProblems } = screenDigestProposal(item, `#${action.n}`);
+      if (fieldProblems.length) problems.push(`${fieldProblems.join("; ")}. Dismiss it instead`);
     }
     if (action.action === "pick") {
       const keys = (item.payload.options ?? []).map((option) => option.key);

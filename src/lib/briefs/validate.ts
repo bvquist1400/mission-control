@@ -324,37 +324,131 @@ export function parseWorkDigestRef(value: unknown, path: string, errors: string[
   return ref;
 }
 
+// ---------------------------------------------------------------------------
+// Suggestions from mail (the work digest): one allow-list, walked on Save,
+// on Accept and on every read (Baseline task 2c7f07d5, fix round 1)
+// ---------------------------------------------------------------------------
+
+type DigestFieldRule = "text" | "text_list" | "uuid" | "identifier" | "day" | "time" | "edition" | "where" | "blocks";
+type DigestFieldSpec = { readonly [field: string]: DigestFieldRule | DigestFieldSpec };
+
 /**
- * Every text field a suggestion that cites the work digest keeps (title, why,
- * group, label, the "maybe tracked" text, and each meeting it also cites: its
- * title and lines) must pass the digest's privacy scan, because the title
- * becomes the task's title and the rest reaches the page or the task
- * description (Baseline task 2c7f07d5; fr1 P2-A / P2-B). `detail` isn't
- * scanned: save drops it from a digest suggestion and Accept ignores it.
- * Returns one problem per failing field, naming the field and the rule,
- * never the text.
+ * The ONLY fields a suggestion that cites the work digest keeps. Save, Accept
+ * and the stored-row read all walk this one list (`screenDigestProposal`):
+ * anything not on it is dropped (never passed through), every "text" field
+ * gets the digest's privacy scan, and every other field must have its exact
+ * shape. Left off on purpose: `detail` (uncited prose), choice `options`, and
+ * a co-cited meeting's `url` (a link can carry an identifier in its path or
+ * query and no scan can tell; fr1 F2). A meeting `id` is an opaque
+ * identifier (letters, digits, _ : . = -; no spaces, never shown on the page
+ * or copied into the task).
  */
-export function digestProposalTextProblems(
-  item: { payload: Pick<BriefItemPayload, "title" | "why" | "group" | "label" | "maybe_tracked">; source: { meetings: Array<Pick<BriefMeetingRef, "title" | "lines">> } },
-  path: string
-): string[] {
-  const fields: Array<[string, string | undefined]> = [
-    ["title", item.payload.title],
-    ["why", item.payload.why],
-    ["group", item.payload.group],
-    ["label", item.payload.label],
-    ["maybe_tracked.text", item.payload.maybe_tracked?.text],
-  ];
-  item.source.meetings.forEach((meeting, meetingIndex) => {
-    fields.push([`source.meetings[${meetingIndex}].title`, meeting.title]);
-    (meeting.lines ?? []).forEach((line, lineIndex) => fields.push([`source.meetings[${meetingIndex}].lines[${lineIndex}]`, line]));
-  });
-  const problems: string[] = [];
-  for (const [field, text] of fields) {
-    const problem = text ? workDigestTextProblem(text) : null;
-    if (problem) problems.push(`${path}.${field} ${problem}; a suggestion from the work digest can't carry it`);
+export const DIGEST_PROPOSAL_FIELDS = {
+  payload: {
+    title: "text",
+    why: "text",
+    group: "text",
+    label: "text",
+    suggested_due: "day",
+    maybe_tracked: { task_id: "uuid", text: "text" },
+  },
+  work_digest: { note_id: "uuid", edition: "edition", blocks: "blocks", lines: "text_list", date: "day", where: "where" },
+  meeting: { id: "identifier", title: "text", start: "time", lines: "text_list" },
+} as const satisfies Record<string, DigestFieldSpec>;
+
+const DIGEST_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_:.=-]{0,199}$/;
+const DIGEST_RULE_NAMES: Record<Exclude<DigestFieldRule, "text" | "text_list">, string> = {
+  uuid: "UUID",
+  identifier: "plain identifier",
+  day: "YYYY-MM-DD date",
+  time: "date-time (digits, T, Z, : . + - only)",
+  edition: "am or pm",
+  where: "Mail, Teams or Mail and Teams",
+  blocks: "list of W blocks",
+};
+
+function digestShapeOk(rule: Exclude<DigestFieldRule, "text" | "text_list">, value: unknown): boolean {
+  switch (rule) {
+    case "uuid":
+      return isUuid(value);
+    case "identifier":
+      return typeof value === "string" && DIGEST_IDENTIFIER.test(value);
+    case "day":
+      return isDateOnlyString(value);
+    case "time":
+      return typeof value === "string" && /^[0-9TZ:.+\- ]{10,40}$/.test(value) && !Number.isNaN(Date.parse(value));
+    case "edition":
+      return value === "am" || value === "pm";
+    case "where":
+      return value === "Mail" || value === "Teams" || value === "Mail and Teams";
+    case "blocks":
+      return Array.isArray(value) && value.length > 0 && value.every((block) => typeof block === "string" && DIGEST_BLOCK_PATTERN.test(block));
   }
-  return problems;
+}
+
+/** Walks one object against its spec: keeps only listed fields, scans text, checks shapes. */
+function screenDigestObject(value: unknown, spec: DigestFieldSpec, path: string, problems: string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!isObject(value)) return out;
+  for (const [field, rule] of Object.entries(spec)) {
+    const raw = value[field];
+    if (raw === undefined || raw === null) continue;
+    const at = path ? `${path}.${field}` : field;
+    if (typeof rule === "object") {
+      if (!isObject(raw)) {
+        problems.push(`${at} must be an object`);
+        continue;
+      }
+      out[field] = screenDigestObject(raw, rule, at, problems);
+    } else if (rule === "text") {
+      if (typeof raw !== "string") {
+        problems.push(`${at} must be text`);
+        continue;
+      }
+      const problem = workDigestTextProblem(raw);
+      if (problem) problems.push(`${at} ${problem}; a suggestion from the work digest can't carry it`);
+      out[field] = raw;
+    } else if (rule === "text_list") {
+      if (!Array.isArray(raw)) {
+        problems.push(`${at} must be a list of text`);
+        continue;
+      }
+      raw.forEach((line, index) => {
+        const problem = typeof line === "string" ? workDigestTextProblem(line) : "must be text";
+        if (problem) problems.push(`${at}[${index}] ${problem}${typeof line === "string" ? "; a suggestion from the work digest can't carry it" : ""}`);
+      });
+      out[field] = raw.filter((line): line is string => typeof line === "string");
+    } else if (digestShapeOk(rule, raw)) {
+      out[field] = Array.isArray(raw) ? [...raw] : raw;
+    } else {
+      problems.push(`${at} must be a ${DIGEST_RULE_NAMES[rule]}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * A suggestion that cites the work digest, rebuilt from `DIGEST_PROPOSAL_FIELDS`
+ * only, plus one problem per field that fails the privacy scan or its shape
+ * (naming the field and the rule, never the text). `path` prefixes the field
+ * names ("items[0]" on Save, "#3" on Accept). Items that don't cite the digest
+ * come back unchanged with no problems.
+ */
+export function screenDigestProposal<T extends { payload: BriefItemPayload; source: { meetings: BriefMeetingRef[]; work_digest?: BriefWorkDigestRef } }>(
+  item: T,
+  path: string
+): { item: T; problems: string[] } {
+  if (!item.source.work_digest) return { item, problems: [] };
+  const problems: string[] = [];
+  const at = (field: string) => (path ? `${path}.${field}` : field);
+  const payload = screenDigestObject(item.payload, DIGEST_PROPOSAL_FIELDS.payload, path, problems) as unknown as BriefItemPayload;
+  if (typeof payload.title !== "string") payload.title = "";
+  const workDigest = screenDigestObject(item.source.work_digest, DIGEST_PROPOSAL_FIELDS.work_digest, at("source.work_digest"), problems) as unknown as BriefWorkDigestRef;
+  const meetings = (Array.isArray(item.source.meetings) ? item.source.meetings : []).map((meeting, index) => {
+    const kept = screenDigestObject(meeting, DIGEST_PROPOSAL_FIELDS.meeting, at(`source.meetings[${index}]`), problems);
+    return { id: "", title: "", start: null, lines: [], ...kept, url: null } as BriefMeetingRef;
+  });
+  return { item: { ...item, payload, source: { meetings, work_digest: workDigest } }, problems };
 }
 
 /** The stored source.work_digest of an item read back from the database, or undefined when it's absent or malformed. */
@@ -483,8 +577,15 @@ function parseItem(value: unknown, index: number, errors: string[]): BriefItemIn
     }
   }
 
-  // Every text field of a suggestion from mail (the work digest) gets the digest's privacy scan.
-  if (workDigest) errors.push(...digestProposalTextProblems({ payload, source: { meetings } }, path));
+  // A suggestion from mail (the work digest) keeps only the allow-listed fields, each scanned or shape-checked.
+  let keptPayload = payload;
+  let keptMeetings = meetings;
+  if (workDigest) {
+    const screened = screenDigestProposal({ payload, source: { meetings, work_digest: workDigest } }, path);
+    errors.push(...screened.problems);
+    keptPayload = screened.item.payload;
+    keptMeetings = screened.item.source.meetings;
+  }
 
   switch (kind) {
     case "proposed_task":
@@ -506,7 +607,7 @@ function parseItem(value: unknown, index: number, errors: string[]): BriefItemIn
   }
 
   if (errors.length > before) return null;
-  return { kind, payload, task_ids: taskIds, source: workDigest ? { meetings, work_digest: workDigest } : { meetings } };
+  return { kind, payload: keptPayload, task_ids: taskIds, source: workDigest ? { meetings: keptMeetings, work_digest: workDigest } : { meetings } };
 }
 
 /** The save modes: "append" is the default (no `mode`); "refresh" rewrites the brief's content and keeps its items. */
