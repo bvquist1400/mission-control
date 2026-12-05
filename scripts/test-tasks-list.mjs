@@ -613,5 +613,47 @@ await test("no vendor names in the Tasks page's product copy", () => {
   }
 });
 
+// Baseline task 7ebdf1c4 (Brent 11/6, S5 live test step 4): "i clocked the mine now
+// filter then clicked save and named it mine now test and when i click that only the
+// original one lights up". Fixed on main by 220c0a2 (Today v2, 11/6); this walks his
+// exact steps through the bar's state (pickedId + filters) so it can't come back.
+await test("7ebdf1c4: Brent's steps light the new saved view when it is tapped, before and after a reload", () => {
+  const { activeViewId, addSavedView, filtersForView, pickedAfterTap, parseTaskListFilters, BUILT_IN_VIEWS } = L();
+  const bar = { filters: parseTaskListFilters(""), picked: null, user: [] };
+  const views = () => [...BUILT_IN_VIEWS, ...bar.user];
+  const lit = () => activeViewId(bar.filters, views(), bar.picked);
+  const tap = (id) => {
+    const view = views().find((item) => item.id === id);
+    const active = lit();
+    bar.picked = pickedAfterTap(view, bar.filters, active);
+    bar.filters = filtersForView(view, bar.filters, active);
+  };
+  tap("mine-now"); // "clicked the mine now filter"
+  assert.equal(lit(), "mine-now");
+  const saved = addSavedView(bar.user, "mine now test", bar.filters, () => "u-mine-test"); // "clicked save and named it"
+  assert.equal(saved.ok, true);
+  bar.user = saved.views;
+  bar.picked = saved.view.id; // the bar lights the view it just saved
+  assert.equal(lit(), "u-mine-test");
+  tap("mine-now");
+  assert.equal(lit(), "mine-now");
+  tap("u-mine-test"); // "when i click that"
+  assert.equal(lit(), "u-mine-test", "the new view lights up, not the original");
+  assert.equal(bar.filters.owner, "me", "and its filters stay on");
+  // After a reload nothing is picked: the first match lights until a view is tapped.
+  bar.picked = null;
+  assert.equal(lit(), "mine-now");
+  tap("u-mine-test");
+  assert.equal(lit(), "u-mine-test");
+  // A saved view with its own filters lights from a link or reload too.
+  const other = addSavedView(bar.user, "late mine", parseTaskListFilters("owner=me&due=late"), () => "u-late");
+  bar.user = other.views;
+  bar.picked = null;
+  tap("u-late");
+  assert.equal(lit(), "u-late");
+  bar.picked = null;
+  assert.equal(lit(), "u-late");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
