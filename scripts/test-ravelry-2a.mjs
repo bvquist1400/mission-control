@@ -645,8 +645,7 @@ await test("Migration 078: additive only (one nullable column + CHECK), with a m
   const up = readFileSync(new URL("../supabase/migrations/078_craft_yarn_yards_min.sql", import.meta.url), "utf8");
   const down = readFileSync(new URL("../supabase/rollbacks/078_craft_yarn_yards_min.down.sql", import.meta.url), "utf8");
   const sql = up.replace(/--[^\n]*/g, "");
-  assert.match(sql, /ADD COLUMN IF NOT EXISTS yards_needed_min NUMERIC,/);
-  assert.match(sql, /ADD CONSTRAINT craft_yarns_yards_needed_min_check CHECK \(yards_needed_min IS NULL OR yards_needed_min >= 0\)/);
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS yards_needed_min NUMERIC\s+CONSTRAINT craft_yarns_yards_needed_min_check CHECK \(yards_needed_min IS NULL OR yards_needed_min >= 0\);/);
   assert.doesNotMatch(sql, /\bDROP\b|\bUPDATE\b|\bDELETE\b|NOT NULL|DEFAULT|CREATE (OR REPLACE )?FUNCTION|TRIGGER|POLICY|GRANT|REVOKE/i);
   assert.match(down, /DROP CONSTRAINT IF EXISTS craft_yarns_yards_needed_min_check/);
   assert.match(down, /DROP COLUMN IF EXISTS yards_needed_min/);
