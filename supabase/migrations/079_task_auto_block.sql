@@ -46,10 +46,11 @@
 --      when something changed;
 --    - while other items stay open, 079's note follows them ("Title + n more"),
 --      also when an item it waited on is reopened (fix round 1);
---    - a task Brent closes (Done, Parked, Missed) while 079 holds it keeps his
---      status, date and priority with no comment; only 079's own note and the
---      reason 'prerequisite' go back (fix round 1), so un-parking it shows no stale
---      note;
+--    - a task Brent closes (Done, Parked, Missed) while 079 holds it gets no
+--      write while closed (067's rule); when he reopens it and nothing it waits
+--      on is open, trg_tasks_auto_block_reopen takes back 079's own note and the
+--      reason 'prerequisite' in that same write (fix round 1), so un-parking it
+--      shows no stale note;
 --    - a reopen that puts the task back to Waiting always sets reason
 --      'prerequisite' (fix round 1; the record keeps the reason from before).
 --
@@ -251,48 +252,57 @@ BEGIN
 END;
 $$;
 
--- A task Brent closed (Done, Parked, Missed) while 079 held it: its status, date and
--- priority stay his, no comment and no history row; only what is still 079's goes:
--- 079's note (exactly as written) and the reason 'prerequisite' (back to the one
--- before the block), so un-parking it later shows no stale note. The record closes
--- ('closed'). The caller holds the task's row lock. Returns true when it wrote the task.
-CREATE OR REPLACE FUNCTION task_auto_block_close_closed(p_user_id UUID, p_task_id UUID, p_now TIMESTAMPTZ)
-RETURNS BOOLEAN
+-- A task Brent closed (Done, Parked, Missed) while 079 held it is his: nothing is
+-- written to it while it stays closed (067's rule: no write, no comment; a Done
+-- task's updated_at feeds the briefs' "done today"), and its block record stays
+-- open. When he reopens it (any closed -> open status change) and nothing it waits
+-- on is open any more, this BEFORE trigger takes back, in that same write, what is
+-- still 079's: its note (exactly as written) and the reason 'prerequisite' (back to
+-- the one before the block; kept when he reopens it straight into Blocked/Waiting),
+-- and closes the record ('closed'). So un-parking shows no stale note (fix round 1).
+-- Something still open: the record stays, the next Done/removal settles it.
+CREATE OR REPLACE FUNCTION task_auto_block_on_reopen()
+RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = public
 AS $$
 DECLARE
   v_rec task_auto_blocks%ROWTYPE;
-  v_task tasks%ROWTYPE;
   v_ours BOOLEAN;
-  v_reason_back BOOLEAN;
+  v_prev_writer TEXT;
 BEGIN
-  IF current_setting('mission_control.auto_block_writer', true) IS DISTINCT FROM 'on'
-     AND current_setting('mission_control.unblock_writer', true) IS DISTINCT FROM 'on' THEN
-    RAISE EXCEPTION 'only the auto-block trigger and the unblock waiter call this' USING ERRCODE = '42501';
-  END IF;
   SELECT * INTO v_rec FROM public.task_auto_blocks b
-   WHERE b.task_id = p_task_id AND b.user_id = p_user_id AND b.closed_at IS NULL;
+   WHERE b.task_id = NEW.id AND b.user_id = NEW.user_id AND b.closed_at IS NULL;
   IF NOT FOUND THEN
-    RETURN false;
+    RETURN NEW;
   END IF;
-  SELECT * INTO v_task FROM public.tasks t WHERE t.id = p_task_id AND t.user_id = p_user_id;
-  v_ours := v_rec.filled_waiting_on IS NOT NULL AND v_task.waiting_on IS NOT DISTINCT FROM v_rec.filled_waiting_on;
-  v_reason_back := v_task.blocked_reason::TEXT IS NOT DISTINCT FROM 'prerequisite'
-    AND v_rec.prior_blocked_reason IS DISTINCT FROM 'prerequisite';
-  IF v_ours OR v_reason_back THEN
-    UPDATE public.tasks
-       SET waiting_on = CASE WHEN v_ours THEN NULL ELSE waiting_on END,
-           blocked_reason = CASE WHEN v_reason_back THEN v_rec.prior_blocked_reason::blocked_reason ELSE blocked_reason END
-     WHERE id = p_task_id AND user_id = p_user_id;
+  IF task_auto_block_text(NEW.user_id, NEW.id) IS NOT NULL THEN
+    RETURN NEW;
   END IF;
+  v_ours := v_rec.filled_waiting_on IS NOT NULL AND NEW.waiting_on IS NOT DISTINCT FROM v_rec.filled_waiting_on;
+  IF v_ours THEN
+    NEW.waiting_on := NULL;
+  END IF;
+  IF NEW.status::TEXT <> 'Blocked/Waiting' AND NEW.blocked_reason::TEXT IS NOT DISTINCT FROM 'prerequisite' THEN
+    NEW.blocked_reason := v_rec.prior_blocked_reason::blocked_reason;
+  END IF;
+  v_prev_writer := current_setting('mission_control.auto_block_writer', true);
+  PERFORM set_config('mission_control.auto_block_writer', 'on', true);
   UPDATE public.task_auto_blocks
-     SET closed_at = p_now, closed_reason = 'closed', restored_status = false, cleared_waiting_on = v_ours
+     SET closed_at = now(), closed_reason = 'closed', restored_status = false, cleared_waiting_on = v_ours
    WHERE id = v_rec.id;
-  RETURN v_ours OR v_reason_back;
+  PERFORM set_config('mission_control.auto_block_writer', COALESCE(v_prev_writer, ''), true);
+  RETURN NEW;
 END;
 $$;
+
+DROP TRIGGER IF EXISTS trg_tasks_auto_block_reopen ON tasks;
+CREATE TRIGGER trg_tasks_auto_block_reopen
+  BEFORE UPDATE OF status ON tasks
+  FOR EACH ROW
+  WHEN (OLD.status IN ('Done', 'Parked', 'Missed') AND NEW.status IN ('Backlog', 'Planned', 'In Progress', 'Blocked/Waiting'))
+  EXECUTE FUNCTION task_auto_block_on_reopen();
 
 -- ── 3. Block (a new link) ─────────────────────────────────────────────────
 
@@ -460,9 +470,9 @@ BEGIN
   END IF;
 
   IF v_task.status::TEXT NOT IN ('Backlog', 'Planned', 'In Progress', 'Blocked/Waiting') THEN
-    -- Closed by Brent: his status stays; only 079's own note and reason go (fix round 1).
-    PERFORM task_auto_block_close_closed(p_user_id, v_task.id, p_now);
-    RETURN 'closed';
+    -- Closed by Brent: nothing is written to it; the record stays open and
+    -- trg_tasks_auto_block_reopen settles it if he reopens the task (fix round 1).
+    RETURN 'none';
   END IF;
 
   v_ours := v_rec.filled_waiting_on IS NOT NULL AND v_task.waiting_on IS NOT DISTINCT FROM v_rec.filled_waiting_on;
@@ -661,8 +671,8 @@ BEGIN
   IF p_entered_done THEN
     -- ── a. Unblock ──
     IF v_task.status::TEXT NOT IN ('Backlog', 'Planned', 'In Progress', 'Blocked/Waiting') THEN
-      -- 079: a closed task's record closes; its status stays, only 079's own note and reason go (fix round 1).
-      PERFORM task_auto_block_close_closed(p_user_id, v_task.id, p_now);
+      -- 079: nothing is written to a closed task (067's rule); its record stays open and
+      -- trg_tasks_auto_block_reopen settles it if Brent reopens the task (fix round 1).
       RETURN 'none';
     END IF;
     IF v_task.unblocked_at IS NOT NULL THEN
@@ -985,8 +995,6 @@ $$;
 
 REVOKE ALL ON FUNCTION task_auto_block_refresh_note(UUID, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION task_auto_block_refresh_note(UUID, UUID) TO authenticated, service_role;
-REVOKE ALL ON FUNCTION task_auto_block_close_closed(UUID, UUID, TIMESTAMPTZ) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION task_auto_block_close_closed(UUID, UUID, TIMESTAMPTZ) TO authenticated, service_role;
 REVOKE ALL ON FUNCTION task_auto_block_text(UUID, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION task_auto_block_text(UUID, UUID) TO authenticated, service_role;
 REVOKE ALL ON FUNCTION task_auto_block_apply(UUID, UUID, BOOLEAN, TIMESTAMPTZ) FROM PUBLIC, anon;

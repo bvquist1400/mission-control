@@ -246,7 +246,7 @@ try {
     assert.equal(psql(`SELECT has_table_privilege('authenticated', 'public.task_auto_blocks', 'DELETE');`), "f");
     assert.equal(psql(`SELECT has_table_privilege('authenticated', 'public.task_auto_blocks', 'TRUNCATE');`), "f");
     assert.equal(psql(`SELECT indexdef LIKE '%UNIQUE%WHERE (closed_at IS NULL)%' FROM pg_indexes WHERE indexname = 'idx_task_auto_blocks_one_open';`), "t");
-    for (const fn of ["task_auto_block_apply(uuid,uuid,boolean,timestamptz)", "task_auto_block_settle(uuid,uuid,timestamptz)", "task_auto_block_text(uuid,uuid)", "task_auto_block_refresh_note(uuid,uuid)", "task_auto_block_close_closed(uuid,uuid,timestamptz)"]) {
+    for (const fn of ["task_auto_block_apply(uuid,uuid,boolean,timestamptz)", "task_auto_block_settle(uuid,uuid,timestamptz)", "task_auto_block_text(uuid,uuid)", "task_auto_block_refresh_note(uuid,uuid)"]) {
       assert.equal(psql(`SELECT has_function_privilege('anon', '${fn}', 'EXECUTE');`), "f", fn);
       assert.equal(psql(`SELECT prosecdef FROM pg_proc WHERE oid = '${fn}'::regprocedure;`), "f", `${fn} SECURITY INVOKER`);
     }
@@ -491,7 +491,7 @@ try {
     assert.equal(systemComments(s2).at(-1), "Nothing it waits on is open any more, so the Waiting on note was cleared.");
   });
 
-  await test("hand edit then a new link: blocked again from the status Brent set (the old record superseded); a closed task's record closes", () => {
+  await test("hand edit then a new link: blocked again from the status Brent set (the old record superseded); a closed task's record closes when it is reopened", () => {
     const b1 = makeTask(userA, { title: "First", tags: P });
     const b2 = makeTask(userA, { title: "Second", tags: P });
     const w = makeTask(userA, { status: "Backlog", tags: P });
@@ -509,6 +509,8 @@ try {
     setStatus(userA, w2, "Parked");
     setStatus(userA, b3, "Done");
     assert.equal(task(w2).status, "Parked");
+    assert.equal(blocks(w2)[0].closed_reason, null, "FR1: nothing written while closed; the record waits for a reopen");
+    setStatus(userA, w2, "Planned");
     assert.equal(blocks(w2)[0].closed_reason, "closed");
   });
 
@@ -562,28 +564,41 @@ try {
     assert.equal(task(w).waiting_on, "Sam first");
   });
 
-  await test("FR1 P3-2 (probe P5): parked while blocked, then the link removed (or the item Done): 079's note and reason go, Parked stays, no comment; un-parked it shows no stale note", () => {
+  await test("FR1 P3-2 (probe P5): parked while blocked, then the link removed (or the item Done): no write while Parked (067's rule); un-parked, 079's note and reason are gone in that same write", () => {
     for (const how of ["removed", "done"]) {
       const blocker = makeTask(userA, { title: `Park ${how}`, tags: P });
       const w = makeTask(userA, { tags: P });
       const linkId = link(userA, w, blocker);
       setStatus(userA, w, "Parked");
       const comments = systemComments(w).length;
+      const parkedAt = psql(`SELECT updated_at FROM tasks WHERE id = ${q(w)};`);
       if (how === "removed") unlink(userA, linkId);
       else setStatus(userA, blocker, "Done");
-      assert.deepEqual([task(w).status, task(w).waiting_on, task(w).blocked_reason], ["Parked", null, null], how);
-      assert.equal(systemComments(w).length, comments, `${how}: no comment on a closed task`);
-      assert.deepEqual(blocks(w).map((b) => [b.closed_reason, b.cleared_waiting_on]), [["closed", true]], how);
+      assert.equal(psql(`SELECT updated_at FROM tasks WHERE id = ${q(w)};`), parkedAt, `${how}: no write on a closed task`);
+      assert.equal(task(w).status, "Parked");
       setStatus(userA, w, "Planned");
       assert.deepEqual([task(w).status, task(w).waiting_on, task(w).blocked_reason], ["Planned", null, null], `${how}: un-parked, nothing stale`);
+      assert.equal(systemComments(w).length, comments, `${how}: no comment`);
+      assert.deepEqual(blocks(w).map((b) => [b.closed_reason, b.cleared_waiting_on]), [["closed", true]], how);
     }
-    // A note Brent typed on the parked task stays.
+    // Un-parked while it still waits on something open: the block stays (its record too), the status is his.
+    const open = makeTask(userA, { title: "Still open", tags: P });
+    const w3 = makeTask(userA, { tags: P });
+    link(userA, w3, open);
+    setStatus(userA, w3, "Parked");
+    setStatus(userA, w3, "Planned");
+    assert.deepEqual([task(w3).status, task(w3).waiting_on], ["Planned", "Still open"]);
+    assert.ok(openBlock(w3));
+    setStatus(userA, open, "Done");
+    assert.deepEqual([task(w3).status, task(w3).waiting_on], ["Planned", null], "the next Done clears 079's note");
+    // A note Brent typed on the parked task stays; a Done task left alone is never written.
     const b2 = makeTask(userA, { tags: P });
     const w2 = makeTask(userA, { tags: P });
     const l2 = link(userA, w2, b2);
     setStatus(userA, w2, "Parked");
     edit(userA, w2, `waiting_on = 'After the holidays'`);
     unlink(userA, l2);
+    setStatus(userA, w2, "Backlog");
     assert.equal(task(w2).waiting_on, "After the holidays");
   });
 
@@ -820,10 +835,9 @@ try {
     }
   });
 
-  await test("invariant: at most one open record per task, and every open record's task is still open", () => {
+  await test("invariant: at most one open record per task (a closed task's record stays open until it is reopened: FR1)", () => {
     const owners = users.map(q).join(", ");
     assert.equal(psql(`SELECT count(*) FROM (SELECT task_id FROM task_auto_blocks WHERE user_id IN (${owners}) AND closed_at IS NULL GROUP BY task_id HAVING count(*) > 1) x;`), "0");
-    assert.equal(psql(`SELECT count(*) FROM task_auto_blocks b JOIN tasks t ON t.id = b.task_id WHERE b.user_id IN (${owners}) AND b.closed_at IS NULL AND t.status::TEXT IN ('Done','Missed');`), "0");
   });
 } finally {
   for (const id of users) {
