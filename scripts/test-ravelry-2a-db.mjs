@@ -103,9 +103,21 @@ const yarnState = (projectId) => psql(`SELECT coalesce(string_agg(concat_ws('|',
 const gearOf = (projectId) => psql(`SELECT coalesce(gear, '<null>') FROM craft_projects WHERE project_id='${projectId}';`);
 
 const A = await user(), B = await user();
+async function waitForSchema() {
+  for (let i = 0; i < 40; i++) {
+    const { error } = await admin.from("craft_gear_commits").select("id").limit(1);
+    const { error: e2 } = await admin.from("craft_yarns").select("yards_needed_min").limit(1);
+    if (!error && !e2) return;
+    await sleep(250);
+  }
+  throw new Error("the API never saw 078");
+}
 const UP = readFileSync(new URL("../supabase/migrations/078_craft_yarn_yards_min.sql", import.meta.url), "utf8");
 const DOWN = readFileSync(new URL("../supabase/rollbacks/078_craft_yarn_yards_min.down.sql", import.meta.url), "utf8");
 const column = () => psql("SELECT coalesce((SELECT data_type || '|' || is_nullable || '|' || coalesce(column_default,'-') FROM information_schema.columns WHERE table_schema='public' AND table_name='craft_yarns' AND column_name='yards_needed_min'), 'none');");
+// Fix round 1 (Fable P3-c): test:craft-db's re-apply ladder ends at 076, so make sure 078 is on the stack first.
+if (column() === "none" || psql("SELECT to_regclass('public.craft_gear_commits') IS NULL;") === "t") { psql(UP); console.log("applied 078 (the stack didn't have it)"); }
+await waitForSchema();
 const tableHash = () => psql("SELECT md5(coalesce(string_agg(concat_ws('|', id, name, coalesce(color,''), coalesce(yards_needed::text,''), updated_at), ',' ORDER BY id), '')) FROM craft_yarns;");
 try {
   await test("078: one nullable NUMERIC column, no default; the CHECK refuses a negative; existing rows stay NULL; rollback removes it, re-apply and a re-run are clean, no row rewritten", async () => {
@@ -117,6 +129,7 @@ try {
     const before = tableHash();
     psql(DOWN);
     assert.equal(column(), "none");
+    assert.equal(psql("SELECT to_regclass('public.craft_gear_commits') IS NULL;"), "t", "the down drops the commit table too");
     assert.equal(psql("SELECT count(*) FROM pg_constraint WHERE conname='craft_yarns_yards_needed_min_check';"), "0");
     psql(DOWN); // re-running the down is safe
     assert.equal(tableHash(), before, "rows untouched by the rollback (apart from the dropped column)");
@@ -124,10 +137,15 @@ try {
     psql(UP); // re-running the up is safe (the column constraint is skipped with the column)
     assert.equal(column(), "numeric|YES|-");
     assert.equal(psql("SELECT count(*) FROM pg_constraint WHERE conname='craft_yarns_yards_needed_min_check' AND contype='c';"), "1");
+    assert.equal(psql("SELECT string_agg(privilege_type, ',' ORDER BY privilege_type) FROM information_schema.role_table_grants WHERE table_name='craft_gear_commits' AND grantee='authenticated';"), "DELETE,INSERT,SELECT", "rows are never updated");
+    assert.equal(psql("SELECT count(*) FROM pg_policies WHERE tablename='craft_gear_commits';"), "4");
+    assert.equal(psql("SELECT count(*) FROM information_schema.role_table_grants WHERE table_name='craft_gear_commits' AND grantee='anon';"), "0");
+    await waitForSchema();
     assert.equal(tableHash(), before, "rows untouched by the re-apply");
     assert.equal(psql(`SELECT count(*) FROM craft_yarns WHERE project_id='${s.projectId}' AND yards_needed_min IS NULL;`), "2", "the old value went with the rollback; rows stay NULL until Import again");
     // The API roles can read and write it (071's grants), RLS still applies.
     let own;
+    await waitForSchema();
     for (let i = 0; i < 40; i++) { // PostgREST reloads its schema cache on 078's NOTIFY, a moment later
       own = await A.client.from("craft_yarns").update({ yards_needed_min: 400 }).eq("id", s.ravelryYarnId).select("yards_needed_min");
       if (own.error?.code !== "PGRST204") break;
@@ -222,6 +240,39 @@ try {
     await other2.end();
     assert.equal((await pending2).status, 409);
     assert.equal(gearOf(s.projectId), "typed elsewhere");
+  });
+
+  await test("FR1 (Fable P2-1 / Codex F1) on a real database: four commits of one yarn_add token at once → exactly one 200 and one new row; the others 409 changed", async () => {
+    const s = seed(A.id, "Fake concurrent add");
+    const change = { kind: "yarn_add", yarn: { name: "Rios", skeins: 3 } };
+    const p = await call(A, s.projectId, "preview", { change });
+    const replies = await Promise.all([1, 2, 3, 4].map(() => call(A, s.projectId, "commit", { change, token: p.body.token })));
+    assert.deepEqual(replies.map((r) => r.status).sort(), [200, 409, 409, 409], JSON.stringify(replies.map((r) => r.body.reason ?? r.body.saved)));
+    assert.equal(psql(`SELECT count(*) FROM craft_yarns WHERE project_id='${s.projectId}' AND name='Rios';`), "1");
+    assert.equal(psql(`SELECT count(*) FROM craft_gear_commits WHERE project_id='${s.projectId}';`), "1");
+    // Two different previews of the same state committed together: one goes in.
+    const a = { kind: "yarn_add", yarn: { name: "A" } }, b = { kind: "needles", needles: "US 2" };
+    const pa = await call(A, s.projectId, "preview", { change: a }), pb = await call(A, s.projectId, "preview", { change: b });
+    const both = await Promise.all([call(A, s.projectId, "commit", { change: a, token: pa.body.token }), call(A, s.projectId, "commit", { change: b, token: pb.body.token })]);
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+  });
+
+  await test("FR1 (Codex F2) on a real database: needles US 6 → back to the old line → the US 6 token replayed is refused; a fresh preview of US 6 works; RLS keeps the commit record private", async () => {
+    const s = seed(A.id, "Fake ABA scarf");
+    const six = { kind: "needles", needles: "US 6" };
+    const first = await commitOf(A, s.projectId, six);
+    assert.equal(first.commit.status, 200);
+    const back = await commitOf(A, s.projectId, { kind: "needles", needles: "US 8 bamboo" });
+    assert.equal(back.commit.status, 200);
+    const replay = await call(A, s.projectId, "commit", { change: six, token: first.preview.token });
+    assert.deepEqual([replay.status, replay.body.reason, gearOf(s.projectId)], [409, "changed", "US 8 bamboo"]);
+    const fresh = await commitOf(A, s.projectId, six);
+    assert.equal(fresh.commit.status, 200);
+    assert.equal(gearOf(s.projectId), "US 6");
+    const seen = await B.client.from("craft_gear_commits").select("id").eq("project_id", s.projectId);
+    assert.deepEqual(seen.data, [], "another user sees no commit rows");
+    const update = await A.client.from("craft_gear_commits").update({ base_rev: 99 }).eq("project_id", s.projectId).select("id");
+    assert.ok(update.error, "rows can't be updated (no UPDATE grant)");
   });
 
   await test("Import on a real database (fake Ravelry): the first yarn gets yards_needed 722 and yards_needed_min 437; Import again keeps typed rows (also ones added through the gear tools)", async () => {

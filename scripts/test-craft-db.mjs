@@ -29,6 +29,11 @@ const down076 = readFileSync(new URL("../supabase/rollbacks/076_craft_add_sittin
 const up075 = `${readFileSync(new URL("../supabase/migrations/075_craft_reset.sql", import.meta.url), "utf8")}\n${up076}`;
 const down075 = `${down076}\n${readFileSync(new URL("../supabase/rollbacks/075_craft_reset.down.sql", import.meta.url), "utf8")}`;
 // Craft S4: 075 sits on 074, so it comes off before any 074 rollback and goes back right after 074 is re-applied.
+// Ravelry 2a: 078 (craft_yarns.yards_needed_min, craft_gear_commits) sits on 071, so it comes off before the 071
+// rollback and goes back last (the stack keeps 078 for the suites after this one).
+const up078 = readFileSync(new URL("../supabase/migrations/078_craft_yarn_yards_min.sql", import.meta.url), "utf8");
+const down078 = readFileSync(new URL("../supabase/rollbacks/078_craft_yarn_yards_min.down.sql", import.meta.url), "utf8");
+const has078 = () => psql("SELECT to_regclass('public.craft_gear_commits') IS NOT NULL;") === "t";
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const asyncSql = (sql, dbUser = "postgres") => new Promise(resolve => { const child = spawn("docker", ["exec", "-i", container, "psql", "-U", dbUser, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"]); let stdout = "", stderr = ""; child.stdout.on("data", c => stdout += c); child.stderr.on("data", c => stderr += c); child.on("close", code => resolve({ code, stdout, stderr })); child.stdin.end(sql); });
 // Interactive sessions make the reviewed lock order reproducible, without timing luck.
@@ -526,6 +531,8 @@ ROLLBACK;`, target === "auth user" ? "supabase_admin" : "postgres");
         const had072 = psql("SELECT to_regprocedure('craft_setup_project(uuid,uuid,jsonb,text)') IS NOT NULL") === "t";
         const had073 = psql("SELECT to_regprocedure('craft_rows(uuid,uuid,integer,integer,text,uuid)') IS NOT NULL") === "t";
         const had074 = psql("SELECT to_regclass('public.craft_frogs') IS NOT NULL") === "t";
+        const had078 = has078();
+        if (had078) psql(down078);
         if (has075()) psql(down075);
         if (had074) psql(down074);
         if (had073) psql(down073);
@@ -543,6 +550,7 @@ ROLLBACK;`, target === "auth user" ? "supabase_admin" : "postgres");
         if (had074) psql(up075);
         assert.equal(fingerprint(), before);
         assert.equal(psql("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'craft_%'"), had074 ? "10" : "9");
+        if (had078) psql(up078);
     });
 }
 finally {

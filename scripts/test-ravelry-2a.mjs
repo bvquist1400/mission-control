@@ -8,6 +8,7 @@
 // the base commit (fail-before proof).
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -173,8 +174,8 @@ await test("Read routes (owner, MCP path): pattern search → small page with id
   assert.equal(r.headers.get("cache-control"), "no-store");
   assert.deepEqual(r.body, { patterns: [
     { id: 700101, name: "Flax", designer: "Tin Can Knits", free: true, link: "https://www.ravelry.com/patterns/library/flax" },
-    { id: 700102, name: "Ranunculus", designer: "Midori Hirose", free: false, link: "https://www.ravelry.com/patterns/library/ranunculus-7" }], page: 1, pages: 37, total: 74 });
-  assert.equal(fake.calls[0].search, "?query=raglan&craft=knitting&weight=worsted&designer=Tin+Can+Knits&fit=child&availability=free&page=1&page_size=2");
+    { id: 700102, name: "Ranunculus", designer: "Midori Hirose", free: false, link: "https://www.ravelry.com/patterns/library/ranunculus-7" }], page: 1, pages: 37, total: 74, more: true });
+  assert.equal(fake.calls[0].search, "?query=raglan&craft=knitting&weight=worsted&designs-by=Tin+Can+Knits&fit=child&availability=free&page=1&page_size=2");
   assert.doesNotMatch(JSON.stringify(r.body), /images\.example|photo/);
 });
 await test("Read routes: pattern details → yardage low/top/as written, sizes, weight, needles, gauge, suggested yarns, notebook flags, link; never the PDF, download link, notes or photos", async () => {
@@ -386,19 +387,30 @@ function fakeDb(seed = {}) {
     task_checklist_items: [1, 2, 3, 4].map((r) => itemRow(PART1, r, r <= 2)),
     craft_links: [], craft_yarns: [yarnRow(Y1), yarnRow(Y2, { role: "From Ravelry", name: "Sueño Worsted", color: "1350 Plum · lot 7H7749", weight: "Worsted", skeins_on_hand: 2, yards_per_skein: 182, yards_needed: 722, yards_needed_min: 437 })],
     notes: [], note_links: [], craft_segments: [], craft_frogs: [], work_sessions: [], work_session_items: [], craft_sitting_details: [], craft_timers: [], craft_notes: [], tasks: [],
+    craft_gear_commits: [],
     ...structuredClone(seed),
   };
   const log = [];
-  let seq = 0, stamp = 0;
+  let seq = 0, stamp = 0, commitId = 0;
+  // 078's unique keys on craft_gear_commits, as Postgres would enforce them (23505).
+  const UNIQUE = { craft_gear_commits: [["user_id", "token"], ["user_id", "project_id", "base_rev"]] };
   const hooks = { beforeWrite: null };
   function query(table) {
     const conds = [], entry = { table, op: "select", filters: [] };
     let op = "select", payload = null, returning = false;
-    const rows = () => (tables[table] ?? []).filter((row) => conds.every((cond) => cond(row)));
+    let sortDesc = null, cap = null;
+    const rows = () => {
+      let out = (tables[table] ?? []).filter((row) => conds.every((cond) => cond(row)));
+      if (sortDesc) out = [...out].sort((a, b) => (a[sortDesc] < b[sortDesc] ? 1 : a[sortDesc] > b[sortDesc] ? -1 : 0));
+      return cap === null ? out : out.slice(0, cap);
+    };
     const run = () => {
       log.push(entry);
       if (op === "insert") {
-        const list = (Array.isArray(payload) ? payload : [payload]).map((row) => ({ id: `${table}-${++seq}`, created_at: `2026-12-04T00:00:${String(seq).padStart(2, "0")}Z`, updated_at: `2026-12-04T00:00:${String(seq).padStart(2, "0")}.000001+00:00`, sort_order: 0, runouts: [], ...row }));
+        const incoming = Array.isArray(payload) ? payload : [payload];
+        for (const keys of UNIQUE[table] ?? []) for (const row of incoming) if (tables[table].some((t) => keys.every((k) => t[k] === row[k]))) return { data: null, error: { code: "23505", message: "duplicate key" } };
+        if (table === "craft_gear_commits") { const list = incoming.map((row) => ({ id: ++commitId, created_at: "2026-12-05T00:00:00Z", ...row })); tables[table].push(...list); return { data: list, error: null }; }
+        const list = incoming.map((row) => ({ id: table === "craft_yarns" ? (++seq, randomUUID()) : `${table}-${++seq}`, created_at: `2026-12-04T00:00:${String(seq).padStart(2, "0")}Z`, updated_at: `2026-12-04T00:00:${String(seq).padStart(2, "0")}.000001+00:00`, sort_order: 0, runouts: [], ...row }));
         tables[table].push(...list);
         return { data: list, error: null };
       }
@@ -412,12 +424,14 @@ function fakeDb(seed = {}) {
       eq(col, val) { entry.filters.push(`eq ${col}`); conds.push((row) => row[col] === val); return q; },
       in(col, vals) { entry.filters.push(`in ${col}`); conds.push((row) => vals.includes(row[col])); return q; },
       is(col, val) { entry.filters.push(`is ${col}`); conds.push((row) => (row[col] ?? null) === val); return q; },
-      like() { return q; }, order() { return q; }, limit() { return q; },
+      like() { return q; },
+      order(col, opts) { if (opts?.ascending === false) sortDesc = col; return q; },
+      limit(n) { cap = n; return q; },
       insert(value) { op = "insert"; entry.op = op; payload = value; return q; },
       update(value) { op = "update"; entry.op = op; payload = value; return q; },
       delete() { op = "delete"; entry.op = op; return q; },
       range(from, to) { const out = run(); return Promise.resolve(out.error ? out : { data: out.data.slice(from, to + 1), error: null }); },
-      single() { const out = run(); return Promise.resolve(out.data?.length === 1 ? { data: out.data[0], error: null } : { data: null, error: { code: "PGRST116", message: "none" } }); },
+      single() { const out = run(); if (out.error) return Promise.resolve(out); return Promise.resolve(out.data?.length === 1 ? { data: out.data[0], error: null } : { data: null, error: { code: "PGRST116", message: "none" } }); },
       maybeSingle() { const out = run(); return Promise.resolve({ data: out.data?.[0] ?? null, error: out.error }); },
       then(resolve, reject) { return Promise.resolve(run()).then(resolve, reject); },
     };
@@ -646,7 +660,15 @@ await test("Migration 078: additive only (one nullable column + CHECK), with a m
   const down = readFileSync(new URL("../supabase/rollbacks/078_craft_yarn_yards_min.down.sql", import.meta.url), "utf8");
   const sql = up.replace(/--[^\n]*/g, "");
   assert.match(sql, /ADD COLUMN IF NOT EXISTS yards_needed_min NUMERIC\s+CONSTRAINT craft_yarns_yards_needed_min_check CHECK \(yards_needed_min IS NULL OR yards_needed_min >= 0\);/);
-  assert.doesNotMatch(sql, /\bDROP\b|\bUPDATE\b|\bDELETE\b|NOT NULL|DEFAULT|CREATE (OR REPLACE )?FUNCTION|TRIGGER|POLICY|GRANT|REVOKE/i);
+  // Fix round 1: plus one new table (single-use commits); still nothing dropped, updated or rewritten.
+  const outsideTable = sql.slice(0, sql.indexOf("CREATE TABLE IF NOT EXISTS craft_gear_commits"));
+  assert.doesNotMatch(outsideTable, /\bDROP\b|\bUPDATE\b|\bDELETE\b|NOT NULL|DEFAULT|CREATE (OR REPLACE )?FUNCTION|TRIGGER|POLICY|GRANT|REVOKE/i);
+  assert.doesNotMatch(sql, /CREATE (OR REPLACE )?FUNCTION|CREATE TRIGGER|\bUPDATE craft|\bDELETE FROM|DROP TABLE|DROP COLUMN|ALTER COLUMN/i);
+  assert.match(sql, /CONSTRAINT craft_gear_commits_token_key UNIQUE \(user_id, token\)/);
+  assert.match(sql, /CONSTRAINT craft_gear_commits_rev_key UNIQUE \(user_id, project_id, base_rev\)/);
+  assert.equal((sql.match(/CREATE POLICY "Users can (view|insert|update|delete) own craft_gear_commits"/g) ?? []).length, 4, "4-policy pattern");
+  assert.match(sql, /GRANT SELECT, INSERT, DELETE ON craft_gear_commits TO authenticated, service_role;/);
+  assert.match(down, /DROP TABLE IF EXISTS craft_gear_commits;/);
   assert.match(down, /DROP CONSTRAINT IF EXISTS craft_yarns_yards_needed_min_check/);
   assert.match(down, /DROP COLUMN IF EXISTS yards_needed_min/);
   const types = readFileSync(new URL("../src/types/supabase.generated.ts", import.meta.url), "utf8");
@@ -720,6 +742,123 @@ await test("Needles & yarn sheet: the craft sheets' look, each row with Edit / R
   const dropped = await gearUi.saveGearChange(PROJECT, { kind: "needles", needles: "US 6" }, async () => { throw new TypeError("fetch failed"); });
   assert.deepEqual(dropped, { ok: false, error: "Not saved: the connection dropped. Try again." });
 });
+// ── 8. Fix round 1 (Fable P2-1/P2-2, Codex F1–F4, the small items) ──────────
+await test("FR1-1 (Fable P2-1 / Codex F1): four commits of one yarn_add token at once → one 200, three 409 changed, exactly one new row", async () => {
+  const db = fakeDb();
+  const change = { kind: "yarn_add", yarn: { name: "Rios", skeins: 3 } };
+  const p = await gearCall(db, "preview", { change });
+  const replies = await Promise.all([1, 2, 3, 4].map(() => gearCall(db, "commit", { change, token: p.body.token })));
+  assert.deepEqual(replies.map((r) => r.status).sort(), [200, 409, 409, 409]);
+  assert.ok(replies.filter((r) => r.status === 409).every((r) => r.body.reason === "changed"));
+  assert.equal(db.tables.craft_yarns.filter((y) => y.name === "Rios").length, 1);
+  // Two different changes previewed from the same state and committed together: only one goes in (one per revision).
+  const a = { kind: "yarn_add", yarn: { name: "A" } }, b = { kind: "yarn_add", yarn: { name: "B" } };
+  const [pa, pb] = await Promise.all([gearCall(db, "preview", { change: a }), gearCall(db, "preview", { change: b })]);
+  const both = await Promise.all([gearCall(db, "commit", { change: a, token: pa.body.token }), gearCall(db, "commit", { change: b, token: pb.body.token })]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+});
+await test("FR1-2 (Codex F2): a used token stays used when the state comes back (ABA): needles US 6 → back to the old line → replay refused; an add → remove → replay refused; a new preview of the same change still works", async () => {
+  const db = fakeDb();
+  const six = { kind: "needles", needles: "US 6" };
+  const p1 = await gearCall(db, "preview", { change: six });
+  assert.equal((await gearCall(db, "commit", { change: six, token: p1.body.token })).status, 200);
+  const back = { kind: "needles", needles: "US 8 bamboo" };
+  const p2 = await gearCall(db, "preview", { change: back });
+  assert.equal((await gearCall(db, "commit", { change: back, token: p2.body.token })).status, 200);
+  const replay = await gearCall(db, "commit", { change: six, token: p1.body.token });
+  assert.deepEqual([replay.status, replay.body.reason, db.tables.craft_projects[0].gear], [409, "changed", "US 8 bamboo"]);
+  const again = await gearCall(db, "preview", { change: six });
+  assert.notEqual(again.body.token, p1.body.token, "the revision moved, so the same change has a new token");
+  assert.equal((await gearCall(db, "commit", { change: six, token: again.body.token })).status, 200);
+  const add = { kind: "yarn_add", yarn: { name: "Rios" } };
+  const pa = await gearCall(db, "preview", { change: add });
+  await gearCall(db, "commit", { change: add, token: pa.body.token });
+  const rid = db.tables.craft_yarns.find((y) => y.name === "Rios").id;
+  const pr = await gearCall(db, "preview", { change: { kind: "yarn_remove", yarn_id: rid } });
+  const removed = await gearCall(db, "commit", { change: { kind: "yarn_remove", yarn_id: rid }, token: pr.body.token });
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal((await gearCall(db, "commit", { change: add, token: pa.body.token })).status, 409);
+  assert.equal(db.tables.craft_yarns.filter((y) => y.name === "Rios").length, 0);
+});
+await test("FR1-2b: a commit whose write is refused (compare-and-set lost) takes its record back, so nothing is left half-used", async () => {
+  const db = fakeDb();
+  const change = { kind: "needles", needles: "US 5" };
+  const p = await gearCall(db, "preview", { change });
+  db.hooks.beforeWrite = (table) => { if (table === "craft_projects") { db.tables.craft_projects[0].gear = "typed elsewhere"; db.hooks.beforeWrite = null; } };
+  assert.equal((await gearCall(db, "commit", { change, token: p.body.token })).status, 409);
+  assert.equal(db.tables.craft_gear_commits.length, 0);
+});
+await test("FR1-3 (Codex F3): a designer search sends the documented \"designs-by\" parameter (designers/show notes), never \"designer\"", async () => {
+  setEnv(ENV); const fake = fakeRavelry(); withFake(fake);
+  assert.equal((await readCall("patterns?designer=Tin%20Can%20Knits")).status, 200);
+  assert.equal(fake.calls[0].search, "?designs-by=Tin+Can+Knits&page=1&page_size=10");
+  assert.equal(fake.calls[0].query.has("designer"), false);
+  const docs = "/Users/owner/dev/ravelry-docs/ravelry-api.txt";
+  if (existsSync(docs)) assert.match(readFileSync(docs, "utf8"), /set the "designs-by" parameter to the\s+designer's name/);
+});
+await test("FR1-4 (Codex F4): a stash page with no paginator (as documented) says more is \"unknown\" when full, false when short; never a made-up last page", async () => {
+  setEnv(ENV);
+  const entries = (n) => Array.from({ length: n }, (_, i) => ({ ...FX2.stash_list.stash[0], id: 811000 + i, permalink: `s-${i}` }));
+  for (const [n, size, expected] of [[10, 10, { pages: null, total: null, more: "unknown" }], [4, 10, { pages: null, total: null, more: false }], [2, 2, { pages: null, total: null, more: "unknown" }]]) {
+    const fake = fakeRavelry({ fail: { "GET /people/testknitter/stash/list.json": () => new Response(JSON.stringify({ stash: entries(n) }), { status: 200 }) } }); withFake(fake);
+    const r = await readCall(`stash?page_size=${size}`);
+    assert.equal(r.status, 200);
+    assert.deepEqual({ pages: r.body.pages, total: r.body.total, more: r.body.more }, expected, `${n} of ${size}`);
+    if (expected.more === "unknown") assert.match(r.body.note, /ask for the next page/);
+  }
+  const fake = fakeRavelry(); withFake(fake);
+  const withPaginator = await readCall("stash");
+  assert.deepEqual([withPaginator.body.pages, withPaginator.body.total, withPaginator.body.more], [1, 2, false]);
+  assert.equal(fmt.pagingOf({ paginator: { page: 2, page_count: 5, results: 50 } }, 2, 10, 10).more, true);
+});
+await test("FR1-5 (Fable P2-2): Edit on a row opens its form right under that row, scrolled into view with the cursor in the first field; no red line before Save is tried", async () => {
+  const initial = { project_id: PROJECT, project: "Scarf", needles: "US 8 bamboo", yarns: [
+    { id: Y1, part_id: null, part: null, name: "My leftover", colour: null, lot: null, weight: null, skeins: null, yards_per_skein: null, yards_needed: null, yards_needed_min: null, pattern_needs: null, from_ravelry: false },
+    { id: Y2, part_id: null, part: null, name: "Sueño Worsted", colour: "1350 Plum", lot: "7H7749", weight: "Worsted", skeins: 2, yards_per_skein: 182, yards_needed: 722, yards_needed_min: 437, pattern_needs: "pattern needs 437–722 yd", from_ravelry: true }] };
+  const html = renderToStaticMarkup(createElement(gearUi.GearSheet, { projectId: PROJECT, focus: { edit: Y1 }, initial, onClose() {}, onSaved() {} }));
+  assert.doesNotMatch(html, /role="alert"/, "no alert before Save");
+  assert.doesNotMatch(html, /Say which yarn fields change/);
+  assert.match(html, /<p class="craft-sheet-hint">No change yet\.<\/p>/);
+  const rowStart = html.indexOf("My leftover<small"), nextRow = html.indexOf("Sueño Worsted<small");
+  const form = html.indexOf('<form aria-label="Edit yarn"');
+  assert.ok(rowStart >= 0 && form > rowStart && form < nextRow, "the form sits under the row being edited, before the next row");
+  assert.match(html, /id="gear-name"[^>]*value="My leftover"/);
+  assert.doesNotMatch(html.slice(form, html.indexOf("</form>", form)), /<button type="submit"[^>]* disabled=""/, "Save can be tried (it then says what's wrong)");
+  const src = readFileSync(new URL("../src/components/craft/CraftGear.tsx", import.meta.url), "utf8");
+  assert.match(src, /formRef\.current\?\.scrollIntoView\?\.\(\{ block: "start", behavior: "smooth" \}\)/);
+  assert.match(src, /firstFieldRef\.current\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(src, /ref=\{key === "name" \? firstFieldRef : undefined\}/);
+  assert.match(src, /if \(attempted\) return <p className="craft-sheet-error" role="alert">/);
+});
+await test("FR1 small: the sheet lists rows like the card (oldest first); a colour starting \"lot \" is refused plainly (never read back as a lot); an edit whose colour + lot run over 60 is a 400, not a 500", async () => {
+  const db = fakeDb({ craft_yarns: [yarnRow("ffffffff-4444-4444-8444-444444444441", { name: "Old", created_at: "2026-11-01T00:00:00Z" }), yarnRow("00000000-4444-4444-8444-444444444442", { name: "New", created_at: "2026-12-01T00:00:00Z" })] });
+  assert.deepEqual((await gearCall(db, "read")).body.yarns.map((y) => y.name), ["Old", "New"]);
+  for (const change of [{ kind: "yarn_add", yarn: { name: "x", colour: "lot 7 red" } }, { kind: "yarn_edit", yarn_id: Y1, yarn: { colour: "Lot 7" } }]) {
+    const r = await gearCall(fakeDb(), "preview", { change });
+    assert.deepEqual([r.status, r.body.reason], [400, "bad_input"]);
+    assert.match(r.body.error, /can't start with "lot "/);
+  }
+  const long = await gearCall(fakeDb(), "preview", { change: { kind: "yarn_edit", yarn_id: Y2, yarn: { lot: "L".repeat(50) } } });
+  assert.deepEqual([long.status, long.body.reason], [400, "bad_input"]);
+});
+await test("FR1 small: craft_gear_edit takes yarn \"color\" as colour (never silently dropped); both spellings with different values are refused", async () => {
+  const db = fakeDb();
+  network = async (url, init) => {
+    const u = new URL(url);
+    const segments = u.pathname.replace(/^\/api\/mcp-upstream\//, "").split("/");
+    const action = (init.method ?? "GET") === "GET" ? "read" : segments[3] === "preview" ? "preview" : "commit";
+    return (await import("../src/lib/craft/http.ts")).craftGearRoute(gearReq(db, PROJECT, segments.slice(2).join("/"), init.method ?? "GET", init.body ? JSON.parse(init.body) : undefined, { source: "mcp_oauth" }), action, segments[1]);
+  };
+  try {
+    const prev = await oauthCall("craft_gear_edit", { project_id: PROJECT, action: "preview", change: { kind: "yarn_edit", yarn_id: Y1, yarn: { color: "Teal" } } });
+    assert.equal(prev.result.isError, undefined, prev.result.content[0].text);
+    assert.match(toolData(prev).summary, /colour and lot “Grey”|colour and lot none → “Teal”/);
+    const clash = await oauthCall("craft_gear_edit", { project_id: PROJECT, action: "preview", change: { kind: "yarn_edit", yarn_id: Y1, yarn: { color: "Teal", colour: "Red" } } });
+    assert.equal(clash.result.isError, true);
+    assert.match(clash.result.content[0].text, /colour and yarn\.color differ/);
+  } finally { network = null; }
+});
+
 await test("Copy: no vendor or assistant product names in any new file; the read tools never name the legacy key", () => {
   for (const file of ["src/lib/ravelry/read.ts", "src/lib/ravelry/read-format.ts", "src/lib/ravelry/yardage.ts", "src/lib/craft/gear.ts", "src/lib/craft/gear-service.ts", "src/components/craft/CraftGear.tsx", "src/app/api/ravelry/[...path]/route.ts", "supabase/migrations/078_craft_yarn_yards_min.sql"]) {
     const text = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");

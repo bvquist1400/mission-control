@@ -35,7 +35,7 @@ export type GearChange =
 export interface GearYarnRow {
   id: string; part_id: string | null; role: string | null; name: string; color: string | null; weight: string | null;
   yards_per_skein: number | null; skeins_on_hand: number | null; yards_needed: number | null; yards_needed_min?: number | null;
-  updated_at: string;
+  created_at?: string; updated_at: string;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -83,7 +83,10 @@ function yarnFields(raw: unknown, partial: boolean): Partial<YarnFields> {
   only(raw, YARN_KEYS, "yarn");
   const out: Partial<YarnFields> = {};
   if (!partial || "name" in raw) out.name = text(raw.name, "name", YARN_NAME_MAX, true) as string;
-  if (!partial || "colour" in raw) out.colour = text(raw.colour, "colour", YARN_COLOR_MAX);
+  if (!partial || "colour" in raw) {
+    out.colour = text(raw.colour, "colour", YARN_COLOR_MAX);
+    if (out.colour && /^lot\s/i.test(out.colour)) throw new GearInputError("A colour can't start with \"lot \" (that's where the dye lot goes). Put the lot in lot.");
+  }
   if (!partial || "lot" in raw) out.lot = text(raw.lot, "lot", YARN_COLOR_MAX);
   if (!partial || "weight" in raw) out.weight = text(raw.weight, "weight", YARN_WEIGHT_MAX);
   if (!partial || "skeins" in raw) out.skeins = amount(raw.skeins, "skeins");
@@ -119,6 +122,9 @@ export function parseGearChange(raw: unknown): GearChange {
 }
 
 function colorFits(colour: string | null | undefined, lot: string | null | undefined) {
+  // Fix round 1: "lot …" at the start of the stored text is where the dye lot lives, so a colour may not start with it
+  // (it would read back as a lot).
+  if (colour && /^lot\s/i.test(colour)) throw new GearInputError("A colour can't start with \"lot \" (that's where the dye lot goes). Put the lot in lot.");
   const color = yarnColorText(colour ?? null, lot ?? null);
   if (color && color.length > YARN_COLOR_MAX) throw new GearInputError(`colour and lot together are longer than ${YARN_COLOR_MAX} characters.`);
   return color;

@@ -1,12 +1,15 @@
 /**
  * Ravelry 2a: the needles line and yarn rows, server side. Read, preview (a token, nothing written) and commit, the
- * craft_setup pattern: the token is sha256 over the state the preview saw (the needles line and every yarn row of the
- * project, each field) plus the project id and the exact change, so a commit is refused (409 `changed`) when anything
- * changed since the preview, when the token was already used (every committed change changes the state; a change that
- * changes nothing is refused at preview), or when it came from another project's preview. Then each write is a
- * compare-and-set on what the preview saw (the needles line's old value; the yarn row's `updated_at`), so an edit
- * landing between the check and the write is refused too, never overwritten. Every read and write filters by user and
- * project and runs as the caller (RLS).
+ * craft_setup pattern: the token is sha256 over the state the preview saw (the needles line, every yarn row of the
+ * project with each field, and the project's gear revision = its latest craft_gear_commits row id) plus the project id
+ * and the exact change, so a commit is refused (409 `changed`) when anything changed since the preview or when it came
+ * from another project's preview. Single use (fix round 1): before writing, the commit records itself in
+ * craft_gear_commits (migration 078) with its token and the revision it was made from; UNIQUE (user, project,
+ * base_rev) and UNIQUE (user, token) make the second of two commits from one preview a 409, also when they arrive
+ * together and also when the state later returns to what the preview saw (every commit advances the revision). Then
+ * each write is a compare-and-set on what the preview saw (the needles line's old value; the yarn row's `updated_at`),
+ * so an edit landing between the check and the write is refused too, never overwritten; a commit whose write fails
+ * deletes its own record. Every read and write filters by user and project and runs as the caller (RLS).
  */
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -20,7 +23,7 @@ import {
 
 type Client = SupabaseClient<Database>;
 const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
-const YARN_COLUMNS = "id, part_id, role, name, color, weight, yards_per_skein, skeins_on_hand, yards_needed, yards_needed_min, updated_at";
+const YARN_COLUMNS = "id, part_id, role, name, color, weight, yards_per_skein, skeins_on_hand, yards_needed, yards_needed_min, created_at, updated_at";
 
 export class GearRefusal extends Error {
   readonly status: number; readonly reason: string;
@@ -34,29 +37,31 @@ export const GEAR_WORDS = {
   not_craft: "This project isn't on the craft screen.",
 } as const;
 
-interface GearState { project_id: string; project_name: string; gear: string | null; yarns: GearYarnRow[]; parts: { id: string; name: string }[] }
+interface GearState { project_id: string; project_name: string; gear: string | null; rev: number; yarns: GearYarnRow[]; parts: { id: string; name: string }[] }
 
 async function readState(supabase: Client, userId: string, projectId: string): Promise<GearState> {
   const { data: craft, error } = await supabase.from("craft_projects").select("project_id, gear").eq("user_id", userId).eq("project_id", projectId).maybeSingle();
   if (error) throw error;
   if (!craft) throw new GearRefusal(404, "not_craft", GEAR_WORDS.not_craft);
-  const [project, yarns, parts] = await Promise.all([
+  const [project, rev, yarns, parts] = await Promise.all([
     supabase.from("projects").select("id, name").eq("user_id", userId).eq("id", projectId).maybeSingle(),
+    supabase.from("craft_gear_commits").select("id").eq("user_id", userId).eq("project_id", projectId).order("id", { ascending: false }).limit(1).maybeSingle(),
     pagedSelect<GearYarnRow>((from, to) => supabase.from("craft_yarns").select(YARN_COLUMNS).eq("user_id", userId).eq("project_id", projectId).order("id").range(from, to)),
     pagedSelect<{ id: string; name: string }>((from, to) => supabase.from("craft_parts").select("id, name").eq("user_id", userId).eq("project_id", projectId).order("id").range(from, to)),
   ]);
   if (project.error) throw project.error;
-  return { project_id: projectId, project_name: (project.data as { name?: string } | null)?.name ?? "", gear: craft.gear ?? null, yarns, parts };
+  if (rev.error) throw rev.error;
+  return { project_id: projectId, project_name: (project.data as { name?: string } | null)?.name ?? "", gear: craft.gear ?? null, rev: Number(rev.data?.id ?? 0), yarns, parts };
 }
 
 const field = (value: unknown) => (value === null || value === undefined ? "" : String(value));
 /** The state text a token covers: the needles line and every yarn row, sorted by id; texts hashed so no separator can be forged. */
-export function gearStateText(state: Pick<GearState, "project_id" | "gear" | "yarns">): string {
+export function gearStateText(state: Pick<GearState, "project_id" | "gear" | "yarns" | "rev">): string {
   const rows = [...state.yarns].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((y) => [
     "y", y.id, field(y.part_id), sha(field(y.role)), sha(y.name), sha(field(y.color)), sha(field(y.weight)),
     field(y.yards_per_skein), field(y.skeins_on_hand), field(y.yards_needed), field(y.yards_needed_min), field(y.updated_at),
   ].join("|"));
-  return [`craft-gear-v1|${state.project_id}`, `g|${state.gear === null ? "-" : sha(state.gear)}`, ...rows].join("\n");
+  return [`craft-gear-v2|${state.project_id}`, `r|${state.rev}`, `g|${state.gear === null ? "-" : sha(state.gear)}`, ...rows].join("\n");
 }
 /** The change in one canonical text (keys in a fixed order). */
 export function gearChangeText(change: GearChange): string {
@@ -66,11 +71,12 @@ export function gearChangeText(change: GearChange): string {
   const parts = (["name", "colour", "lot", "weight", "skeins", "yards_per_skein"] as const).map((key) => (key in y ? `${key}=${y[key] === null ? "-" : sha(String(y[key]))}` : `${key}~`));
   return change.kind === "yarn_add" ? `yarn_add|${field(change.part_id)}|${parts.join("|")}` : `yarn_edit|${change.yarn_id}|${parts.join("|")}`;
 }
-export const gearToken = (state: Pick<GearState, "project_id" | "gear" | "yarns">, change: GearChange) => sha(`${sha(gearStateText(state))}|${sha(gearChangeText(change))}`);
+export const gearToken = (state: Pick<GearState, "project_id" | "gear" | "yarns" | "rev">, change: GearChange) => sha(`${sha(gearStateText(state))}|${sha(gearChangeText(change))}`);
 
 function readView(state: GearState) {
   const partName = (id: string | null) => (id ? state.parts.find((p) => p.id === id)?.name ?? null : null);
-  const yarns = [...state.yarns].map((y) => gearYarnView(y, partName(y.part_id)));
+  // The card's order: oldest first, then id (fix round 1: the sheet listed rows by id).
+  const yarns = [...state.yarns].sort((a, b) => field(a.created_at).localeCompare(field(b.created_at)) || a.id.localeCompare(b.id)).map((y) => gearYarnView(y, partName(y.part_id)));
   return { project_id: state.project_id, project: state.project_name, needles: state.gear?.trim() || null, yarns };
 }
 
@@ -82,7 +88,12 @@ export async function readCraftGear(supabase: Client, userId: string, projectId:
 function checkChange(change: GearChange, state: GearState): string {
   if (change.kind === "yarn_add" && change.part_id && !state.parts.some((p) => p.id === change.part_id)) throw new GearRefusal(400, "no_part", GEAR_WORDS.no_part);
   if ((change.kind === "yarn_edit" || change.kind === "yarn_remove") && !state.yarns.some((y) => y.id === change.yarn_id)) throw new GearRefusal(404, "no_yarn", GEAR_WORDS.no_yarn);
-  const summary = gearChangeSummary(change, state);
+  let summary: string | null;
+  // An edit's colour + lot are only checked together against the row (e.g. longer than 60 together): a plain 400.
+  try { summary = gearChangeSummary(change, state); } catch (error) {
+    if (error instanceof GearInputError) throw new GearRefusal(400, "bad_input", error.message);
+    throw error;
+  }
   if (!summary) throw new GearRefusal(400, "nothing", GEAR_WORDS.nothing);
   return summary;
 }
@@ -116,6 +127,26 @@ export async function commitCraftGear(supabase: Client, userId: string, projectI
   const state = await readState(supabase, userId, projectId);
   if (gearToken(state, change) !== body.token) throw new GearRefusal(409, "changed", GEAR_WORDS.changed);
   const summary = checkChange(change, state);
+  // Single use: record the commit first. A second commit of this preview (in flight now, or a replay after the state
+  // came back) hits a unique key and is refused before anything is written.
+  const { data: record, error: recordError } = await supabase.from("craft_gear_commits")
+    .insert({ user_id: userId, project_id: projectId, base_rev: state.rev, token: body.token }).select("id").single();
+  if (recordError) {
+    if ((recordError as { code?: string }).code === "23505") throw new GearRefusal(409, "changed", GEAR_WORDS.changed);
+    throw recordError;
+  }
+  try {
+    await writeChange(supabase, userId, projectId, change, state);
+  } catch (error) {
+    // The change didn't happen: take the record back so the revision is what it was (best effort; a leftover record
+    // only makes the preview stale, never lets anything through).
+    await supabase.from("craft_gear_commits").delete().eq("user_id", userId).eq("project_id", projectId).eq("id", (record as { id: number }).id);
+    throw error;
+  }
+  return { saved: true, summary, gear: await readCraftGear(supabase, userId, projectId), view: await loadCraftView(supabase, userId, projectId) };
+}
+
+async function writeChange(supabase: Client, userId: string, projectId: string, change: GearChange, state: GearState) {
   const lost = () => new GearRefusal(409, "changed", GEAR_WORDS.changed);
   if (change.kind === "needles") {
     let q = supabase.from("craft_projects").update({ gear: change.needles }).eq("user_id", userId).eq("project_id", projectId);
@@ -139,5 +170,4 @@ export async function commitCraftGear(supabase: Client, userId: string, projectI
     if (error) throw error;
     if (!data?.length) throw lost();
   }
-  return { saved: true, summary, gear: await readCraftGear(supabase, userId, projectId), view: await loadCraftView(supabase, userId, projectId) };
 }

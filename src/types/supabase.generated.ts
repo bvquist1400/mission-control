@@ -453,6 +453,42 @@ export type Database = {
           },
         ]
       }
+      craft_gear_commits: {
+        Row: {
+          base_rev: number
+          created_at: string
+          id: number
+          project_id: string
+          token: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          base_rev: number
+          created_at?: string
+          id?: number
+          project_id: string
+          token: string
+          user_id: string
+        }
+        Update: {
+          base_rev?: number
+          created_at?: string
+          id?: number
+          project_id?: string
+          token?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "craft_gear_commits_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       craft_instructions: {
         Row: {
           created_at: string

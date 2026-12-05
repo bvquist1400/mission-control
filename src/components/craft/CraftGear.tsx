@@ -6,7 +6,7 @@
  * refused ("changed … Preview again") instead of overwritten. What Save will do is shown first (gearChangeSummary,
  * the server's own words). No Ravelry call: this edits Baseline's craft tables only.
  */
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
@@ -83,6 +83,19 @@ export function GearSheet({ projectId, focus, initial = null, onClose, onSaved, 
   });
   const [removing, setRemoving] = useState<string | null>(null);
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
+  // Fix round 1 (phone): a form's problems show (red) only after Save was tried; before, one neutral line.
+  const [attempted, setAttempted] = useState(false);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const firstFieldRef = useRef<HTMLInputElement | null>(null);
+  // Opening a row's form (or Add yarn) brings it into view and puts the cursor in its first field.
+  useEffect(() => {
+    if (!editing || !gear) return;
+    const id = requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+      firstFieldRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [editing, gear]);
 
   useEffect(() => {
     if (initial) return;
@@ -106,7 +119,7 @@ export function GearSheet({ projectId, focus, initial = null, onClose, onSaved, 
     const reply = await saveGearChange(projectId, change, fetcher);
     if (!reply.ok) { setState({ busy: false, error: reply.error }); return; }
     setState({ busy: false, error: null });
-    setGear(reply.gear); setNeedles(reply.gear?.needles ?? ""); setEditing(null); setRemoving(null); setDraft(EMPTY);
+    setGear(reply.gear); setNeedles(reply.gear?.needles ?? ""); setEditing(null); setRemoving(null); setDraft(EMPTY); setAttempted(false);
     onSaved(reply.view, reply.summary);
   }
 
@@ -116,8 +129,40 @@ export function GearSheet({ projectId, focus, initial = null, onClose, onSaved, 
   const field = (key: keyof YarnDraft, label: string, max: number, extra: { inputMode?: "decimal"; placeholder?: string } = {}) => (
     <div className="craft-field">
       <label htmlFor={`gear-${key}`}>{label}</label>
-      <Input id={`gear-${key}`} value={draft[key]} maxLength={max} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} {...extra} />
+      <Input id={`gear-${key}`} ref={key === "name" ? firstFieldRef : undefined} value={draft[key]} maxLength={max} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} {...extra} />
     </div>
+  );
+  const openForm = (target: string | "new", row: GearYarnView | null) => {
+    setEditing(target); setDraft(row ? draftOf(row) : EMPTY); setRemoving(null); setAttempted(false); setState({ busy: false, error: null });
+  };
+  const closeForm = () => { setEditing(null); setAttempted(false); setState({ busy: false, error: null }); };
+  /** Before Save is tried: "No change yet." / what Add needs, in the neutral style. After: the problem, red. */
+  const draftLine = (() => {
+    if (!yarnDraft) return null;
+    if (!yarnDraft.error) return <p className="craft-sheet-preview">{yarnDraft.text}</p>;
+    if (attempted) return <p className="craft-sheet-error" role="alert">{yarnDraft.error}</p>;
+    const calm = editing === "new" && !draft.name.trim() ? "Type the yarn's name to add it." : editing !== "new" && /Say which yarn fields change/.test(yarnDraft.error) ? "No change yet." : yarnDraft.error;
+    return <p className="craft-sheet-hint">{calm}</p>;
+  })();
+  const yarnForm = editing && (
+    <form ref={formRef} onSubmit={(e: FormEvent) => { e.preventDefault(); setAttempted(true); void save(yarnDraft?.change ?? null); }} aria-label={editing === "new" ? "Add yarn" : "Edit yarn"}>
+      <p className="rv-k">{editing === "new" ? "Add yarn" : `Edit ${editRow?.name ?? "yarn"}`}</p>
+      {field("name", "Yarn", YARN_NAME_MAX, { placeholder: "e.g. Malabrigo Rios" })}
+      {field("colour", "Colour", YARN_COLOR_MAX)}
+      {field("lot", "Dye lot", YARN_COLOR_MAX)}
+      {field("weight", "Weight", YARN_WEIGHT_MAX, { placeholder: "e.g. worsted" })}
+      {field("skeins", "Skeins", 12, { inputMode: "decimal" })}
+      {field("yards_per_skein", "Yards per skein", 12, { inputMode: "decimal" })}
+      {editRow?.from_ravelry && <p className="craft-sheet-hint">This row came from Ravelry: Import again will replace it. Add a typed row to keep a change for good.</p>}
+      <div className="craft-sheet-foot">
+        {draftLine}
+        {state.error && <p className="craft-sheet-error" role="alert">{state.error}</p>}
+        <div className="craft-sheet-actions">
+          <Button type="button" variant="secondary" size="lg" onClick={closeForm} disabled={state.busy}>Cancel</Button>
+          <Button type="submit" variant="primary" size="lg" disabled={state.busy} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : editing === "new" ? "Add yarn" : "Save yarn"}</Button>
+        </div>
+      </div>
+    </form>
   );
 
   return (
@@ -143,8 +188,8 @@ export function GearSheet({ projectId, focus, initial = null, onClose, onSaved, 
                     <p className="rv-v">{y.name}<small className="rv-typed">{y.from_ravelry ? " · from Ravelry" : " · typed"}{y.part ? ` · ${y.part}` : ""}</small></p>
                     <p className="rv-s">{[yarnColorText(y.colour, y.lot), y.weight, y.skeins !== null ? `${y.skeins} ${y.skeins === 1 ? "skein" : "skeins"}` : null, y.yards_per_skein !== null ? `${y.yards_per_skein} yd each` : null, y.pattern_needs].filter(Boolean).join(" · ") || "No details yet"}</p>
                     <div className="rv-links">
-                      <button type="button" onClick={() => { setEditing(y.id); setDraft(draftOf(y)); setRemoving(null); setState({ busy: false, error: null }); }} disabled={state.busy} aria-label={`Edit yarn ${y.name}`}>Edit</button>
-                      <button type="button" onClick={() => { setRemoving(y.id); setEditing(null); setState({ busy: false, error: null }); }} disabled={state.busy} aria-label={`Remove yarn ${y.name}`}>Remove</button>
+                      <button type="button" onClick={() => openForm(y.id, y)} disabled={state.busy} aria-label={`Edit yarn ${y.name}`}>Edit</button>
+                      <button type="button" onClick={() => { closeForm(); setRemoving(y.id); }} disabled={state.busy} aria-label={`Remove yarn ${y.name}`}>Remove</button>
                     </div>
                     {removing === y.id && (
                       <div className="rv-confirm" role="group" aria-label={`Remove yarn ${y.name}`}>
@@ -153,31 +198,13 @@ export function GearSheet({ projectId, focus, initial = null, onClose, onSaved, 
                         <Button variant="danger" size="sm" onClick={() => { void save({ kind: "yarn_remove", yarn_id: y.id }); }} disabled={state.busy} aria-busy={state.busy || undefined}>Remove</Button>
                       </div>
                     )}
+                    {editing === y.id && yarnForm}
                   </li>
                 ))}</ul> : <p className="rv-s">No yarn on this project yet.</p>}
-                {editing === null && <div className="rv-links"><button type="button" onClick={() => { setEditing("new"); setDraft(EMPTY); setRemoving(null); }} disabled={state.busy}>Add yarn</button></div>}
+                {editing === null && <div className="rv-links"><button type="button" onClick={() => openForm("new", null)} disabled={state.busy}>Add yarn</button></div>}
+                {editing === "new" && yarnForm}
               </div>
             </div>
-            {editing && (
-              <form onSubmit={(e: FormEvent) => { e.preventDefault(); void save(yarnDraft?.change ?? null); }} aria-label={editing === "new" ? "Add yarn" : "Edit yarn"}>
-                <p className="rv-k">{editing === "new" ? "Add yarn" : `Edit ${editRow?.name ?? "yarn"}`}</p>
-                {field("name", "Yarn", YARN_NAME_MAX, { placeholder: "e.g. Malabrigo Rios" })}
-                {field("colour", "Colour", YARN_COLOR_MAX)}
-                {field("lot", "Dye lot", YARN_COLOR_MAX)}
-                {field("weight", "Weight", YARN_WEIGHT_MAX, { placeholder: "e.g. worsted" })}
-                {field("skeins", "Skeins", 12, { inputMode: "decimal" })}
-                {field("yards_per_skein", "Yards per skein", 12, { inputMode: "decimal" })}
-                {editRow?.from_ravelry && <p className="craft-sheet-hint">This row came from Ravelry: Import again will replace it. Add a typed row to keep a change for good.</p>}
-                <div className="craft-sheet-foot">
-                  {yarnDraft && (yarnDraft.error ? <p className="craft-sheet-error" role="alert">{yarnDraft.error}</p> : <p className="craft-sheet-preview">{yarnDraft.text}</p>)}
-                  {state.error && <p className="craft-sheet-error" role="alert">{state.error}</p>}
-                  <div className="craft-sheet-actions">
-                    <Button type="button" variant="secondary" size="lg" onClick={() => { setEditing(null); setState({ busy: false, error: null }); }} disabled={state.busy}>Cancel</Button>
-                    <Button type="submit" variant="primary" size="lg" disabled={state.busy || !yarnDraft?.change} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : editing === "new" ? "Add yarn" : "Save yarn"}</Button>
-                  </div>
-                </div>
-              </form>
-            )}
             {!editing && state.error && <p className="craft-sheet-error" role="alert">{state.error}</p>}
           </>
         )}

@@ -48,7 +48,7 @@ export async function ravelryRead(config: RavelryConfig, client: RavelryClient, 
       const query = searchQuery(params);
       const json = await cached(config, `search?${query}`, now, () => client.searchPatterns(query));
       const patterns = items(json.patterns).map(patternListItem);
-      return { patterns, ...pagingOf(json, Number(query.get("page")), patterns.length) };
+      return { patterns, ...pagingOf(json, Number(query.get("page")), patterns.length, Number(query.get("page_size"))) };
     }
     if (what === "patterns") {
       pageInput(params);
@@ -78,7 +78,7 @@ export async function ravelryRead(config: RavelryConfig, client: RavelryClient, 
       const query = new URLSearchParams({ page: String(page), page_size: String(page_size), sort: "recent" });
       const json = await cached(config, `stash?${query}`, now, () => client.listStash(query));
       const stash = items(json.stash).map((s) => stashListItem(s, user));
-      return { stash, ...pagingOf(json, page, stash.length) };
+      return { stash, ...pagingOf(json, page, stash.length, page_size) };
     }
     if (what === "stash") {
       pageInput(params);
@@ -99,12 +99,12 @@ export async function ravelryRead(config: RavelryConfig, client: RavelryClient, 
       const query = new URLSearchParams({ page: String(page), page_size: String(page_size) });
       const json = await cached(config, `queue?${query}`, now, () => client.listQueue(query));
       const queue = items(json.queued_projects).map(queueItem);
-      return { queue, ...pagingOf(json, page, queue.length) };
+      return { queue, ...pagingOf(json, page, queue.length, page_size) };
     }
     const query = favoritesQuery(params);
     const json = await cached(config, `favorites?${query}`, now, () => client.listFavorites(query));
     const favorites = items(json.favorites).map(favoriteItem);
-    return { favorites, ...pagingOf(json, Number(query.get("page")), favorites.length) };
+    return { favorites, ...pagingOf(json, Number(query.get("page")), favorites.length, Number(query.get("page_size"))) };
   } catch (error) {
     if (error instanceof ReadInputError) throw new RavelryRefusal(400, "bad_input", error.message);
     if (error instanceof RavelryError && error.status === 429) throw new RavelryRefusal(503, "rate_limited", RATE_LIMITED_WORDS);

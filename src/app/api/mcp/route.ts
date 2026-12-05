@@ -1260,6 +1260,7 @@ function createMcpServer(): McpServer {
   const gearYarnSchema = z.object({
     name: z.string().optional().describe('Yarn name, e.g. "Malabrigo Rios" (required when adding)'),
     colour: z.string().nullable().optional().describe('Colour or colourway, e.g. "Teal Feather" (null clears)'),
+    color: z.string().nullable().optional().describe('Same as colour (either spelling; not both with different values)'),
     lot: z.string().nullable().optional().describe('Dye lot from the ball band (null clears)'),
     weight: z.string().nullable().optional().describe('Yarn weight, e.g. "worsted" (null clears)'),
     skeins: z.number().nonnegative().nullable().optional().describe('Skeins on hand (null clears)'),
@@ -1301,7 +1302,15 @@ function createMcpServer(): McpServer {
     async ({ project_id, action, change, token }) => {
       const base = `https://mission-control-orpin-chi.vercel.app/api/craft/${encodeURIComponent(project_id)}/gear`;
       if (action === 'commit' && !token) return { ...toMcpResponse({ error: 'token is required for commit; run preview first' }), isError: true };
-      const clean = Object.fromEntries(Object.entries(change).filter(([, value]) => value !== undefined));
+      const clean: Record<string, unknown> = Object.fromEntries(Object.entries(change).filter(([, value]) => value !== undefined));
+      // Fix round 1: "color" (US spelling) is "colour", never silently dropped.
+      if (change.yarn && 'color' in change.yarn && change.yarn.color !== undefined) {
+        const { color, ...yarn } = change.yarn;
+        if ('colour' in yarn && yarn.colour !== undefined && yarn.colour !== color) {
+          return { ...toMcpResponse({ error: 'yarn.colour and yarn.color differ; send one of them', reason: 'bad_input' }), isError: true };
+        }
+        clean.yarn = Object.fromEntries(Object.entries({ ...yarn, colour: color }).filter(([, value]) => value !== undefined));
+      }
       const res = await fetch(action === 'preview' ? `${base}/preview` : base, {
         method: 'POST',
         headers: { 'X-Mission-Control-Key': process.env.MISSION_CONTROL_API_KEY!, 'Content-Type': 'application/json' },
@@ -1370,7 +1379,7 @@ function createMcpServer(): McpServer {
 
   mcp.tool(
     'ravelry_list_stash',
-    'List (browse) your Ravelry yarn stash, most recent first: id, yarn, colour, dye lot, weight, skeins, yards, where it is stored, status, link. Small pages; ravelry_get_stash for one entry. Read only.',
+    'List (browse) your Ravelry yarn stash, most recent first: id, yarn, colour, dye lot, weight, skeins, yards, where it is stored, status, link. Small pages; when the reply says more is "unknown", ask for the next page. ravelry_get_stash for one entry. Read only.',
     { page: pageArg, page_size: pageSizeArg },
     async (args) => ravelryGet('stash', args)
   );

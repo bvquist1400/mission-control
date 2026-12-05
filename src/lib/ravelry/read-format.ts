@@ -75,7 +75,8 @@ export function searchQuery(params: URLSearchParams): URLSearchParams {
   if (query) out.set("query", query);
   if (craft) out.set("craft", craft);
   if (weight) out.set("weight", weight);
-  if (designer) out.set("designer", designer);
+  // The docs (designers/show notes): search a designer's patterns with "designs-by" = the designer's name.
+  if (designer) out.set("designs-by", designer);
   if (fit) out.set("fit", fit);
   if (availability) out.set("availability", availability);
   out.set("page", String(page));
@@ -100,15 +101,23 @@ export function refInput(raw: string): string {
   return text;
 }
 
-export interface Paging { page: number; pages: number; total: number | null }
-export function pagingOf(json: Json, page: number, shown: number): Paging {
+/**
+ * Paging as Ravelry told it. `more` is true / false only when it is known; "unknown" when Ravelry sent no paginator
+ * and the page came back full (fix round 1: the stash list documents no paginator, so a full page may have more).
+ */
+export interface Paging { page: number; pages: number | null; total: number | null; more: boolean | "unknown" }
+export const MORE_UNKNOWN_NOTE = "Ravelry didn't say how many pages there are; ask for the next page to see if there is more.";
+export function pagingOf(json: Json, page: number, shown: number, pageSize: number): Paging & { note?: string } {
   const p = obj(json.paginator);
-  return { page: num(p?.page) ?? page, pages: num(p?.page_count) ?? (shown ? page : 0), total: num(p?.results) };
+  const pages = num(p?.page_count), current = num(p?.page) ?? page;
+  if (pages !== null) return { page: current, pages, total: num(p?.results), more: current < pages };
+  if (shown < pageSize) return { page: current, pages: null, total: null, more: false };
+  return { page: current, pages: null, total: null, more: "unknown", note: MORE_UNKNOWN_NOTE };
 }
 /** A local page of a list Ravelry sent whole (his projects, needles). */
 export function localPage<T>(items: T[], page: number, size: number): { items: T[]; paging: Paging } {
-  const pages = Math.max(1, Math.ceil(items.length / size));
-  return { items: items.slice((page - 1) * size, page * size), paging: { page, pages: items.length ? pages : 0, total: items.length } };
+  const pages = items.length ? Math.ceil(items.length / size) : 0;
+  return { items: items.slice((page - 1) * size, page * size), paging: { page, pages, total: items.length, more: page < pages } };
 }
 
 const designerOf = (p: Json) => str(obj(p.designer)?.name) ?? str(obj(p.pattern_author)?.name);

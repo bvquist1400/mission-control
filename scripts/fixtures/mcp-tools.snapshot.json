@@ -303,6 +303,17 @@
                     }
                   ]
                 },
+                "color": {
+                  "description": "Same as colour (either spelling; not both with different values)",
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "lot": {
                   "description": "Dye lot from the ball band (null clears)",
                   "anyOf": [
