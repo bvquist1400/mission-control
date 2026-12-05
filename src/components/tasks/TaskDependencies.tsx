@@ -14,6 +14,7 @@ import { formatDay } from "@/lib/date-cascade-view";
 import { dependencyTaskCandidates, fetchOpenTasksForPicker, pickerHint } from "@/lib/dependency-picker";
 import type { TaskBlocksLink } from "@/lib/task-detail";
 import { waitingOnView } from "@/lib/task-panel";
+import { parseTaskWaitState, type TaskWaitState } from "@/lib/task-auto-block";
 
 interface TaskDependenciesProps {
   taskId: string;
@@ -27,8 +28,9 @@ interface TaskDependenciesProps {
   /** The page's tasks; the picker also loads every open task itself (src/lib/dependency-picker.ts). */
   availableTasks?: TaskWithImplementation[];
   availableCommitments?: CommitmentSummary[];
-  onDependencyAdded?: (dependency: TaskDependencySummary) => void;
-  onDependencyRemoved?: (dependencyId: string) => void;
+  /** taskState: the task's status / note as the database left it (079 may move it to Waiting or back). */
+  onDependencyAdded?: (dependency: TaskDependencySummary, taskState: TaskWaitState | null) => void;
+  onDependencyRemoved?: (dependencyId: string, taskState: TaskWaitState | null) => void;
 }
 
 const taskStatusColors: Record<TaskStatus, string> = {
@@ -207,8 +209,9 @@ export function TaskDependencies({
         throw new Error(typeof data.error === "string" ? data.error : "Couldn't link it");
       }
 
-      const dependency = (await response.json()) as TaskDependencySummary;
-      onDependencyAdded?.(dependency);
+      const body = (await response.json()) as TaskDependencySummary & { task_state?: unknown };
+      const { task_state: rawState, ...dependency } = body;
+      onDependencyAdded?.(dependency as TaskDependencySummary, parseTaskWaitState(rawState));
       setSelectedId("");
       setSearchQuery("");
       setIsAdding(false);
@@ -233,7 +236,8 @@ export function TaskDependencies({
           throw new Error(typeof data.error === "string" ? data.error : "Couldn't remove the link");
         }
 
-        onDependencyRemoved?.(dependencyId);
+        const body = (await response.json().catch(() => null)) as { task_state?: unknown } | null;
+        onDependencyRemoved?.(dependencyId, parseTaskWaitState(body?.task_state));
       } catch (err) {
         setError(err instanceof Error ? err.message : "Couldn't remove the link");
       }

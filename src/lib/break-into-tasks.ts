@@ -238,9 +238,9 @@ export function openStepStatus(umbrellaStatus: string, openIndex: number): OpenS
   return openIndex === 0 && umbrellaStatus === 'In Progress' ? 'In Progress' : 'Planned';
 }
 
-/** What the "Starts as" chip says for an open step in the dialog. */
+/** What the "Starts as" chip says for an open step in the dialog (a chained step is moved to Waiting by 079's auto-block). */
 export function startsAsLabel(umbrellaStatus: string, openIndex: number, waits: boolean): string {
-  if (openIndex > 0 && waits) return 'Blocked by dependency';
+  if (openIndex > 0 && waits) return 'Waiting';
   return openStepStatus(umbrellaStatus, openIndex);
 }
 

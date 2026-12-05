@@ -49,6 +49,8 @@ import {
   railQueue,
   shortDayLabel,
   splitTodayBoard,
+  splitWaitingRail,
+  waitingOnTasksLine,
   weekRangeLabel,
   type MoveChoice,
 } from "@/lib/today/today-board";
@@ -275,6 +277,7 @@ export function WeekBoard({
   const [openStepsKey, setOpenStepsKey] = useState<string | null>(null);
   const [overdueExpanded, setOverdueExpanded] = useState(false);
   const [waitingExpanded, setWaitingExpanded] = useState(false);
+  const [taskWaitsOpen, setTaskWaitsOpen] = useState(false);
   const [flyout, setFlyout] = useState<"overdue" | "waiting" | null>(null);
   const railRef = useRef<HTMLElement | null>(null);
 
@@ -406,7 +409,9 @@ export function WeekBoard({
     return data ? [data] : [];
   });
   const overdueQueue = railQueue(overdueData, overdueExpanded);
-  const waitingQueue = railQueue(split.waiting, waitingExpanded, WAITING_RAIL_LIMIT);
+  // Option (a) (Baseline 766ac120): waits on another task fold under one line, apart from waits on people.
+  const waitingGroups = splitWaitingRail(split.waiting);
+  const waitingQueue = railQueue(waitingGroups.people, waitingExpanded, WAITING_RAIL_LIMIT);
   // Faded late copies (Brent 11/6): an Overdue task also shows on its original day of the shown
   // week. They live outside the counts; the real card (the one to act on) stays in Overdue.
   const lateByDate = lateCopiesByDay(split.overdue, selectedWeekStart);
@@ -896,6 +901,24 @@ export function WeekBoard({
   const overdueCount = split.overdue.length;
   const waitingCount = split.waiting.length;
 
+  const waitingRow = (task: TaskWithImplementation) => (
+    <button
+      key={task.id}
+      type="button"
+      className="tb-wrow"
+      data-task-open={task.id}
+      aria-current={openTaskId === task.id ? "true" : undefined}
+      onClick={() => openTask(task)}
+    >
+      <b>{task.title}</b>
+      <span>
+        {/* Inside the row's button, so the square is a plain mark here. */}
+        <ProjectTag {...squareInputOf(task)} editable={false} />
+        {waitingLine(task)}
+      </span>
+    </button>
+  );
+
   // ── The rail: one copy, used by the week and the day list ───────────────
   const railTabs = (
     <nav className="tb-tabs" aria-label="Overdue and Waiting">
@@ -974,27 +997,26 @@ export function WeekBoard({
           <em>on someone else</em>
         </div>
         {waitingCount === 0 && needsReviewCount === 0 ? <p className="tb-empty">Nothing waiting.</p> : null}
-        {waitingQueue.shown.map((task) => (
-          <button
-            key={task.id}
-            type="button"
-            className="tb-wrow"
-            data-task-open={task.id}
-            aria-current={openTaskId === task.id ? "true" : undefined}
-            onClick={() => openTask(task)}
-          >
-            <b>{task.title}</b>
-            <span>
-              {/* Inside the row's button, so the square is a plain mark here. */}
-              <ProjectTag {...squareInputOf(task)} editable={false} />
-              {waitingLine(task)}
-            </span>
-          </button>
-        ))}
+        {waitingQueue.shown.map(waitingRow)}
         {waitingQueue.hidden > 0 || waitingExpanded ? (
           <button type="button" className="tb-linkbtn" aria-expanded={waitingExpanded} onClick={() => setWaitingExpanded((value) => !value)}>
             {waitingExpanded ? "Show fewer" : `Show ${waitingQueue.hidden} more`}
           </button>
+        ) : null}
+        {waitingGroups.tasks.length > 0 ? (
+          <div className="tb-wfold" data-wait-fold="tasks">
+            <button
+              type="button"
+              className="tb-wfold-btn"
+              aria-expanded={taskWaitsOpen}
+              aria-controls="today-waiting-tasks"
+              onClick={() => setTaskWaitsOpen((value) => !value)}
+            >
+              <span aria-hidden="true">{taskWaitsOpen ? "▾" : "▸"}</span>
+              {waitingOnTasksLine(waitingGroups.tasks.length)}
+            </button>
+            {taskWaitsOpen ? <div id="today-waiting-tasks">{waitingGroups.tasks.map(waitingRow)}</div> : null}
+          </div>
         ) : null}
         {needsReviewCount > 0 ? (
           <Link href="/backlog?review=needs_review" className="tb-linkbtn">

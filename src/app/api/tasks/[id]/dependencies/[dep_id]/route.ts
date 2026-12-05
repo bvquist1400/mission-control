@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuthenticatedRoute } from '@/lib/supabase/route-auth';
+import { readTaskWaitState } from '@/lib/task-auto-block';
 
 // DELETE /api/tasks/[id]/dependencies/[dep_id] - Remove a dependency
 export async function DELETE(
@@ -35,7 +36,9 @@ export async function DELETE(
       return NextResponse.json({ error: 'Dependency not found' }, { status: 404 });
     }
 
-    return NextResponse.json({ success: true });
+    // 079 puts the task back when this was its last open link: read it back.
+    const taskState = await readTaskWaitState(supabase, userId, id);
+    return NextResponse.json({ success: true, ...(taskState ? { task_state: taskState } : {}) });
   } catch (error) {
     console.error('Error deleting dependency:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

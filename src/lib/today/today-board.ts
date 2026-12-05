@@ -166,6 +166,42 @@ export function splitTodayBoard<T extends BoardTaskLike>(input: {
   return { overdue, waiting, board };
 }
 
+/** What the Waiting rail needs to tell a task-wait from a wait on a person or company. */
+export interface WaitingRailTaskLike {
+  blocked_reason?: string | null;
+  waiting_on?: string | null;
+  dependencies?: ReadonlyArray<{ type: string; unresolved: boolean }> | null;
+}
+
+/**
+ * "Waiting on another task" (auto-block, Baseline 766ac120, option (a)): the
+ * reason is 'prerequisite' (what 079 sets, and the task window's "waits on
+ * another task"), or no reason and no note typed while every open link points at
+ * a task. A note typed with no reason, a person/company reason (need info,
+ * decision, approval, external, other) or an open commitment link keeps it with
+ * the waits on people.
+ */
+export function isWaitingOnTask(task: WaitingRailTaskLike): boolean {
+  if (task.blocked_reason === 'prerequisite') return true;
+  if (task.blocked_reason) return false;
+  if ((task.waiting_on ?? '').trim()) return false;
+  const open = (task.dependencies ?? []).filter((dependency) => dependency.unresolved);
+  return open.length > 0 && open.every((dependency) => dependency.type === 'task');
+}
+
+/** The Waiting rail's two groups, each in the order given: waits on people first, task-waits folded under one line. */
+export function splitWaitingRail<T extends WaitingRailTaskLike>(waiting: ReadonlyArray<T>): { people: T[]; tasks: T[] } {
+  const people: T[] = [];
+  const tasks: T[] = [];
+  for (const task of waiting) (isWaitingOnTask(task) ? tasks : people).push(task);
+  return { people, tasks };
+}
+
+/** The fold line: "1 waiting on another task", "4 waiting on other tasks". */
+export function waitingOnTasksLine(count: number): string {
+  return count === 1 ? '1 waiting on another task' : `${count} waiting on other tasks`;
+}
+
 /** The short queue: the first `limit` (all when expanded) and how many are folded away. */
 export function railQueue<T>(items: ReadonlyArray<T>, expanded: boolean, limit = OVERDUE_RAIL_LIMIT): { shown: T[]; hidden: number } {
   if (expanded || items.length <= limit) return { shown: [...items], hidden: 0 };

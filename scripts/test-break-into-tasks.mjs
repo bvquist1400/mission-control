@@ -134,11 +134,11 @@ await test("Dates: a work task due on a Saturday still lands its last step on th
   assert.equal(proposed.dates.at(-1), "2026-10-31");
 });
 
-await test("Starts as: the first open step follows an In Progress task, the rest Planned, waiting ones 'Blocked by dependency'", () => {
+await test("Starts as: the first open step follows an In Progress task, the rest Planned, chained ones 'Waiting' (079)", () => {
   assert.equal(bit.startsAsLabel("In Progress", 0, false), "In Progress");
   assert.equal(bit.startsAsLabel("Planned", 0, false), "Planned");
   assert.equal(bit.startsAsLabel("In Progress", 1, false), "Planned");
-  assert.equal(bit.startsAsLabel("In Progress", 1, true), "Blocked by dependency");
+  assert.equal(bit.startsAsLabel("In Progress", 1, true), "Waiting", "079 moves a chained step to Waiting");
   assert.equal(bit.openStepStatus("In Progress", 1), "Planned");
 });
 

@@ -54,7 +54,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { recalculateTaskPriority } from "../src/lib/priority.ts";
@@ -75,6 +75,11 @@ if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname)) {
 
 const MIGRATION = readFileSync(new URL("../supabase/migrations/067_task_unblocks.sql", import.meta.url), "utf8");
 const ROLLBACK = readFileSync(new URL("../supabase/rollbacks/067_task_unblocks.down.sql", import.meta.url), "utf8");
+// 079 (auto-block) replaces 067's waiter and adds a link trigger that calls 067's helpers, so it comes off
+// before 067's rollback and goes back on after every 067 apply (never re-run 067 alone after 079).
+const M079_URL = new URL("../supabase/migrations/079_task_auto_block.sql", import.meta.url);
+const M079 = existsSync(M079_URL) ? readFileSync(M079_URL, "utf8") : null;
+const R079 = M079 ? readFileSync(new URL("../supabase/rollbacks/079_task_auto_block.down.sql", import.meta.url), "utf8") : null;
 
 function psql(sql) {
   return execFileSync(
@@ -92,6 +97,16 @@ function psqlFails(sql) {
   throw new Error(`expected an error from: ${sql}`);
 }
 const json = (sql) => JSON.parse(psql(sql) || "null");
+/** 067's rollback, with 079 taken off first when this branch has it. */
+function rollback067() {
+  if (R079) psql(R079);
+  psql(ROLLBACK);
+}
+/** 067's apply, with 079 laid back over it. */
+function apply067() {
+  psql(MIGRATION);
+  if (M079) psql(M079);
+}
 const claims = (userId) => `'{"sub":"${userId}","role":"authenticated"}'`;
 /** SQL run as the signed-in user (RLS applies), in one transaction. */
 const asUser = (userId, sql) =>
@@ -229,6 +244,8 @@ function unblockRows(taskId) {
 function systemComments(taskId) {
   return json(`SELECT COALESCE(json_agg(c.content ORDER BY c.created_at), '[]') FROM task_comments c WHERE c.task_id = ${q(taskId)} AND c.source = 'system';`);
 }
+/** The unblock's own comments (079 adds a "Moved to Waiting" comment when a link blocks a Planned task). */
+const unblockComments = (taskId) => systemComments(taskId).filter((content) => content.startsWith("Now unblocked"));
 function transitions(taskId) {
   return json(`SELECT COALESCE(json_agg(json_build_array(from_status, to_status) ORDER BY transitioned_at, created_at), '[]') FROM task_status_transitions WHERE task_id = ${q(taskId)};`);
 }
@@ -257,7 +274,7 @@ try {
   });
 
   await test("067: no backfill (a blocker already Done when 067 is applied changes nothing); rollback and re-apply twice", () => {
-    psql(ROLLBACK);
+    rollback067();
     assert.equal(psql(`SELECT to_regclass('public.task_unblocks') IS NULL;`), "t");
     assert.equal(psql(`SELECT to_regclass('public.task_unblock_retries') IS NULL;`), "t");
     assert.equal(psql(`SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND (p.proname LIKE 'task_unblock%' OR p.proname = 'clear_task_unblock');`), "0", "every function is gone");
@@ -272,7 +289,7 @@ try {
     const before = psql(`SELECT md5(string_agg(t::TEXT, '|' ORDER BY t.id)) FROM tasks t;`);
     const commentsBefore = psql(`SELECT count(*) FROM task_comments;`);
     psql(MIGRATION);
-    psql(MIGRATION);
+    apply067();
     // (The stack's up.sh grants ALL after the migrations ran, so 067's own grants are only visible after this re-apply.)
     const can = (role, table, privilege) => psql(`SELECT has_table_privilege('${role}', 'public.${table}', '${privilege}');`);
     for (const role of ["anon", "authenticated", "service_role"]) {
@@ -327,13 +344,13 @@ try {
   }
 
   await test("busy tables: 067 stops at its lock timeout (55P03), nothing applied, reads not stalled, and the same file then applies", async () => {
-    psql(ROLLBACK);
+    rollback067();
     try {
       await attemptWhileHolderWrites(`UPDATE tasks SET title = title WHERE false;`, MIGRATION);
       assert.equal(psql(unblockedAtColumns), "0", "nothing of 067 was applied");
       assert.equal(psql(`SELECT to_regclass('public.task_unblocks') IS NULL AND to_regclass('public.task_unblock_retries') IS NULL;`), "t");
     } finally {
-      psql(MIGRATION);
+      apply067();
     }
     assert.equal(psql(unblockedAtColumns), "1", "the re-run applied");
     assert.equal(psql(`SELECT count(*) FROM pg_proc WHERE proname = 'task_unblock_on_status_change' AND 'lock_timeout=5s' = ANY(proconfig);`), "1", "the functions keep their own 5s");
@@ -347,7 +364,7 @@ try {
         assert.equal(psql(`SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_tasks_unblock_dependents','trg_commitments_unblock_dependents','trg_tasks_unblock_pill','trg_tasks_unblock_pill_insert','trg_task_dependencies_unblock_reblock');`), "5", `${table}: every trigger is still there`);
       }
     } finally {
-      psql(MIGRATION); // the rest of the run needs 067, also when a waiting rollback finished after the 15s
+      apply067(); // the rest of the run needs 067 (and 079), also when a waiting rollback finished after the 15s
     }
   });
 
@@ -831,9 +848,10 @@ try {
 
   await test("priority: nothing changed, score untouched; reopen puts the stored one back; a partial reopen recalculates", () => {
     const later = psql(`SELECT (now() + INTERVAL '6 days')::TEXT;`);
-    // Pill only: neither status nor date moved, the stored (even stale) score stays.
+    // Pill only: neither status nor date moved, the stored (even stale) score stays. (079: a Planned task
+    // would be blocked by the link and restored, a status change; Brent's own hold stays Waiting, pill only.)
     const b1 = makeTask(userA, { tags: P });
-    const pillOnly = makeTask(userA, { status: "Planned", tags: P, due_at: later, base_priority: 10, priority_score: 77 });
+    const pillOnly = makeTask(userA, { status: "Blocked/Waiting", blocked_reason: "approval", waiting_on: "Joe", tags: P, due_at: later, base_priority: 10, priority_score: 77 });
     link(userA, pillOnly, b1);
     setStatus(userA, b1, "Done");
     assert.equal(task(pillOnly).priority_score, 77);
@@ -1276,9 +1294,10 @@ try {
     psql(`UPDATE tasks SET status = 'Parked', updated_at = now() WHERE id = ${q(closed.waiting)};`);
     psql(`UPDATE task_unblock_retries SET failed_at = now() + INTERVAL '1 minute' WHERE task_id = ${q(closed.waiting)};`); // the parking counts as before the failure
     const parked = psql(`SELECT updated_at FROM tasks WHERE id = ${q(closed.waiting)};`);
+    const commentsBefore = systemComments(closed.waiting).length; // 079's "Moved to Waiting" from the link
     runRetries();
     assert.equal(psql(`SELECT updated_at FROM tasks WHERE id = ${q(closed.waiting)};`), parked, "no write on a closed task");
-    assert.equal(systemComments(closed.waiting).length, 0, "no comment on a closed task");
+    assert.equal(systemComments(closed.waiting).length, commentsBefore, "no comment on a closed task");
     assert.equal(retries(closed.waiting)[0].closed_reason, "nothing_to_do");
 
     const gone = await strandedUnblock();
@@ -1499,7 +1518,7 @@ try {
     runRetries();
     assert.ok(task(waiting).unblocked_at);
     assert.equal(unblockRows(waiting).length, 1);
-    assert.equal(systemComments(waiting).length, 1);
+    assert.equal(unblockComments(waiting).length, 1);
     assert.deepEqual(retries(waiting).map((r) => r.closed_reason), ["applied"]);
   });
 
@@ -1541,7 +1560,7 @@ try {
     runRetries();
     assert.ok(task(waiting).unblocked_at);
     assert.equal(unblockRows(waiting).length, 1);
-    assert.equal(systemComments(waiting).length, 1);
+    assert.equal(unblockComments(waiting).length, 1);
     assert.deepEqual(retries(waiting).map((r) => r.closed_reason), ["applied", "task_changed"]);
   });
 
@@ -1571,7 +1590,9 @@ try {
     const waiting = makeTask(userA, { tags: P });
     const blocker = makeTask(userA, { tags: P });
     const linkId = link(userA, waiting, blocker);
-    assert.deepEqual(await removeLink(waiting, linkId), { status: 200, body: { success: true } });
+    // 079: the reply carries the task as saved (the link had blocked it; removing it puts it back).
+    const removed = await removeLink(waiting, linkId);
+    assert.deepEqual([removed.status, removed.body.success, removed.body.task_state?.status, removed.body.task_state?.waiting_on], [200, true, "Planned", null]);
     const row = linkRow(linkId);
     assert.equal(row.is_resolved, true);
     assert.ok(row.resolved_at);
@@ -1579,7 +1600,7 @@ try {
 
     const legacyId = link(userA, waiting, blocker);
     const legacy = await reply(await linksRoute.DELETE(deleteRequest(`/api/tasks/${waiting}/dependencies?dependencyId=${legacyId}`, clientA, userA), { params: Promise.resolve({ id: waiting }) }));
-    assert.deepEqual(legacy, { status: 200, body: { success: true } });
+    assert.deepEqual([legacy.status, legacy.body.success, legacy.body.task_state?.status], [200, true, "Planned"], "the legacy remove restores it too (079's trigger)");
     assert.equal(linkRow(legacyId).is_resolved, true);
   });
 
@@ -1653,7 +1674,7 @@ try {
     const stored = psql(`SELECT count(*) FROM ${UPDATE_POLICY};`);
     psql(`DROP POLICY IF EXISTS "Users can update own task_dependencies" ON task_dependencies; CREATE POLICY "Users can update own task_dependencies" ON task_dependencies FOR UPDATE USING (true);`);
     try {
-      psql(MIGRATION);
+      apply067();
       assert.equal(psql(`SELECT qual || '|' || with_check FROM ${UPDATE_POLICY};`), "(auth.uid() = user_id)|(auth.uid() = user_id)");
     } finally {
       if (stored === "0") psql(`DROP POLICY IF EXISTS "Users can update own task_dependencies" ON task_dependencies;`);

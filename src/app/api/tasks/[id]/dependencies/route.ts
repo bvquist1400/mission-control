@@ -12,6 +12,7 @@ import {
   type BlocksLink,
 } from '@/lib/task-dependency-links';
 import { requireAuthenticatedRoute } from '@/lib/supabase/route-auth';
+import { readTaskWaitState } from '@/lib/task-auto-block';
 import type { CommitmentStatus, TaskStatus } from '@/types/database';
 
 function asStringOrNull(value: unknown): string | null {
@@ -276,6 +277,10 @@ export async function POST(
       throw error;
     }
 
+    // 079 may have moved this task to Waiting and filled its note: read those
+    // fields back (one row; a failed read leaves task_state out, the link stands).
+    const taskState = await readTaskWaitState(supabase, userId, id);
+
     // Reply from the inserted row and the target read above. Re-reading all of
     // this task's links here could fail on a task with very many links (an
     // over-long id list) and turn a saved link into a 500.
@@ -291,6 +296,7 @@ export async function POST(
         unresolved: targetStatus !== 'Done',
         resolved_at: null,
         created_at: data.created_at,
+        ...(taskState ? { task_state: taskState } : {}),
       },
       { status: 201 }
     );
@@ -340,7 +346,9 @@ export async function DELETE(
       return NextResponse.json({ error: 'Dependency not found' }, { status: 404 });
     }
 
-    return NextResponse.json({ success: true });
+    // Same reply as DELETE /dependencies/[dep_id]: the task as 079 left it.
+    const taskState = await readTaskWaitState(supabase, userId, id);
+    return NextResponse.json({ success: true, ...(taskState ? { task_state: taskState } : {}) });
   } catch (error) {
     console.error('Error deleting dependency:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

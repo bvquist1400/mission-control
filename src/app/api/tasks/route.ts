@@ -11,6 +11,7 @@ import {
 } from '@/lib/task-relations';
 import { queueTaskStatusTransition } from '@/lib/task-status-transitions';
 import { calculateFinalPriorityScore, calculatePriorityBoosts, getHighPriorityStakeholderNames } from '@/lib/priority';
+import { readTaskWaitState } from '@/lib/task-auto-block';
 import { requireAuthenticatedRoute } from '@/lib/supabase/route-auth';
 import {
   famcalListRequiredTags,
@@ -789,6 +790,11 @@ export async function POST(request: NextRequest) {
       if (linkError) {
         return failCreate('blocked_by_task_id link', linkError);
       }
+
+      // 079 moves a new task that waits on an open task to Blocked/Waiting and
+      // fills its note: reply with the task as saved.
+      const waitState = await readTaskWaitState(supabase, userId, data.id);
+      if (waitState) Object.assign(data as Record<string, unknown>, waitState);
     }
 
     // Create initial comment if provided (useful for "blocked - reason" workflow)
@@ -835,6 +841,8 @@ export async function POST(request: NextRequest) {
         taskId: data.id,
         fromStatus: null,
         toStatus: status,
+        // The creation row sorts before 079's "-> Blocked/Waiting" row.
+        transitionedAt: blockedByTaskId ? String((data as Record<string, unknown>).created_at ?? '') || undefined : undefined,
       });
     }
 

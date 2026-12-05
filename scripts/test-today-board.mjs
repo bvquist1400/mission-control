@@ -28,6 +28,10 @@
 //      tasks; in a day column and a weekend day the open cards come first and
 //      the done lines last (just above "+ add"), so the panel's ↑ / ↓ (which
 //      follow data-task-open in page order) walk open before done too.
+//   6. The Waiting rail fold (auto-block, Baseline 766ac120, option (a)): waits
+//      on another task fold under one line ("4 waiting on other tasks"), apart
+//      from waits on a person or company, which stay listed; the header count
+//      stays the total; the fold opens to the rows.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -733,6 +737,81 @@ await test("done below open: the source keeps the order (open cards, then done l
   const order = ["items.continuing.map(", "[...items.ranges, ...items.singles].map(", "{renderLateCopies(date)}", "doneShown.map(", 'className="tb-fold-show"', 'className="tb-wk-add"'].map((needle) => weekend.indexOf(needle));
   assert.ok(order.every((at) => at >= 0), "every weekend piece is there");
   assert.deepEqual([...order].sort((a, b) => a - b), order, "weekend: continuing, ranges + singles, late copies, done, '… · show', '+ add'");
+});
+
+// ── 6. The Waiting rail fold (auto-block, option (a)) ─────────────────────
+
+await test("rail fold: which waits count as 'waiting on another task' (reason prerequisite; or no reason, no note and only open task links)", () => {
+  const { isWaitingOnTask, splitWaitingRail, waitingOnTasksLine } = need(lib, "today-board");
+  assert.equal(typeof isWaitingOnTask, "function", "isWaitingOnTask exists");
+  const taskLink = { type: "task", unresolved: true };
+  const commitmentLink = { type: "commitment", unresolved: true };
+  const doneLink = { type: "task", unresolved: false };
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Pour the slab" }), true, "079's block");
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Joe" }), true, "reason decides over the note");
+  for (const reason of ["need_info", "decision", "approval", "external", "other"]) {
+    assert.equal(isWaitingOnTask({ blocked_reason: reason, dependencies: [taskLink] }), false, reason);
+  }
+  assert.equal(isWaitingOnTask({ blocked_reason: null, waiting_on: null, dependencies: [taskLink] }), true, "no reason, only a task link");
+  assert.equal(isWaitingOnTask({ blocked_reason: null, waiting_on: "Legal", dependencies: [taskLink] }), false, "a note typed: a person");
+  assert.equal(isWaitingOnTask({ blocked_reason: null, waiting_on: "  ", dependencies: [taskLink] }), true, "a blank note is no note");
+  assert.equal(isWaitingOnTask({ blocked_reason: null, dependencies: [taskLink, commitmentLink] }), false, "an open commitment: a person");
+  assert.equal(isWaitingOnTask({ blocked_reason: null, dependencies: [doneLink] }), false, "nothing open");
+  assert.equal(isWaitingOnTask({ blocked_reason: null, waiting_on: null }), false, "plain Waiting");
+  const rows = [
+    { id: "a", blocked_reason: "approval" },
+    { id: "b", blocked_reason: "prerequisite" },
+    { id: "c", blocked_reason: null, waiting_on: "Sam" },
+    { id: "d", blocked_reason: null, dependencies: [taskLink] },
+  ];
+  const groups = splitWaitingRail(rows);
+  assert.deepEqual(groups.people.map((r) => r.id), ["a", "c"], "order kept");
+  assert.deepEqual(groups.tasks.map((r) => r.id), ["b", "d"]);
+  assert.equal(waitingOnTasksLine(1), "1 waiting on another task");
+  assert.equal(waitingOnTasksLine(4), "4 waiting on other tasks");
+});
+
+const waitingFixture = {
+  ...boardFixture,
+  waitingTasks: [
+    rawTask(id(21), "Sign-off from legal", TODAY, { status: "Blocked/Waiting", blocked_reason: "approval", waiting_on: "Legal" }),
+    rawTask(id(22), "Frame walls", TODAY, { status: "Blocked/Waiting", blocked_reason: "prerequisite", waiting_on: "Pour the slab" }),
+    rawTask(id(23), "Hang drywall", TODAY, { status: "Blocked/Waiting", blocked_reason: "prerequisite", waiting_on: "Frame walls" }),
+    rawTask(id(24), "Quote from Pat", TODAY, { status: "Blocked/Waiting", waiting_on: "Pat" }),
+    rawTask(id(25), "Paint", TODAY, { status: "Blocked/Waiting", dependencies: [{ type: "task", unresolved: true }], dependency_blocked: true }),
+  ],
+};
+const railChunk = (html) => html.slice(html.indexOf('data-rail="waiting"'), html.indexOf("</aside>", html.indexOf('data-rail="waiting"')));
+
+await test("rail fold: waits on people stay listed; the three task-waits fold under one line (closed), the header counts all five", async () => {
+  const html = await renderBoard(waitingFixture);
+  const rail = railChunk(html);
+  assert.match(rail, /<h3 id="today-waiting-h">Waiting<\/h3><span class="tb-n">5<\/span>/, "the total");
+  assert.deepEqual(openOrder(rail), [id(21), id(24)], "only the waits on people are rows; the folded ones are not in ↑ / ↓");
+  assert.match(rail, /data-wait-fold="tasks"/);
+  assert.match(rail, /aria-expanded="false" aria-controls="today-waiting-tasks"[^>]*>(<span aria-hidden="true">▸<\/span>)?3 waiting on other tasks</);
+  assert.ok(!rail.includes("Frame walls"), "folded rows are not drawn");
+  assert.ok(rail.indexOf("Quote from Pat") < rail.indexOf("3 waiting on other tasks"), "the fold line comes after the people");
+});
+
+await test("rail fold: no task-waits, no fold line; only task-waits, the fold line alone (no 'Nothing waiting.')", async () => {
+  const people = await renderBoard({ ...boardFixture, waitingTasks: waitingFixture.waitingTasks.filter((t) => [id(21), id(24)].includes(t.id)) });
+  assert.ok(!railChunk(people).includes("data-wait-fold"), "no fold without task-waits");
+  const tasksOnly = await renderBoard({ ...boardFixture, waitingTasks: waitingFixture.waitingTasks.filter((t) => [id(22)].includes(t.id)) });
+  const rail = railChunk(tasksOnly);
+  assert.match(rail, /1 waiting on another task/);
+  assert.ok(!rail.includes("Nothing waiting."));
+});
+
+await test("rail fold: the wiring (one row renderer for both groups, the fold opens to the rows, 44 px touch target, the read loads up to 100)", () => {
+  const src = read("src/components/today/sections/WeekBoard.tsx");
+  assert.match(src, /const waitingGroups = splitWaitingRail\(split\.waiting\)/);
+  assert.match(src, /railQueue\(waitingGroups\.people, waitingExpanded, WAITING_RAIL_LIMIT\)/);
+  assert.match(src, /taskWaitsOpen \? <div id="today-waiting-tasks">\{waitingGroups\.tasks\.map\(waitingRow\)\}<\/div> : null/);
+  assert.match(src, /\{waitingQueue\.shown\.map\(waitingRow\)\}/);
+  const css = read("src/components/today/today-board.css");
+  assert.match(css, /@media \(pointer: coarse\) \{\s*\.tb-wfold-btn \{\s*min-height: 44px;/);
+  assert.match(read("src/components/today/sections/WeekBoardSection.tsx"), /queryWaitingSummary\(supabase, userId, 100, mode\)/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

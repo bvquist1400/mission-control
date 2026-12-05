@@ -48,7 +48,7 @@ export async function WeekBoardSection({
 
   const [weekBoardRes, waitingRes, needsReviewRes, syncRes, doneRes, calendarRes] = await Promise.allSettled([
     queryWeeklyBoardTasks(supabase, userId, week.end, 200, undefined, mode),
-    queryWaitingSummary(supabase, userId, 30, mode),
+    queryWaitingSummary(supabase, userId, 100, mode),
     queryNeedsReviewCount(supabase, userId, mode),
     queryLatestSyncEvent(supabase, userId),
     queryWeekDoneTasks(supabase, userId, week.start, week.end, mode),

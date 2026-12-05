@@ -415,6 +415,31 @@
     min-height: 44px;
   }
 }
+/* Waits on another task, folded under one line (auto-block, option (a)). */
+.tb-wfold {
+  border-bottom: 1px solid var(--rule-2);
+}
+.tb-wfold-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 0;
+  font: 500 12px/1.3 var(--font-mono);
+  color: var(--ink-2);
+}
+.tb-wfold-btn:hover {
+  color: var(--ink);
+}
+.tb-wfold .tb-wrow:last-child {
+  border-bottom: 0;
+}
+@media (pointer: coarse) {
+  .tb-wfold-btn {
+    min-height: 44px;
+  }
+}
 .tb-empty {
   font: 400 12px/1.4 var(--font-mono);
   color: var(--ink-3);

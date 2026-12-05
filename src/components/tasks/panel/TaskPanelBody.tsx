@@ -450,12 +450,14 @@ export const TaskPanelBody = memo(function TaskPanelBody({
           blocks={detail.blocks}
           availableTasks={getSeedList()}
           availableCommitments={commitments}
-          onDependencyAdded={(dependency) => {
+          onDependencyAdded={(dependency, taskState) => {
             detail.addDependency(dependency);
+            if (taskState) onTaskUpdated(task.id, taskState as TaskUpdatePayload);
             markChanged();
           }}
-          onDependencyRemoved={(dependencyId) => {
+          onDependencyRemoved={(dependencyId, taskState) => {
             detail.removeDependency(dependencyId);
+            if (taskState) onTaskUpdated(task.id, taskState as TaskUpdatePayload);
             markChanged();
           }}
         />

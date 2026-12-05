@@ -715,7 +715,7 @@ function createMcpServer(): McpServer {
   // ── CREATE TASK ───────────────────────────────────────────────────────
   mcp.tool(
     'create_task',
-    'Create a new task (add a task or to-do). Only title is required. New tasks default to owner "agent". To add a child task (subtask, step) under another task, pass parent_task_id: with no owner and no owner_label given, the child takes its parent\'s owner (an owner_label alone means an agent holds it: owner "agent"). A parent does not wait on its children (use blocked_by_task_id or add_task_dependency for that). If the parent is refused (not found, Done/Missed/Parked, a repeating template, a chain of more than 10), the task is not created.',
+    'Create a new task (add a task or to-do). Only title is required. New tasks default to owner "agent". To add a child task (subtask, step) under another task, pass parent_task_id: with no owner and no owner_label given, the child takes its parent\'s owner (an owner_label alone means an agent holds it: owner "agent"). A parent does not wait on its children (use blocked_by_task_id or add_task_dependency for that). With blocked_by_task_id on a task that is not Done, the new task starts Blocked/Waiting with waiting_on set to that task\'s title, like add_task_dependency. If the parent is refused (not found, Done/Missed/Parked, a repeating template, a chain of more than 10), the task is not created.',
     {
       title: z.string().describe('Task title (required)'),
       description: z.string().optional().describe('Task description'),
@@ -972,7 +972,7 @@ function createMcpServer(): McpServer {
   // ── TASK DEPENDENCIES ─────────────────────────────────────────────────
   mcp.tool(
     'add_task_dependency',
-    'Make a task wait on another task (or on a commitment). task_id is the task that waits; give exactly one of depends_on_task_id or depends_on_commitment_id. Refused when the link already exists, when a task would wait on itself, or when it would make a loop (the other task already waits on this one, directly or through other tasks). Only adds the link: no dates or statuses change. Returns the new link; get_task shows all of them.',
+    'Make a task wait on another task (or on a commitment). task_id is the task that waits; give exactly one of depends_on_task_id or depends_on_commitment_id. Refused when the link already exists, when a task would wait on itself, or when it would make a loop (the other task already waits on this one, directly or through other tasks). Adding a link to a task that is not Done also blocks the waiting task: a Backlog, Planned or In Progress task becomes Blocked/Waiting (reason prerequisite) and its waiting_on fills with the other task\'s title ("Title + n more" for several); a waiting_on already typed is kept. Done, Parked and repeating tasks, and commitment links, change nothing. No dates change. Returns the new link with task_state (the waiting task\'s status, waiting_on, blocked_reason as saved); get_task shows all of them.',
     {
       task_id: z.string().describe('UUID of the task that waits'),
       depends_on_task_id: z.string().optional().describe('UUID of the task it waits on'),
@@ -1000,7 +1000,7 @@ function createMcpServer(): McpServer {
 
   mcp.tool(
     'remove_task_dependency',
-    'Remove a link so a task no longer waits on another task or commitment. Give task_id (the task that waits) and either dependency_id (from get_task blocked_by) or depends_on_task_id. Only the link changes; no dates or statuses change.',
+    'Remove a link so a task no longer waits on another task or commitment. Give task_id (the task that waits) and either dependency_id (from get_task blocked_by) or depends_on_task_id. When it was the last open item the task waited on and the link had blocked it automatically, the task goes back to the status it had before and the filled-in waiting_on is cleared (a status or waiting_on changed by hand since is kept). No dates change. Returns task_state.',
     {
       task_id: z.string().describe('UUID of the task that waits'),
       dependency_id: z.string().optional().describe('The link\'s dependency_id, from get_task blocked_by'),

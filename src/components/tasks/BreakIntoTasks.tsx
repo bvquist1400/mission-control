@@ -419,7 +419,7 @@ export function BreakIntoTasksDialog({
             <span>
               <span className="block text-sm font-semibold text-foreground">Each step waits on the one before</span>
               <span className="block text-xs text-muted-foreground">
-                Only the open steps are chained, in checklist order. A step shows &ldquo;Blocked by dependency&rdquo; until the one before it is Done, and its date follows if the earlier one slips.
+                Only the open steps are chained, in checklist order. A step is marked Waiting until the one before it is Done, then goes back to Planned, and its date follows if the earlier one slips.
               </span>
             </span>
             <input type="checkbox" role="switch" aria-checked={chain} checked={chain} onChange={(event) => toggleChain(event.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-accent" />
@@ -501,7 +501,7 @@ export function BreakIntoTasksDialog({
                   </span>
                   <span className="col-start-2 flex flex-wrap items-center gap-1.5 sm:col-start-auto">
                     {draft.include ? (
-                      <span className={badgeClasses({ tone: isDone ? "success" : startsAs === "Blocked by dependency" ? "warning" : startsAs === "In Progress" ? "accent" : "neutral", size: "sm" })}>
+                      <span className={badgeClasses({ tone: isDone ? "success" : startsAs === "Waiting" ? "warning" : startsAs === "In Progress" ? "accent" : "neutral", size: "sm" })}>
                         {startsAs}
                       </span>
                     ) : null}

@@ -2976,6 +2976,72 @@ export type Database = {
           },
         ]
       }
+      task_auto_blocks: {
+        Row: {
+          block_follow_up_at: string | null
+          blocked_at: string
+          cleared_waiting_on: boolean | null
+          closed_at: string | null
+          closed_reason: string | null
+          created_at: string
+          filled_waiting_on: string | null
+          id: string
+          prior_blocked_reason: string | null
+          prior_follow_up_at: string | null
+          prior_status: string
+          prior_waiting_on: string | null
+          restored_status: boolean | null
+          task_id: string
+          unblock_id: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          block_follow_up_at?: string | null
+          blocked_at: string
+          cleared_waiting_on?: boolean | null
+          closed_at?: string | null
+          closed_reason?: string | null
+          created_at?: string
+          filled_waiting_on?: string | null
+          id?: string
+          prior_blocked_reason?: string | null
+          prior_follow_up_at?: string | null
+          prior_status: string
+          prior_waiting_on?: string | null
+          restored_status?: boolean | null
+          task_id: string
+          unblock_id?: string | null
+          user_id: string
+        }
+        Update: {
+          block_follow_up_at?: string | null
+          blocked_at?: string
+          cleared_waiting_on?: boolean | null
+          closed_at?: string | null
+          closed_reason?: string | null
+          created_at?: string
+          filled_waiting_on?: string | null
+          id?: string
+          prior_blocked_reason?: string | null
+          prior_follow_up_at?: string | null
+          prior_status?: string
+          prior_waiting_on?: string | null
+          restored_status?: boolean | null
+          task_id?: string
+          unblock_id?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "task_auto_blocks_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       task_breaks: {
         Row: {
           created_at: string
@@ -4415,6 +4481,23 @@ export type Database = {
           skipped_pinned: number
           sync_at: string
         }[]
+      }
+      task_auto_block_apply: {
+        Args: {
+          p_block: boolean
+          p_now: string
+          p_task_id: string
+          p_user_id: string
+        }
+        Returns: string
+      }
+      task_auto_block_settle: {
+        Args: { p_now: string; p_task_id: string; p_user_id: string }
+        Returns: string
+      }
+      task_auto_block_text: {
+        Args: { p_task_id: string; p_user_id: string }
+        Returns: string
       }
       task_break_fingerprint: {
         Args: {
