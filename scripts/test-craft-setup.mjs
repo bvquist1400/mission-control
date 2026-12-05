@@ -443,6 +443,9 @@ const s3fr3 = (html) => html.replace(/<button type="button" class="craft-parts-o
 // Craft estimates E2 adds the inside screen's Pace section first (on the server, before the estimate is read, it says
 // "Working out the pace…"); the front's Today box only appears once the estimate is read, so the S1 "Today" line stays.
 const e2 = (html) => html.replace(/<section class="cp-section" aria-label="Pace">[\s\S]*?<\/section>/, "");
+// Duo layout (Baseline 343e8c6f) adds the craft-main class and the craft-foot wrapper around the timer bar and the links
+// under it (one column: no box). The wrapper's closing tag goes with S2_BLOCK, so dropping its opening tag balances it.
+const duo = (html) => html.replace('<main class="craft-screen craft-main">', '<main class="craft-screen">').replace('<div class="craft-foot"><div class="craft-s2">', '<div class="craft-s2">');
 await test("Before/after: the blanket and scarf screens render byte for byte as at ca00c76, apart from the header menu and S2's screen-on chip, timer card and action bar", () => {
   const pinned = JSON.parse(readFileSync(new URL("./fixtures/craft/screen-s1a.snapshot.json", import.meta.url), "utf8"));
   const now = pinnedInputs();
@@ -451,7 +454,7 @@ await test("Before/after: the blanket and scarf screens render byte for byte as 
     const after = renderScreen(now[name]);
     assert.match(after, MENU, `${name}: menu`);
     assert.match(after, S2_BLOCK, `${name}: S2 controls`);
-    const s1 = s3fr3(e2(after).replace(MENU, "").replace('<span class="craft-awake"></span>', '<span class="craft-readonly">Read only</span>').replace(S2_BLOCK, S1_TIMER));
+    const s1 = s3fr3(e2(duo(after)).replace(MENU, "").replace('<span class="craft-awake"></span>', '<span class="craft-readonly">Read only</span>').replace(S2_BLOCK, S1_TIMER));
     assert.equal(s1, html, `${name} changed outside the S2 controls`);
   }
 });
