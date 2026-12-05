@@ -1,0 +1,11 @@
+{"stash": {"id": 810001, "permalink": "rios-teal", "name": null, "colorway_name": "Teal Feather", "dye_lot": "A12", "location": "Bin 2",
+  "yarn_weight_name": "Worsted", "stash_status": {"id": 1, "name": "In stash"},
+  "notes": "Bought at the fall fair. Enough for a hat and mitts, maybe a cowl if the gauge is loose.",
+  "notes_html": "<p>Bought at the fall fair.</p>",
+  "photos": [{"medium_url": "https://images.example/rios.jpg"}],
+  "yarn": {"id": 3001, "name": "Rios", "yarn_company_name": "Malabrigo Yarn", "yardage": 210, "grams": 100, "yarn_weight": {"name": "Worsted"}},
+  "packs": [
+    {"id": 1, "skeins": "2", "total_yards": 420, "yards_per_skein": 210, "colorway": "Teal Feather", "dye_lot": "A12"},
+    {"id": 2, "skeins": "1", "total_yards": 210, "yards_per_skein": 210, "colorway": "Teal Feather", "dye_lot": "B07"}
+  ]},
+ "user": {"id": 900001, "username": "testknitter"}}

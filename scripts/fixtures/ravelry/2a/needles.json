@@ -1,0 +1,6 @@
+{"needle_records": [
+  {"id": 61, "needle_type_id": 12, "comment": "ChiaoGoo red, tips a bit scratched",
+   "needle_type": {"id": 12, "name": "US 7 - 4.5 mm", "description": "US 7 - 4.5 mm circular 32\"", "type_name": "circular", "metric_name": "4.5 mm", "length": "32\"", "needle_size_id": 7}},
+  {"id": 62, "needle_type_id": 40, "comment": null,
+   "needle_type": {"id": 40, "name": "H-8 - 5.0 mm", "description": null, "type_name": "hook", "metric_name": "5.0 mm", "length": null, "needle_size_id": 8}}
+ ]}

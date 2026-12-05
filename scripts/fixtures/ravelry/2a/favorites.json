@@ -1,0 +1,6 @@
+{"favorites": [
+  {"id": 1101, "type": "pattern", "comment": "for the blue yarn", "tag_list": "sweaters",
+   "favorited": {"id": 700102, "name": "Ranunculus", "permalink": "ranunculus-7", "designer": {"name": "Midori Hirose"}, "free": false}},
+  {"id": 1102, "type": "yarn", "comment": null, "favorited": {"id": 3001, "name": "Rios", "permalink": "malabrigo-yarn-rios"}}
+ ],
+ "paginator": {"page": 1, "page_count": 1, "page_size": 10, "results": 2, "last_page": 1}}

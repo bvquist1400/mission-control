@@ -1,0 +1,8 @@
+{"patterns": [
+  {"id": 700101, "name": "Flax", "permalink": "flax", "free": true, "personal_attributes": {"favorited": false, "queued": false},
+   "designer": {"id": 5001, "name": "Tin Can Knits"}, "pattern_author": {"id": 5001, "name": "Tin Can Knits"},
+   "first_photo": {"medium_url": "https://images.example/flax.jpg"}, "pattern_sources": []},
+  {"id": 700102, "name": "Ranunculus", "permalink": "ranunculus-7", "free": false,
+   "designer": {"id": 5002, "name": "Midori Hirose"}, "first_photo": null}
+ ],
+ "paginator": {"page": 1, "page_count": 37, "page_size": 2, "results": 74, "last_page": 37}}

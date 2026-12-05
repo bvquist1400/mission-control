@@ -1316,7 +1316,7 @@ function createMcpServer(): McpServer {
 
   // ── RAVELRY READS (Ravelry 2a): GET only, the signed-in assistant connection only ─────────
   // The main app's ravelryReadGate opens only for the MCP's OAuth path and the Ravelry owner; the legacy key path
-  // (this route on the main app with X-Mission-Control-Key) is refused here before any call, and again by the gate.
+  // (this route on the main app with the static machine key) is refused here before any call, and again by the gate.
   const ravelryGet = async (path: string, query: Record<string, string | number | undefined> = {}) => {
     if (getRuntimeConfig().mode !== 'oauth') {
       return { ...toMcpResponse({ error: "Ravelry isn't set up", reason: 'not_set_up', detail: 'Ravelry tools work only through the signed-in assistant connection.' }), isError: true };

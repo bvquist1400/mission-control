@@ -1,0 +1,9 @@
+{"stash": [
+  {"id": 810001, "permalink": "rios-teal", "name": null, "colorway_name": "Teal Feather", "dye_lot": "A12", "location": "Bin 2",
+   "yarn_weight_name": "Worsted", "stash_status": {"id": 1, "name": "In stash"}, "has_photo": false,
+   "yarn": {"id": 3001, "name": "Rios", "yarn_company_name": "Malabrigo Yarn", "yardage": 210, "grams": 100},
+   "primary_pack": {"id": 1, "skeins": "3", "total_yards": 630, "colorway": "Teal Feather", "dye_lot": "A12"}},
+  {"id": 810002, "permalink": "mystery-dk", "name": "Mystery DK", "colorway_name": null, "dye_lot": null, "location": null,
+   "yarn_weight_name": null, "personal_yarn_weight": {"name": "DK"}, "stash_status": null, "yarn": null, "primary_pack": null}
+ ],
+ "paginator": {"page": 1, "page_count": 1, "page_size": 10, "results": 2, "last_page": 1}}
