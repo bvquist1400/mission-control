@@ -7,7 +7,7 @@ import {
 } from '@/lib/recurrence';
 import { getDateOnlyInTimeZone } from '@/lib/date-only';
 import { DEFAULT_WORKDAY_CONFIG } from '@/lib/workday';
-import type { EstimateSource, TaskRecurrence, TaskStatus, TaskType } from '@/types/database';
+import type { EstimateSource, TaskOwner, TaskRecurrence, TaskStatus, TaskType } from '@/types/database';
 import type { Json } from '@/types/supabase.generated';
 
 export const RECURRING_TASK_GENERATION_POLICY = {
@@ -38,6 +38,8 @@ interface RecurringTaskRow {
   stakeholder_mentions: string[];
   pinned_excerpt: string | null;
   recurrence: unknown;
+  owner: TaskOwner | null;
+  owner_label: string | null;
 }
 
 interface TemplateChecklistItemRow {
@@ -165,7 +167,7 @@ export async function generateRecurringTasks(
   let templatesQuery = supabase
     .from('tasks')
     .select(
-      'id, user_id, title, description, implementation_id, project_id, task_type, priority_score, base_priority, estimated_minutes, estimate_source, needs_review, stakeholder_mentions, pinned_excerpt, recurrence'
+      'id, user_id, title, description, implementation_id, project_id, task_type, priority_score, base_priority, estimated_minutes, estimate_source, needs_review, stakeholder_mentions, pinned_excerpt, recurrence, owner, owner_label'
     )
     .eq('is_recurring_template', true)
     .not('recurrence', 'is', null)
@@ -282,6 +284,10 @@ export async function generateRecurringTasks(
           source_url: null,
           pinned_excerpt: template.pinned_excerpt,
           pinned: false,
+          // Who has it comes from the template (rent is Brent's): without these the
+          // column default made every instance owner 'agent'.
+          owner: template.owner === 'brent' ? 'brent' : 'agent',
+          owner_label: template.owner_label ?? null,
           ...instanceMetadata,
           recurrence: instanceMetadata.recurrence as unknown as Json,
         })

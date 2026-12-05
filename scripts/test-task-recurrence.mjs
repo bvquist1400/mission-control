@@ -6,7 +6,7 @@ import {
   buildRecurringInstanceMetadata,
   normalizeTaskRecurrenceInput,
 } from '../src/lib/recurrence.ts';
-import { autoMarkPriorOccurrencesMissed } from '../src/lib/recurring-task-generator.ts';
+import { autoMarkPriorOccurrencesMissed, generateRecurringTasks } from '../src/lib/recurring-task-generator.ts';
 
 const templateId = '00000000-0000-4000-8000-000000000001';
 
@@ -157,5 +157,79 @@ assert.deepEqual(autoMissTransitions.map((row) => [row.task_id, row.from_status,
   ['occurrence-1', 'Backlog', 'Missed'],
   ['occurrence-2', 'In Progress', 'Missed'],
 ]);
+
+// New instances take the template's owner and owner_label (rent is Brent's; before,
+// the insert left them out and the column default made every instance owner 'agent').
+function generatorFake(templates) {
+  const inserted = [];
+  let claims = 0;
+  function from(table) {
+    const state = { op: null, payload: null };
+    const result = () => {
+      if (state.op === 'insert' && table === 'tasks') return { data: { id: `instance-${inserted.length}` }, error: null };
+      if (state.op === 'upsert' && table === 'recurring_instances') return { data: [{ id: `claim-${++claims}` }], error: null };
+      if (state.op === 'select' && table === 'tasks') return { data: templates, error: null };
+      if (state.op === 'select') return { data: table === 'recurring_instances' ? null : [], error: null };
+      return { data: null, error: null };
+    };
+    const builder = new Proxy(
+      {},
+      {
+        get(_target, prop) {
+          if (prop === 'then') return (resolve, reject) => Promise.resolve(result()).then(resolve, reject);
+          if (prop === 'single' || prop === 'maybeSingle') return () => Promise.resolve(result());
+          return (...args) => {
+            if (prop === 'insert' || prop === 'upsert' || prop === 'update' || prop === 'delete') {
+              state.op = prop;
+              state.payload = args[0];
+              if (prop === 'insert' && table === 'tasks') inserted.push(args[0]);
+            } else if (prop === 'select' && !state.op) {
+              state.op = 'select';
+            }
+            return builder;
+          };
+        },
+      }
+    );
+    return builder;
+  }
+  return { from, inserted };
+}
+
+function template(id, owner, ownerLabel) {
+  return {
+    id,
+    user_id: 'user-1',
+    title: `Template ${id}`,
+    description: null,
+    implementation_id: null,
+    project_id: null,
+    task_type: 'Task',
+    priority_score: 50,
+    base_priority: 50,
+    estimated_minutes: 15,
+    estimate_source: 'default',
+    needs_review: false,
+    stakeholder_mentions: [],
+    pinned_excerpt: null,
+    recurrence: { ...recurrence('daily', '2026-12-05'), template_task_id: id },
+    owner,
+    owner_label: ownerLabel,
+  };
+}
+
+{
+  const rentId = '00000000-0000-4000-8000-0000000000aa';
+  const agentId = '00000000-0000-4000-8000-0000000000bb';
+  const fake = generatorFake([template(rentId, 'brent', null), template(agentId, 'agent', 'PM')]);
+  const result = await generateRecurringTasks(fake, { today: '2026-12-05', now: new Date('2026-12-05T05:00:00Z') });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.created_tasks, 2);
+  const byTemplate = new Map(fake.inserted.map((row) => [row.recurring_template_id, row]));
+  assert.equal(byTemplate.get(rentId).owner, 'brent', "rent's instance is Brent's, like its template");
+  assert.equal(byTemplate.get(rentId).owner_label, null);
+  assert.equal(byTemplate.get(agentId).owner, 'agent');
+  assert.equal(byTemplate.get(agentId).owner_label, 'PM', 'the agent name carries over too');
+}
 
 console.log('Task recurrence tests passed.');
