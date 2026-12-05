@@ -77,7 +77,10 @@ export function GearSheet({ projectId, focus, initial = null, onClose, onSaved, 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [needles, setNeedles] = useState(initial?.needles ?? "");
   const [editing, setEditing] = useState<string | "new" | null>(typeof focus === "object" ? focus.edit : null);
-  const [draft, setDraft] = useState<YarnDraft>(EMPTY);
+  const [draft, setDraft] = useState<YarnDraft>(() => {
+    const row = initial && typeof focus === "object" ? initial.yarns.find((y) => y.id === focus.edit) : null;
+    return row ? draftOf(row) : EMPTY;
+  });
   const [removing, setRemoving] = useState<string | null>(null);
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
 
