@@ -900,5 +900,91 @@ await test("fr1 LOW naming: the notice and the page say 'Or ask your AI assistan
   }
 });
 
+// ---------------------------------------------------------------------------
+// Baseline task 2c7f07d5: every text field of a suggestion from mail is
+// privacy-checked (fr1 P2-A, P2-B, L1, F1)
+// ---------------------------------------------------------------------------
+
+const MEETING = { id: "fixture-meeting", title: "Fixture discussion", lines: ["Saif will check the record."] };
+
+await test("2c7f07d5 P2-A: a digest suggestion's title, why, group and label get the privacy scan (400 naming the field and rule, never the text)", () => {
+  const cases = [
+    [{ title: "Additional record 123456789" }, /items\[0\]\.title has a run of six or more digits; a suggestion from the work digest can't carry it/],
+    [{ why: "Nathan wrote from nathan@example.org" }, /items\[0\]\.why has an email address/],
+    [{ why: "See https://example.org/x" }, /items\[0\]\.why has a web address/],
+    [{ group: "Patients" }, /items\[0\]\.group has a word the digest must never contain/],
+    [{ label: "Call 856-555-0142" }, /items\[0\]\.label has a phone number/],
+    [{ title: 'He said "please move every record today"' }, /items\[0\]\.title quotes more than three words/],
+  ];
+  for (const [extra, reason] of cases) {
+    const result = parseSave([rawDigestItem({}, extra)]);
+    assert.equal(result.ok, false, `accepted ${JSON.stringify(extra)}`);
+    assert.ok(result.errors.some((error) => reason.test(error)), result.errors.join("; "));
+    assert.ok(!result.errors.join(" ").includes("123456789") && !result.errors.join(" ").includes("example.org"), "an error never echoes the text");
+  }
+  // The same text on a meeting-only suggestion is unchanged (meeting notes aren't mail).
+  const meetingOnly = parseSave([{ kind: "proposed_task", title: "Additional record 123456789", why: "x", source: { meetings: [MEETING] } }]);
+  assert.equal(meetingOnly.ok, true, meetingOnly.errors?.join("; "));
+  // A clean digest suggestion still saves.
+  assert.equal(parseSave([rawDigestItem({}, { why: "Saif needs to check it before the rest move.", group: "From mail and Teams" })]).ok, true);
+});
+
+await test("2c7f07d5 P2-B: a digest suggestion that also cites a meeting gets the scan on the meeting's title and every line", () => {
+  const withLine = parseSave([rawDigestItem({}, { source: { meetings: [{ ...MEETING, lines: ["fine", "Additional record 123456789"] }], work_digest: rawDigestItem().source.work_digest } })]);
+  assert.equal(withLine.ok, false);
+  assert.ok(withLine.errors.some((error) => /items\[0\]\.source\.meetings\[0\]\.lines\[1\] has a run of six or more digits/.test(error)), withLine.errors.join("; "));
+  const withTitle = parseSave([rawDigestItem({}, { source: { meetings: [{ ...MEETING, title: "Participants sync" }], work_digest: rawDigestItem().source.work_digest } })]);
+  assert.equal(withTitle.ok, false);
+  assert.ok(withTitle.errors.some((error) => /items\[0\]\.source\.meetings\[0\]\.title has a word the digest must never contain/.test(error)), withTitle.errors.join("; "));
+  const clean = parseSave([rawDigestItem({}, { source: { meetings: [MEETING], work_digest: rawDigestItem().source.work_digest } })]);
+  assert.equal(clean.ok, true, clean.errors?.join("; "));
+});
+
+await test("2c7f07d5 accept: a digest suggestion stored before the check (bad title) can't become a task; Accept is refused and nothing is written", async () => {
+  const world = makeWorld([amNote()]);
+  await save(world, { edition: "am", date: DATE, content: {}, items: [rawDigestItem()] });
+  world.tables.brief_items[0].payload.title = "Additional record 123456789";
+  await rejects(acceptOne(world, "AM-1029"), 400, /#1\.title has a run of six or more digits; a suggestion from the work digest can't carry it\. Dismiss it instead/);
+  assert.equal(world.rpcCalls.length, 0, "no transition, no task");
+  // A stored mixed suggestion with an unscanned meeting line is refused the same way.
+  world.tables.brief_items[0].payload.title = "Check the study record Nathan moved to test";
+  world.tables.brief_items[0].source.meetings = [{ id: "m", title: "Fixture discussion", start: null, url: null, lines: ["Additional record 123456789"] }];
+  await rejects(acceptOne(world, "AM-1029"), 400, /#1\.source\.meetings\[0\]\.lines\[0\] has a run of six or more digits/);
+  world.tables.brief_items[0].source.meetings = [];
+  const ok = await acceptOne(world, "AM-1029");
+  assert.equal(ok.results[0].ok, true, JSON.stringify(ok.results[0]));
+});
+
+await test("2c7f07d5 L1: save cites only the note the reader serves: not a title with a stray space, not an older copy of the same title", async () => {
+  const spaced = noteRow(NOTE_AM, "Work digest 2026-10-29 AM ", filed(AM_FIXTURE));
+  assert.equal(wd.readWorkDigestNote([spaced], DATE, "am").status, "missing", "the reader doesn't serve it");
+  const world = makeWorld([spaced]);
+  await rejects(save(world, { edition: "am", date: DATE, content: {}, items: [rawDigestItem()] }), 400, /note_id isn't the AM digest the brief reads: its title must be exactly "Work digest 2026-10-29 AM"/);
+  assert.equal(world.tables.briefs.length, 0);
+
+  const older = noteRow(NOTE_AM, "Work digest 2026-10-29 AM", filed(AM_FIXTURE), { updated_at: "2026-10-29T11:41:00Z" });
+  const newer = noteRow(NOTE_OTHER, "Work digest 2026-10-29 AM", filed(AM_FIXTURE), { updated_at: "2026-10-29T11:50:00Z" });
+  assert.equal(wd.readWorkDigestNote([older, newer], DATE, "am").note_id, NOTE_OTHER);
+  const dup = makeWorld([older, newer]);
+  await rejects(save(dup, { edition: "am", date: DATE, content: {}, items: [rawDigestItem()] }), 400, /the newest one counts/);
+  assert.equal(dup.tables.brief_items.length, 0);
+  const served = await save(makeWorld([older, newer]), { edition: "am", date: DATE, content: {}, items: [rawDigestItem({ note_id: NOTE_OTHER })] });
+  assert.equal(served.appended.length, 1);
+});
+
+await test("2c7f07d5 F1: the digit rule counts any script's digits (fullwidth, Arabic-Indic), in the note and in a suggestion", () => {
+  need(wd, "workDigestTextProblem");
+  assert.equal(wd.workDigestTextProblem("record １２３４５６"), "has a run of six or more digits");
+  assert.equal(wd.workDigestTextProblem("record ١٢٣٤٥٦"), "has a run of six or more digits");
+  assert.equal(wd.workDigestTextProblem("record 12345"), null);
+  assert.equal(wd.workDigestTextProblem("Saif will check it."), null);
+  const note = filed(AM_FIXTURE.replace("asked Saif to check", "asked Saif to check record ١٢٣٤٥٦٧"));
+  const parsed = wd.parseWorkDigestNote(note);
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.reason, /run of six or more digits/);
+  const result = parseSave([rawDigestItem({}, { title: "Check record １２３４５６７" })]);
+  assert.equal(result.ok, false);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

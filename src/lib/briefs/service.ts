@@ -25,9 +25,16 @@ import {
 } from "@/lib/briefs/due";
 import type { TodayBriefStatus } from "@/lib/briefs/button";
 import { buildBriefNotice, telegramNotifierFromEnv, type BriefNotifier } from "@/lib/briefs/notify";
-import { normalizeBriefContent, normalizeStoredWorkDigestRef } from "@/lib/briefs/validate";
+import { digestProposalTextProblems, normalizeBriefContent, normalizeStoredWorkDigestRef } from "@/lib/briefs/validate";
 import type { SaveWarning } from "@/lib/briefs/text-cut";
-import { checkWorkDigestBody, parseWorkDigestTitle, workDigestEditionsForMode, workDigestTitle } from "@/lib/briefing/work-digest";
+import {
+  checkWorkDigestBody,
+  parseWorkDigestTitle,
+  readWorkDigestNote,
+  workDigestEditionsForMode,
+  workDigestTitle,
+  type WorkDigestNoteRow,
+} from "@/lib/briefing/work-digest";
 import { buildBriefStatus, type BriefStatus, type BriefStatusNoteRow } from "@/lib/briefs/refresh-status";
 import { briefLastBuiltAt, noteRefiledSince, versionToRecord, type NoteVersions } from "@/lib/briefs/note-version";
 import { countBriefItems } from "@/lib/briefs/counts";
@@ -444,6 +451,16 @@ async function resolveWorkDigestCitations(
   const notes = new Map(
     ((data ?? []) as Array<{ id: string; title: string; body_markdown: string | null; status: string | null; updated_at?: string | null }>).map((note) => [note.id, note])
   );
+  // The notes the digest reader would choose from (exact title, the brief's day), so a
+  // citation can only name the note get_brief_digest serves: never a title with a stray
+  // space or an older copy of the same title (fr1 L1).
+  const { data: titled, error: titledError } = await supabase
+    .from("notes")
+    .select("id, title, body_markdown, status, updated_at")
+    .eq("user_id", userId)
+    .in("title", (["am", "pm"] as const).map((edition) => workDigestTitle(input.brief_date, edition)));
+  if (titledError) throw titledError;
+  const titledRows = (titled ?? []) as WorkDigestNoteRow[];
 
   const errors: string[] = [];
   const resolved = items.map((item, index) => {
@@ -466,6 +483,13 @@ async function resolveWorkDigestCitations(
     }
     if (!citable.includes(named.edition)) {
       errors.push(`${path}: the morning brief cites only the AM digest`);
+      return item;
+    }
+    const served = readWorkDigestNote(titledRows, named.date, named.edition);
+    if (served.status === "missing" || served.note_id !== ref.note_id) {
+      errors.push(
+        `${path}.note_id isn't the ${named.edition.toUpperCase()} digest the brief reads: its title must be exactly "${workDigestTitle(named.date, named.edition)}" and, when there are copies, the newest one counts`
+      );
       return item;
     }
     const parsed = checkWorkDigestBody(note.body_markdown, named.date, named.edition);
@@ -1436,6 +1460,12 @@ export async function actOnBriefItems(
     }
     if (action.date && action.action !== "move") {
       problems.push(`#${action.n}: date only applies to move`);
+    }
+    // A suggestion from the work digest saved before every field was privacy-checked
+    // (2c7f07d5): its title would become the task's title, so Accept checks it again.
+    if (action.action === "accept" && item.kind === "proposed_task" && item.source.work_digest) {
+      const textProblems = digestProposalTextProblems(item, `#${action.n}`);
+      if (textProblems.length) problems.push(`${textProblems.join("; ")}. Dismiss it instead`);
     }
     if (action.action === "pick") {
       const keys = (item.payload.options ?? []).map((option) => option.key);

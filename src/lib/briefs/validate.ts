@@ -4,6 +4,7 @@ import { ACCEPT_DUE_HELP, isDateOnlyString, parseAcceptDue, type AcceptDueChoice
 import { safeBriefHref } from "@/lib/briefs/href";
 import { readNoteVersions } from "@/lib/briefs/note-version";
 import { capIdentifier, capText, collectSaveWarnings } from "@/lib/briefs/text-cut";
+import { workDigestTextProblem } from "@/lib/briefing/work-digest";
 
 export { safeBriefHref };
 import {
@@ -323,6 +324,39 @@ export function parseWorkDigestRef(value: unknown, path: string, errors: string[
   return ref;
 }
 
+/**
+ * Every text field a suggestion that cites the work digest keeps (title, why,
+ * group, label, the "maybe tracked" text, and each meeting it also cites: its
+ * title and lines) must pass the digest's privacy scan, because the title
+ * becomes the task's title and the rest reaches the page or the task
+ * description (Baseline task 2c7f07d5; fr1 P2-A / P2-B). `detail` isn't
+ * scanned: save drops it from a digest suggestion and Accept ignores it.
+ * Returns one problem per failing field, naming the field and the rule,
+ * never the text.
+ */
+export function digestProposalTextProblems(
+  item: { payload: Pick<BriefItemPayload, "title" | "why" | "group" | "label" | "maybe_tracked">; source: { meetings: Array<Pick<BriefMeetingRef, "title" | "lines">> } },
+  path: string
+): string[] {
+  const fields: Array<[string, string | undefined]> = [
+    ["title", item.payload.title],
+    ["why", item.payload.why],
+    ["group", item.payload.group],
+    ["label", item.payload.label],
+    ["maybe_tracked.text", item.payload.maybe_tracked?.text],
+  ];
+  item.source.meetings.forEach((meeting, meetingIndex) => {
+    fields.push([`source.meetings[${meetingIndex}].title`, meeting.title]);
+    (meeting.lines ?? []).forEach((line, lineIndex) => fields.push([`source.meetings[${meetingIndex}].lines[${lineIndex}]`, line]));
+  });
+  const problems: string[] = [];
+  for (const [field, text] of fields) {
+    const problem = text ? workDigestTextProblem(text) : null;
+    if (problem) problems.push(`${path}.${field} ${problem}; a suggestion from the work digest can't carry it`);
+  }
+  return problems;
+}
+
 /** The stored source.work_digest of an item read back from the database, or undefined when it's absent or malformed. */
 export function normalizeStoredWorkDigestRef(value: unknown): BriefWorkDigestRef | undefined {
   if (value === undefined || value === null) return undefined;
@@ -448,6 +482,9 @@ function parseItem(value: unknown, index: number, errors: string[]): BriefItemIn
       payload.maybe_tracked = { task_id: maybe.task_id.toLowerCase(), text: str(maybe.text, 500, `${path}.maybe_tracked.text`) ?? "" };
     }
   }
+
+  // Every text field of a suggestion from mail (the work digest) gets the digest's privacy scan.
+  if (workDigest) errors.push(...digestProposalTextProblems({ payload, source: { meetings } }, path));
 
   switch (kind) {
     case "proposed_task":

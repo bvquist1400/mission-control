@@ -144,7 +144,8 @@ const SCAN_RULES: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /[^\s@]+@[^\s@]+\.[^\s@]+/, label: "an email address" },
   { pattern: /(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/, label: "a phone number" },
   { pattern: /\bhttps?:\/\/|\bwww\./i, label: "a web address" },
-  { pattern: /\d{6,}/, label: "a run of six or more digits" },
+  // Any script's digits (\p{Nd}), not just 0-9 (fr1 F1): "１２３４５６" is still a run.
+  { pattern: /\p{Nd}{6,}/u, label: "a run of six or more digits" },
   { pattern: /\b(?:MRN|DOB|SSN|patients?|participants?|subject\s+IDs?|passwords?|tokens?|secrets?)\b/i, label: "a word the digest must never contain" },
 ];
 
@@ -157,13 +158,24 @@ function quotedTooLong(text: string): boolean {
   return false;
 }
 
+/**
+ * The privacy scan on one piece of text: "has an email address", "quotes more
+ * than three words"…, or null when it's clean. It names the rule, never the
+ * text. The brief's save and Accept run it on every text field of a
+ * suggestion that cites the digest (Baseline task 2c7f07d5).
+ */
+export function workDigestTextProblem(text: string): string | null {
+  for (const rule of SCAN_RULES) {
+    if (rule.pattern.test(text)) return `has ${rule.label}`;
+  }
+  if (quotedTooLong(text)) return "quotes more than three words";
+  return null;
+}
+
 function scanProblem(lines: string[]): string | null {
   for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    for (const rule of SCAN_RULES) {
-      if (rule.pattern.test(line)) return `line ${index + 1} has ${rule.label}`;
-    }
-    if (quotedTooLong(line)) return `line ${index + 1} quotes more than three words`;
+    const problem = workDigestTextProblem(lines[index]);
+    if (problem) return `line ${index + 1} ${problem}`;
   }
   return null;
 }
