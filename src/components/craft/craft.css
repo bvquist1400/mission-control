@@ -416,3 +416,44 @@
 .craft-saved .rv-nudge { display: inline-flex; align-items: center; min-height: 44px; padding: 0 2px; border: 0; background: transparent; font-family: var(--font-plex-cond); font-size: 14px; font-weight: 600; color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
 /* Phone: the right column is hidden, so the card opens as a sheet from the line; from 600 px the card is in the column. */
 @media (min-width: 600px) { .rv-card-open { display: none; } }
+
+/* ── Duo layout (Baseline 343e8c6f, Brent 12/4 "splits where the duo folds … either side … scroll independatly").
+   Two columns (600 px and up, or two side-by-side screen segments): the screen is one viewport high and the page never
+   scrolls; the header (back, screen on, ⋯ menu) stays above both columns; each column scrolls on its own; the timer and
+   Row done bar and the links under it (.craft-foot) stay pinned at the bottom of the left column (sticky inside the
+   column's own scroll, last in it, so the scroll-margin rules above keep what scrolls into view clear of it). Under
+   600 px with no segments (the Duo closed) only the first rule applies, and it gives the foot no box: one column, the
+   page scrolls, exactly as before. Same query as CRAFT_TWO_COLUMN_QUERY. ── */
+.craft-foot { display: contents; }
+@media (min-width: 600px), (horizontal-viewport-segments: 2) {
+  html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  .craft-main { display: flex; flex-direction: column; height: 100dvh; min-height: 0; padding-bottom: 0; overflow: hidden; }
+  .craft-main > .craft-header { flex: 0 0 auto; }
+  .craft-main > .craft-columns { flex: 1 1 auto; min-height: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .craft-main .craft-front, .craft-main .craft-inside { min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .craft-main .craft-front { display: flex; flex-direction: column; padding-right: 24px; padding-bottom: 0; }
+  .craft-main .craft-front > .craft-today { order: 1; }
+  .craft-main .craft-foot { order: 2; display: block; position: sticky; bottom: 0; z-index: 5; margin-top: auto; padding-bottom: max(10px, env(safe-area-inset-bottom)); background: var(--background); }
+  .craft-main .craft-foot > .craft-s2 { position: relative; padding-bottom: 10px; }
+  .craft-main .craft-inside { display: block; border-left: 1px solid var(--stroke); padding-left: 24px; padding-bottom: max(28px, env(safe-area-inset-bottom)); }
+  .craft-main .craft-pf-then li:nth-child(n+3), .craft-main .craft-pf[data-quarter] .craft-pf-then li:nth-child(n+2) { display: grid; }
+  .craft-main .rv-card-open { display: none; }
+}
+/* Open on the fold: the left column ends exactly at the hinge and the right one starts after it (a hinge with width is
+   a gap, never content). No max-width, centring or side padding here, or the split would drift off the hinge. */
+@media (horizontal-viewport-segments: 2) {
+  .craft-main { max-width: none; margin: 0; padding-left: 0; padding-right: 0; }
+  .craft-main > .craft-header { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+  .craft-main > .craft-columns {
+    grid-template-columns: env(viewport-segment-width 0 0, 50%) minmax(0, 1fr);
+    column-gap: max(0px, calc(env(viewport-segment-left 1 0, 50%) - env(viewport-segment-right 0 0, 50%)));
+  }
+  .craft-main .craft-front { padding-left: max(16px, env(safe-area-inset-left)); padding-right: 20px; }
+  .craft-main .craft-inside { padding-left: 20px; padding-right: max(16px, env(safe-area-inset-right)); }
+  /* Sheets open in the left screen, never across the fold (the backdrop still covers both). */
+  body:has(.craft-main) > [role="dialog"][aria-modal="true"] { justify-content: flex-start; padding-left: max(16px, env(safe-area-inset-left)); }
+  body:has(.craft-main) > [role="dialog"][aria-modal="true"] > [tabindex="-1"] { max-width: calc(env(viewport-segment-width 0 0, 50vw) - max(16px, env(safe-area-inset-left)) - 16px); }
+}
+/* Half open (laptop posture, screens stacked one above the other): no segment rule matches, so it is the 50/50 split
+   above, both columns running across the fold. Tried and dropped: front on the top screen and details on the bottom
+   (the timer + Row done foot left about 100 px of the top screen for the pattern). */

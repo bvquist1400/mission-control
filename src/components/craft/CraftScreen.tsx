@@ -18,6 +18,7 @@ import {
 import { RavelryCard, RavelryCardSheet, RavelryLine, RavelryLinkSheet, RavelrySendSheet, hereFor, ravelryCall, sendResultText, type LastSend, type SendResult } from "@/components/craft/CraftRavelry";
 import { linkForPart, type RavelryState } from "@/lib/ravelry/types";
 import { percentFor } from "@/lib/ravelry/progress";
+import { watchTwoColumn } from "@/lib/craft/layout";
 import "./craft.css";
 
 type Screen = CraftView & { projects?: CraftProjectOption[]; ravelry?: RavelryState | null };
@@ -86,6 +87,9 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
     window.addEventListener("pageshow", onVisibility);
     return () => { clearTimeout(first); stop(); document.removeEventListener("visibilitychange", onVisibility); window.removeEventListener("pageshow", onVisibility); };
   }, [refresh]);
+
+  // Duo layout: unfolding or rotating into two columns brings a scrolled page back to the top (each column scrolls on its own).
+  useEffect(() => watchTwoColumn(window), []);
 
   // The clock ticks once a second while a timer runs (the digits only; nothing is counted here).
   const running = Boolean(view.timer?.running);
@@ -252,7 +256,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
     ? [{ label: "Ravelry…", onSelect: () => setRavelrySheet(ravelryLink ? "card" : "link") }] : [];
 
   return (
-    <main className="craft-screen">
+    <main className="craft-screen craft-main">
       <header className="craft-header">
         <Link href={`/projects/${view.project.id}`} className={buttonClasses({ variant: "ghost", size: "icon" })} aria-label="Back to project">←</Link>
         <h1>Craft</h1>
@@ -322,65 +326,69 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
               </button>
             ))}</div>
           )}
-          <div className="craft-s2">
-            {saved && (
-              <div className="craft-toast craft-saved" role="status">
-                <span>{saved.text}{saved.action && <> <button type="button" className="rv-nudge" onClick={saved.action.onClick}>{saved.action.label}</button></>}
-                  {saved.href && <> <a className="rv-nudge" href={saved.href} target="_blank" rel="noopener noreferrer">View ↗</a></>}</span>
-                <button type="button" onClick={() => setSaved(null)} aria-label="Dismiss">×</button>
-              </div>
-            )}
-            {toast && (
-              <div className="craft-toast" role="status">
-                <span>{toast.word === "round" ? "Round" : "Row"} {toast.row} done</span>
-                <button type="button" onClick={undoToast} aria-label={toast.undo.kind === "sheet" ? `Undo: choose which ${toast.word}s` : `Undo ${toast.word} ${toast.row}`}>{toast.undo.kind === "sheet" ? "Undo…" : "Undo"}</button>
-              </div>
-            )}
-            <div className="craft-timer" data-state={timer ? (timer.running ? "running" : "paused") : "idle"}>
-              <div className="craft-timer-main">
-                <span className="craft-timer-clock" role="timer" aria-label={`Timer ${clockText(elapsed)}`}>{clockText(elapsed)}</span>
-                <p className="craft-timer-state">{timer?.running && <span className="craft-dot" aria-hidden="true" />}{timerState}</p>
-              </div>
-              <div className="craft-timer-buttons">
-                {timer && <Button variant="secondary" size="md" onClick={() => setSheet("timer")} disabled={busy !== null}>± time</Button>}
-                <Button variant={timer?.running ? "secondary" : "primary"} size="lg" onClick={timerButton} disabled={busy !== null || !part} aria-busy={busy === "timer" || undefined}>
-                  {timer ? (timer.running ? "Pause" : "Resume") : "Start"}
-                </Button>
-              </div>
-              {leftOn && timer && (
-                <div className="craft-leftover" role="status">
-                  <p>{minutesText(elapsed / 60)} on the timer. Was it left on?</p>
-                  <Button variant="secondary" size="sm" onClick={() => setSheet("timer")}>Stopped earlier…</Button>
-                  <Button variant="ghost" size="sm" onClick={() => setLeftOnOk(timer.sitting_started_at)}>It&apos;s right</Button>
+          {/* Duo layout: the timer + Row done bar and the links under it are one foot; in two columns it is pinned at the bottom
+              of the left column (craft.css). In one column the wrapper has no box (display: contents), so nothing moves. */}
+          <div className="craft-foot">
+            <div className="craft-s2">
+              {saved && (
+                <div className="craft-toast craft-saved" role="status">
+                  <span>{saved.text}{saved.action && <> <button type="button" className="rv-nudge" onClick={saved.action.onClick}>{saved.action.label}</button></>}
+                    {saved.href && <> <a className="rv-nudge" href={saved.href} target="_blank" rel="noopener noreferrer">View ↗</a></>}</span>
+                  <button type="button" onClick={() => setSaved(null)} aria-label="Dismiss">×</button>
                 </div>
               )}
-              {timer?.running && !screenOn && <p className="craft-tip">Tip: set Auto-Lock to Never while you craft.</p>}
-            </div>
-            {failure && (
-              <div className="craft-failure" role="alert">
-                <p>{failure.text}</p>
-                {failure.retry && <Button variant="secondary" size="sm" onClick={failure.retry}>Retry</Button>}
-                <Button variant="ghost" size="sm" onClick={() => setFailure(null)} aria-label="Dismiss">×</Button>
+              {toast && (
+                <div className="craft-toast" role="status">
+                  <span>{toast.word === "round" ? "Round" : "Row"} {toast.row} done</span>
+                  <button type="button" onClick={undoToast} aria-label={toast.undo.kind === "sheet" ? `Undo: choose which ${toast.word}s` : `Undo ${toast.word} ${toast.row}`}>{toast.undo.kind === "sheet" ? "Undo…" : "Undo"}</button>
+                </div>
+              )}
+              <div className="craft-timer" data-state={timer ? (timer.running ? "running" : "paused") : "idle"}>
+                <div className="craft-timer-main">
+                  <span className="craft-timer-clock" role="timer" aria-label={`Timer ${clockText(elapsed)}`}>{clockText(elapsed)}</span>
+                  <p className="craft-timer-state">{timer?.running && <span className="craft-dot" aria-hidden="true" />}{timerState}</p>
+                </div>
+                <div className="craft-timer-buttons">
+                  {timer && <Button variant="secondary" size="md" onClick={() => setSheet("timer")} disabled={busy !== null}>± time</Button>}
+                  <Button variant={timer?.running ? "secondary" : "primary"} size="lg" onClick={timerButton} disabled={busy !== null || !part} aria-busy={busy === "timer" || undefined}>
+                    {timer ? (timer.running ? "Pause" : "Resume") : "Start"}
+                  </Button>
+                </div>
+                {leftOn && timer && (
+                  <div className="craft-leftover" role="status">
+                    <p>{minutesText(elapsed / 60)} on the timer. Was it left on?</p>
+                    <Button variant="secondary" size="sm" onClick={() => setSheet("timer")}>Stopped earlier…</Button>
+                    <Button variant="ghost" size="sm" onClick={() => setLeftOnOk(timer.sitting_started_at)}>It&apos;s right</Button>
+                  </div>
+                )}
+                {timer?.running && !screenOn && <p className="craft-tip">Tip: set Auto-Lock to Never while you craft.</p>}
               </div>
-            )}
+              {failure && (
+                <div className="craft-failure" role="alert">
+                  <p>{failure.text}</p>
+                  {failure.retry && <Button variant="secondary" size="sm" onClick={failure.retry}>Retry</Button>}
+                  <Button variant="ghost" size="sm" onClick={() => setFailure(null)} aria-label="Dismiss">×</Button>
+                </div>
+              )}
+              {part && (
+                <div className="craft-actions">
+                  <Button variant="secondary" size="lg" className="craft-log" onClick={() => setSheet("log")} disabled={busy !== null}>Log sitting</Button>
+                  <button type="button" className="craft-done" onClick={rowDone} disabled={busy !== null || part.finished} aria-busy={busy === "row" || undefined}>
+                    <span>✓ {Word} done</span>
+                    <small>{part.finished ? "all ticked" : `${word} ${part.current_row}${nextRow ? ` → ${nextRow}` : " (last)"}`}</small>
+                  </button>
+                </div>
+              )}
+            </div>
             {part && (
-              <div className="craft-actions">
-                <Button variant="secondary" size="lg" className="craft-log" onClick={() => setSheet("log")} disabled={busy !== null}>Log sitting</Button>
-                <button type="button" className="craft-done" onClick={rowDone} disabled={busy !== null || part.finished} aria-busy={busy === "row" || undefined}>
-                  <span>✓ {Word} done</span>
-                  <small>{part.finished ? "all ticked" : `${word} ${part.current_row}${nextRow ? ` → ${nextRow}` : " (last)"}`}</small>
-                </button>
+              <div className="craft-actions-more">
+                <button type="button" onClick={() => openUndo("undo")}>Undo {word}s…</button>
+                <button type="button" onClick={() => setSheet("fix")}>Fix count…</button>
+                <button type="button" onClick={() => openUndo("rip")}>Ripped back…</button>
+                <button type="button" onClick={() => setSheet("note")}>Note</button>
               </div>
             )}
           </div>
-          {part && (
-            <div className="craft-actions-more">
-              <button type="button" onClick={() => openUndo("undo")}>Undo {word}s…</button>
-              <button type="button" onClick={() => setSheet("fix")}>Fix count…</button>
-              <button type="button" onClick={() => openUndo("rip")}>Ripped back…</button>
-              <button type="button" onClick={() => setSheet("note")}>Note</button>
-            </div>
-          )}
           {/* E2: the Today box above replaces this; it stays only while the estimate can't be read. */}
           {!estimate && <section className="craft-today" aria-label="Today"><h3>Today</h3><p><strong>{view.today.rows}</strong> rows ticked <span>·</span> <strong>{view.today.minutes}</strong> min</p></section>}
         </section>

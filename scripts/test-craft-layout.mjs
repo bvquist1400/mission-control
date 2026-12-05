@@ -1,0 +1,232 @@
+#!/usr/bin/env node
+// Duo layout (Baseline 343e8c6f): the craft screen's CSS/structure contract. Offline, no browser, no network.
+// Two columns (600 px+, or two side-by-side screen segments) = a screen one viewport high, two columns that scroll on
+// their own, the timer + Row done bar pinned in the left column; on the fold the split sits on the hinge; under 600 px
+// with no segments nothing changes. The real-browser check (screenshots, hinge emulation) is the build's harness + PM.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { buildCraftView } from "../src/lib/craft.ts";
+
+let passed = 0, failed = 0;
+async function test(name, fn) {
+  try { await fn(); passed++; console.log(`ok - ${name}`); }
+  catch (e) { failed++; console.error(`FAIL - ${name}`, e); }
+}
+
+const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8");
+const MARK = "\n/* ── Duo layout";
+// craft.css as it was at e1f4988 (Ravelry 1/4, live 12/4): the Duo block is appended after it, nothing above it moves.
+const BASE_SHA256 = "377d90d400ecd2814f303f69cacbd286cf4359c8dda7e67b5d1de846f440b0e8";
+
+/** Top-level blocks of a CSS text: { prelude, body } (comments dropped). */
+function blocks(text) {
+  const src = text.replace(/\/\*[\s\S]*?\*\//g, "");
+  const out = [];
+  let i = 0;
+  while (i < src.length) {
+    const open = src.indexOf("{", i);
+    if (open < 0) { assert.equal(src.slice(i).trim(), "", `stray text: ${src.slice(i).trim().slice(0, 60)}`); break; }
+    let depth = 1, j = open + 1;
+    for (; j < src.length && depth; j++) { if (src[j] === "{") depth++; else if (src[j] === "}") depth--; }
+    assert.equal(depth, 0, "unbalanced braces");
+    out.push({ prelude: src.slice(i, open).trim(), body: src.slice(open + 1, j - 1) });
+    i = j;
+  }
+  return out;
+}
+/** Rules inside a block body: [{ selectors: string[], decls: Map }] */
+function rules(body) {
+  return blocks(body).map(({ prelude, body: inner }) => ({
+    selectors: prelude.split(/,(?![^(]*\))/).map((s) => s.trim().replace(/\s+/g, " ")),
+    decls: new Map(inner.split(/;(?![^(]*\))/).map((d) => d.trim()).filter(Boolean).map((d) => { const k = d.indexOf(":"); return [d.slice(0, k).trim(), d.slice(k + 1).trim().replace(/\s+/g, " ")]; })),
+  }));
+}
+/** A media prelude for a screen: { width, h: horizontal segments, v: vertical segments }. Only the forms craft.css uses. */
+function mediaMatches(prelude, screen) {
+  const query = prelude.replace(/^@media\s+/, "");
+  return query.split(/,(?![^(]*\))/).some((part) => part.split(/\band\b/).every((feature) => {
+    const m = feature.trim().match(/^\(\s*([a-z-]+)\s*:\s*(\d+)(px)?\s*\)$/);
+    assert.ok(m, `media feature not understood: ${feature}`);
+    const [, name, value] = m, n = Number(value);
+    if (name === "min-width") return screen.width >= n;
+    if (name === "horizontal-viewport-segments") return (screen.h ?? 1) === n;
+    if (name === "vertical-viewport-segments") return (screen.v ?? 1) === n;
+    throw new Error(`unknown media feature ${name}`);
+  }));
+}
+const duoText = css.slice(css.indexOf(MARK));
+const duo = () => { assert.ok(css.includes(MARK), "the Duo layout block is missing from craft.css"); return blocks(duoText); };
+/** Every declaration that applies to a selector on a screen, in source order (later wins), from the Duo block. */
+function applied(screen, selector) {
+  const out = new Map();
+  for (const block of duo()) if (block.prelude.startsWith("@media") && mediaMatches(block.prelude, screen))
+    for (const rule of rules(block.body)) if (rule.selectors.includes(selector)) for (const [k, v] of rule.decls) out.set(k, v);
+  return out;
+}
+const CLOSED = { width: 375 }, NARROW_TABLET = { width: 599 }, TABLET = { width: 768 }, OPEN = { width: 880, h: 2 }, HALF_OPEN = { width: 880, v: 2 };
+
+// ── 1. Nothing moved for one column (the Duo closed) ─────────────────────────
+await test("one column unchanged: craft.css up to the Duo block is byte-for-byte e1f4988's file", () => {
+  const at = css.indexOf(MARK);
+  assert.ok(at > 0, "Duo block missing");
+  const base = css.slice(0, at);
+  assert.equal(createHash("sha256").update(base).digest("hex"), BASE_SHA256);
+});
+await test("one column unchanged: every Duo rule is inside a media query, and none matches under 600 px without segments", () => {
+  const list = duo();
+  assert.ok(list.length >= 3, "expected the foot rule, the two-column block and the fold block");
+  // The one rule outside a media query gives the foot wrapper no box, so in one column the bar is sticky in the column as before.
+  const loose = list.filter((block) => !block.prelude.startsWith("@media"));
+  assert.deepEqual(loose.map((block) => [block.prelude, block.body.trim()]), [[".craft-foot", "display: contents;"]]);
+  for (const screen of [CLOSED, NARROW_TABLET, { width: 320 }]) for (const block of list.filter((b) => b.prelude.startsWith("@media"))) assert.equal(mediaMatches(block.prelude, screen), false, `${block.prelude} applies at ${screen.width}px`);
+});
+await test("one column unchanged: the sticky bar, the scroll margins and today's 600 px rules are still in the base CSS", () => {
+  assert.match(css, /\.craft-s2 \{ position: sticky; bottom: 0; z-index: 5;[^}]*env\(safe-area-inset-bottom\)/);
+  assert.match(css, /\.craft-front \.craft-earlier, \.craft-front \.craft-pf, \.craft-front \.craft-due-checks \{ scroll-margin-bottom: 196px; scroll-margin-top: 12px; \}/);
+  assert.match(css, /\.craft-screen \{ min-height: 100dvh; width: 100%; max-width: 1080px; margin: 0 auto;/);
+  assert.match(css, /@media \(min-width: 600px\) \{\n {2}\.craft-columns \{ grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\); \}/);
+});
+
+// ── 2. Two columns: a viewport-high screen, each column scrolls on its own ────
+await test("the two-column query is the same in craft.css and CRAFT_TWO_COLUMN_QUERY", async () => {
+  const { CRAFT_TWO_COLUMN_QUERY } = await import("../src/lib/craft/layout.ts");
+  assert.equal(CRAFT_TWO_COLUMN_QUERY, "(min-width: 600px), (horizontal-viewport-segments: 2)");
+  assert.equal(duo().find((block) => block.prelude.startsWith("@media")).prelude, `@media ${CRAFT_TWO_COLUMN_QUERY}`);
+});
+for (const [label, screen] of [["50/50 fallback (768 px, no segments)", TABLET], ["on the fold (two segments)", OPEN], ["half open (stacked segments)", HALF_OPEN]]) {
+  await test(`${label}: the page doesn't scroll, the screen is one viewport high, both columns scroll on their own`, () => {
+    for (const root of ["html:has(.craft-main)", "body:has(.craft-main)"]) {
+      const d = applied(screen, root);
+      assert.equal(d.get("overflow"), "hidden", root);
+      assert.equal(d.get("height"), "100%", root);
+      assert.equal(d.get("overscroll-behavior"), "none", root);
+    }
+    const main = applied(screen, ".craft-main");
+    assert.equal(main.get("height"), "100dvh");
+    assert.equal(main.get("overflow"), "hidden");
+    assert.equal(main.get("display"), "flex");
+    assert.equal(main.get("flex-direction"), "column");
+    assert.equal(applied(screen, ".craft-main > .craft-header").get("flex"), "0 0 auto", "the header never scrolls");
+    const columns = applied(screen, ".craft-main > .craft-columns");
+    assert.equal(columns.get("min-height"), "0");
+    assert.equal(columns.get("flex"), "1 1 auto");
+    for (const column of [".craft-main .craft-front", ".craft-main .craft-inside"]) {
+      const d = applied(screen, column);
+      assert.equal(d.get("overflow-y"), "auto", column);
+      assert.equal(d.get("overscroll-behavior"), "contain", column);
+      assert.equal(d.get("-webkit-overflow-scrolling"), "touch", column);
+      assert.equal(d.get("min-height"), "0", column);
+    }
+    assert.equal(applied(screen, ".craft-main .craft-inside").get("display"), "block", "the details column shows");
+    // The foot (timer, Row done, the links under it) is last in the left column and sticks to its bottom; with little
+    // content it still sits at the bottom (margin-top: auto in a column flexbox). The Today box goes above it.
+    const front = applied(screen, ".craft-main .craft-front");
+    assert.equal(front.get("display"), "flex");
+    assert.equal(front.get("flex-direction"), "column");
+    const foot = applied(screen, ".craft-main .craft-foot");
+    for (const [k, v] of [["display", "block"], ["position", "sticky"], ["bottom", "0"], ["margin-top", "auto"], ["order", "2"], ["background", "var(--background)"], ["padding-bottom", "max(10px, env(safe-area-inset-bottom))"]]) assert.equal(foot.get(k), v, `foot ${k}`);
+    assert.equal(applied(screen, ".craft-main .craft-front > .craft-today").get("order"), "1");
+    assert.equal(applied(screen, ".craft-main .craft-foot > .craft-s2").get("position"), "relative", "the bar stays the Undo toast's anchor");
+  });
+}
+await test("50/50 fallback keeps today's centred 1080 px screen and equal columns (no segment rules)", () => {
+  assert.equal(applied(TABLET, ".craft-main").get("max-width"), undefined);
+  assert.equal(applied(TABLET, ".craft-main > .craft-columns").get("grid-template-columns"), "minmax(0, 1fr) minmax(0, 1fr)");
+});
+
+// ── 3. On the fold ───────────────────────────────────────────────────────────
+await test("on the fold: the left column is the left segment's width, the hinge is a gap, the right column fills the right segment", () => {
+  const columns = applied(OPEN, ".craft-main > .craft-columns");
+  assert.equal(columns.get("grid-template-columns"), "env(viewport-segment-width 0 0, 50%) minmax(0, 1fr)");
+  assert.equal(columns.get("column-gap"), "max(0px, calc(env(viewport-segment-left 1 0, 50%) - env(viewport-segment-right 0 0, 50%)))");
+});
+await test("on the fold: no max-width, centring or side padding can push the split off the hinge; safe areas go inside the columns", () => {
+  const main = applied(OPEN, ".craft-main");
+  assert.equal(main.get("max-width"), "none");
+  assert.equal(main.get("margin"), "0");
+  assert.equal(main.get("padding-left"), "0");
+  assert.equal(main.get("padding-right"), "0");
+  assert.equal(applied(OPEN, ".craft-main .craft-front").get("padding-left"), "max(16px, env(safe-area-inset-left))");
+  assert.equal(applied(OPEN, ".craft-main .craft-inside").get("padding-right"), "max(16px, env(safe-area-inset-right))");
+  assert.equal(applied(OPEN, ".craft-main > .craft-header").get("padding-left"), "max(16px, env(safe-area-inset-left))");
+  assert.equal(applied(OPEN, ".craft-main > .craft-header").get("padding-right"), "max(16px, env(safe-area-inset-right))");
+});
+await test("on the fold: sheets open in the left screen, never across the hinge", () => {
+  const dialog = applied(OPEN, 'body:has(.craft-main) > [role="dialog"][aria-modal="true"]');
+  assert.equal(dialog.get("justify-content"), "flex-start");
+  const panel = applied(OPEN, 'body:has(.craft-main) > [role="dialog"][aria-modal="true"] > [tabindex="-1"]');
+  assert.match(panel.get("max-width"), /^calc\(env\(viewport-segment-width 0 0, 50vw\) - /);
+  assert.equal(applied(TABLET, 'body:has(.craft-main) > [role="dialog"][aria-modal="true"]').size, 0, "the 50/50 fallback leaves sheets as they are");
+});
+await test("half open (laptop posture, stacked segments): exactly the 50/50 fallback; no fold rule and no sheet rule applies", () => {
+  for (const selector of [".craft-main", ".craft-main > .craft-columns", ".craft-main .craft-front", ".craft-main .craft-inside", ".craft-main .craft-foot", 'body:has(.craft-main) > [role="dialog"][aria-modal="true"]'])
+    assert.deepEqual([...applied(HALF_OPEN, selector)], [...applied(TABLET, selector)], selector);
+  assert.doesNotMatch(duoText, /vertical-viewport-segments: 2\)\s*\{/, "no stacked-segment block");
+});
+await test("Duo CSS: tokens only, 12 px floor, no outline removal", () => {
+  assert.doesNotMatch(duoText, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i);
+  for (const size of duoText.matchAll(/font-size: (\d+)px/g)) assert.ok(Number(size[1]) >= 12, size[0]);
+  assert.doesNotMatch(duoText, /outline: none|outline: 0/);
+});
+
+// ── 4. Structure: the bar is in the left column; the header sits above both ──
+registerHooks({ load(url, context, nextLoad) {
+  if (url.startsWith("file:") && url.endsWith(".css")) return { format: "module", source: "export {};", shortCircuit: true };
+  if (url.startsWith("file:") && url.endsWith(".tsx")) {
+    const fileName = fileURLToPath(url);
+    const result = ts.transpileModule(readFileSync(fileName, "utf8"), { fileName, compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
+    return { format: "module", source: result.outputText, shortCircuit: true };
+  }
+  return nextLoad(url, context);
+} });
+const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
+const rows = (id, total, done) => Array.from({ length: total }, (_, i) => ({ id: `${id}-${i + 1}`, craft_part_id: id, craft_row: i + 1, text: `Row ${i + 1}`, is_done: i < done, completed_at: i < done ? "2026-11-07T18:00:00Z" : null }));
+const view = buildCraftView({ project: { id: "project", name: "Sweater" }, craft_project: { craft: "knit", gear: "US 7", active_part_id: null },
+  parts: [{ id: "Yoke", name: "Yoke", total_rows: 60, row_word: "row", sort_order: 0, quarters: false, quarter: 0, quarter_row: null, ridges: false, stitch_count: null }],
+  items: rows("Yoke", 60, 12), segments: [], sessions: [], session_items: [], sitting_details: [], timer: null, server_now: "2026-12-04T18:00:00Z" });
+const html = renderToStaticMarkup(createElement(CraftScreen, { view }));
+await test("structure: the screen carries craft-main; header, then the columns; the timer + Row done bar sits inside the left column", () => {
+  assert.match(html, /^<main class="craft-screen craft-main"><header class="craft-header">/);
+  const at = (needle) => { const i = html.indexOf(needle); assert.ok(i >= 0, `missing ${needle}`); return i; };
+  const header = at('<header class="craft-header">'), columns = at('<div class="craft-columns">'), front = at('<section class="craft-front"'), bar = at('<div class="craft-s2">'),
+    done = at('class="craft-done"'), inside = at('<aside class="craft-inside"');
+  assert.ok(header < columns && columns < front && front < bar && bar < done && done < inside, "order: header, columns, front, bar, Row done, details");
+  assert.ok(html.indexOf("</header>") < columns, "the header closes before the columns: it sits above both");
+  assert.ok(html.lastIndexOf("</section>", inside) > done, "the bar closes inside the left column");
+  const foot = at('<div class="craft-foot"><div class="craft-s2">'), more = at('<div class="craft-actions-more">'), today = at('<section class="craft-today"');
+  assert.ok(front < foot && foot < bar && done < more && more < today && today < inside, "foot = the bar, then the links; the Today box after the foot in the DOM (CSS puts it above in two columns)");
+  const footHtml = html.slice(foot, today);
+  assert.equal((footHtml.match(/<div/g) ?? []).length, (footHtml.match(/<\/div>/g) ?? []).length, "the foot closes before the Today box");
+});
+
+// ── 5. Unfolding brings a scrolled page back to the top ──────────────────────
+await test("watchTwoColumn: turning two-column scrolls a scrolled page to the top; one column is left alone; cleanup unhooks", async () => {
+  const { watchTwoColumn, CRAFT_TWO_COLUMN_QUERY } = await import("../src/lib/craft/layout.ts");
+  let listener = null, removed = false;
+  const query = { matches: false, addEventListener: (type, fn) => { assert.equal(type, "change"); listener = fn; }, removeEventListener: (type, fn) => { removed = fn === listener; } };
+  const calls = [];
+  const win = { scrollY: 640, matchMedia: (q) => { assert.equal(q, CRAFT_TWO_COLUMN_QUERY); return query; }, scrollTo: (x, y) => { calls.push([x, y]); win.scrollY = y; } };
+  const stop = watchTwoColumn(win);
+  assert.deepEqual(calls, [], "one column: the page keeps its scroll");
+  query.matches = true; listener();
+  assert.deepEqual(calls, [[0, 0]], "unfolded: back to the top");
+  listener();
+  assert.deepEqual(calls, [[0, 0]], "already at the top: no extra scroll");
+  stop();
+  assert.equal(removed, true);
+  assert.doesNotThrow(() => watchTwoColumn({ scrollY: 0, scrollTo() {} })(), "no matchMedia (old browser): a no-op");
+});
+await test("CraftScreen hooks watchTwoColumn once on mount", () => {
+  const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
+  assert.match(screen, /import \{ watchTwoColumn \} from "@\/lib\/craft\/layout";/);
+  assert.match(screen, /useEffect\(\(\) => watchTwoColumn\(window\), \[\]\);/);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);
