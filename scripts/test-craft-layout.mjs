@@ -88,6 +88,7 @@ await test("one column unchanged: every Duo rule is inside a media query, and no
 });
 await test("one column unchanged: the sticky bar, the scroll margins and today's 600 px rules are still in the base CSS", () => {
   assert.match(css, /\.craft-s2 \{ position: sticky; bottom: 0; z-index: 5;[^}]*env\(safe-area-inset-bottom\)/);
+  // One column only: 196 px clears the old 169 px sticky bar. Two columns pin the taller foot and override it (FR1 below).
   assert.match(css, /\.craft-front \.craft-earlier, \.craft-front \.craft-pf, \.craft-front \.craft-due-checks \{ scroll-margin-bottom: 196px; scroll-margin-top: 12px; \}/);
   assert.match(css, /\.craft-screen \{ min-height: 100dvh; width: 100%; max-width: 1080px; margin: 0 auto;/);
   assert.match(css, /@media \(min-width: 600px\) \{\n {2}\.craft-columns \{ grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\); \}/);
@@ -135,6 +136,59 @@ for (const [label, screen] of [["50/50 fallback (768 px, no segments)", TABLET],
     assert.equal(applied(screen, ".craft-main .craft-foot > .craft-s2").get("position"), "relative", "the bar stays the Undo toast's anchor");
   });
 }
+// FR1 (Opus P2, Codex P3): opening "N earlier steps not ticked" scrolled the list under the pinned foot (196 px clearance
+// vs a ~235 px foot) and hid "Mark all done". In two columns the clearance follows the foot's measured height.
+const SCROLL_TARGETS = [".craft-main .craft-front .craft-earlier", ".craft-main .craft-front .craft-pf", ".craft-main .craft-front .craft-due-checks"];
+/** The foot's smallest possible height from craft.css (touch screen, no tip, no failure, no wrapping, no safe area). */
+function footMinimum() {
+  const num = (re, label) => { const m = css.match(re); assert.ok(m, `craft.css: ${label}`); return Number(m[1]); };
+  return num(/\.craft-s2 \{[^}]*border-top: (\d+)px/, "bar border") + num(/\.craft-s2 > \.craft-timer \{ margin-top: (\d+)px/, "timer margin")
+    + num(/\.craft-timer \{[^}]*min-height: (\d+)px/, "timer height") + num(/\.craft-actions \{[^}]*margin-top: (\d+)px/, "actions margin")
+    + num(/\.craft-done \{[^}]*min-height: (\d+)px/, "Row done height") + num(/\.craft-main \.craft-foot > \.craft-s2 \{[^}]*padding-bottom: (\d+)px/, "bar padding")
+    + num(/\.craft-actions-more \{[^}]*margin-top: (\d+)px/, "links margin") + num(/@media \(pointer: coarse\) \{ \.craft-actions-more button \{ min-height: (\d+)px/, "links height")
+    + num(/\.craft-main \.craft-foot \{[^}]*padding-bottom: max\((\d+)px/, "foot padding");
+}
+for (const [label, screen] of [["50/50 fallback", TABLET], ["on the fold", OPEN], ["half open", HALF_OPEN]]) {
+  await test(`FR1 ${label}: what scrolls into view in the left column stops above the whole pinned foot (its measured height), not the old 196 px`, () => {
+    for (const selector of SCROLL_TARGETS) {
+      const margin = applied(screen, selector).get("scroll-margin-bottom");
+      assert.equal(margin, "calc(var(--craft-foot-h, 280px) + 16px)", selector);
+    }
+    const fallback = Number(applied(screen, SCROLL_TARGETS[0]).get("scroll-margin-bottom").match(/--craft-foot-h, (\d+)px/)[1]);
+    const minimum = footMinimum();
+    assert.equal(minimum, 219, "the foot's CSS minimum (Codex's arithmetic)");
+    assert.ok(fallback >= 235 && fallback > minimum + 16, `fallback ${fallback} px covers the measured 235 px foot`);
+  });
+}
+await test("FR1 one column keeps 196 px: no two-column clearance rule applies under 600 px", () => {
+  for (const selector of SCROLL_TARGETS) assert.equal(applied(CLOSED, selector).size, 0, selector);
+});
+await test("FR1 watchFootHeight: writes the foot's height to --craft-foot-h on the column, follows resizes, cleans up; no ResizeObserver = the CSS fallback", async () => {
+  const { watchFootHeight, CRAFT_FOOT_HEIGHT_VAR } = await import("../src/lib/craft/layout.ts");
+  assert.equal(CRAFT_FOOT_HEIGHT_VAR, "--craft-foot-h");
+  assert.match(duoText, /var\(--craft-foot-h,/, "craft.css reads the same property");
+  let height = 234.4, observed = null, callback = null, disconnected = false;
+  const props = new Map();
+  const foot = { getBoundingClientRect: () => ({ height }) };
+  const column = { style: { setProperty: (k, v) => props.set(k, v), removeProperty: (k) => props.delete(k) } };
+  class FakeObserver { constructor(cb) { callback = cb; } observe(el) { observed = el; } disconnect() { disconnected = true; } }
+  const stop = watchFootHeight(foot, column, FakeObserver);
+  assert.equal(observed, foot);
+  assert.equal(props.get("--craft-foot-h"), "235px", "rounded up, written at once");
+  height = 301; callback();
+  assert.equal(props.get("--craft-foot-h"), "301px", "a failure line or the left-on prompt grows it");
+  stop();
+  assert.equal(disconnected, true);
+  assert.equal(props.has("--craft-foot-h"), false);
+  assert.doesNotThrow(() => watchFootHeight(foot, column, undefined)());
+});
+await test("FR1 CraftScreen measures the foot onto the left column once on mount", () => {
+  const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
+  assert.match(screen, /import \{ watchFootHeight, watchTwoColumn \} from "@\/lib\/craft\/layout";/);
+  assert.match(screen, /useEffect\(\(\) => \(footRef\.current && frontRef\.current \? watchFootHeight\(footRef\.current, frontRef\.current\) : undefined\), \[\]\);/);
+  assert.match(screen, /<section className="craft-front" aria-label="Current progress" ref=\{frontRef\}>/);
+  assert.match(screen, /<div className="craft-foot" ref=\{footRef\}>/);
+});
 await test("50/50 fallback keeps today's centred 1080 px screen and equal columns (no segment rules)", () => {
   assert.equal(applied(TABLET, ".craft-main").get("max-width"), undefined);
   assert.equal(applied(TABLET, ".craft-main > .craft-columns").get("grid-template-columns"), "minmax(0, 1fr) minmax(0, 1fr)");
@@ -224,7 +278,7 @@ await test("watchTwoColumn: turning two-column scrolls a scrolled page to the to
 });
 await test("CraftScreen hooks watchTwoColumn once on mount", () => {
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(screen, /import \{ watchTwoColumn \} from "@\/lib\/craft\/layout";/);
+  assert.match(screen, /import \{ (?:watchFootHeight, )?watchTwoColumn \} from "@\/lib\/craft\/layout";/);
   assert.match(screen, /useEffect\(\(\) => watchTwoColumn\(window\), \[\]\);/);
 });
 

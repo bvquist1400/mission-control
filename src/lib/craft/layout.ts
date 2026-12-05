@@ -22,3 +22,25 @@ export function watchTwoColumn(win: Pick<Window, "matchMedia" | "scrollTo" | "sc
   query.addEventListener("change", settle);
   return () => query.removeEventListener("change", settle);
 }
+
+/** The custom property the two-column CSS reads for the pinned foot's height (scroll clearance above it). */
+export const CRAFT_FOOT_HEIGHT_VAR = "--craft-foot-h";
+
+type FootObserver = { observe(target: Element): void; disconnect(): void };
+type FootObserverCtor = new (callback: () => void) => FootObserver;
+
+/**
+ * FR1 (Opus P2, Codex P3): in two columns the foot (timer, Log sitting, Row done and the links) is pinned at the bottom
+ * of the left column, and what scrolls into view there (the earlier-steps list, the Now card, the checks) must stop
+ * above all of it. Its height changes (a failure line, the "left on?" prompt, the tip, wrapping), so it is measured and
+ * written to --craft-foot-h on the column, which craft.css's two-column scroll-margin reads. In one column the foot
+ * has no box (display: contents) and nothing reads the property. No ResizeObserver: craft.css's fallback applies.
+ */
+export function watchFootHeight(foot: HTMLElement, column: HTMLElement, Observer: FootObserverCtor | undefined = (globalThis as { ResizeObserver?: FootObserverCtor }).ResizeObserver): () => void {
+  if (typeof Observer !== "function") return () => {};
+  const write = () => column.style.setProperty(CRAFT_FOOT_HEIGHT_VAR, `${Math.ceil(foot.getBoundingClientRect().height)}px`);
+  const observer = new Observer(write);
+  observer.observe(foot);
+  write();
+  return () => { observer.disconnect(); column.style.removeProperty(CRAFT_FOOT_HEIGHT_VAR); };
+}

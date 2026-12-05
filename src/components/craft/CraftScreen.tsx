@@ -18,7 +18,7 @@ import {
 import { RavelryCard, RavelryCardSheet, RavelryLine, RavelryLinkSheet, RavelrySendSheet, hereFor, ravelryCall, sendResultText, type LastSend, type SendResult } from "@/components/craft/CraftRavelry";
 import { linkForPart, type RavelryState } from "@/lib/ravelry/types";
 import { percentFor } from "@/lib/ravelry/progress";
-import { watchTwoColumn } from "@/lib/craft/layout";
+import { watchFootHeight, watchTwoColumn } from "@/lib/craft/layout";
 import "./craft.css";
 
 type Screen = CraftView & { projects?: CraftProjectOption[]; ravelry?: RavelryState | null };
@@ -90,6 +90,10 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
 
   // Duo layout: unfolding or rotating into two columns brings a scrolled page back to the top (each column scrolls on its own).
   useEffect(() => watchTwoColumn(window), []);
+  // FR1: what scrolls into view in the left column stops above the whole pinned foot (its measured height; craft.css).
+  const frontRef = useRef<HTMLElement | null>(null);
+  const footRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => (footRef.current && frontRef.current ? watchFootHeight(footRef.current, frontRef.current) : undefined), []);
 
   // The clock ticks once a second while a timer runs (the digits only; nothing is counted here).
   const running = Boolean(view.timer?.running);
@@ -270,7 +274,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
           ] : view.parts.length ? [{ label: "Parts…", onSelect: () => setSheet("parts") }, ...ravelryMenu] : ravelryMenu.length ? ravelryMenu : undefined} />
       </header>
       <div className="craft-columns">
-        <section className="craft-front" aria-label="Current progress">
+        <section className="craft-front" aria-label="Current progress" ref={frontRef}>
           <div className="craft-project"><p className="craft-eyebrow">{view.craft === "knit" ? "Knitting" : view.craft === "crochet" ? "Crochet" : "Craft"}</p>{(view.projects?.length ?? 0) > 1 ? <CraftProjectSwitcher currentId={view.project.id} currentName={view.project.name} projects={view.projects ?? []} /> : <h2>{view.project.name}</h2>}{view.gear && <p>{view.gear}</p>}
             <RavelryLine state={view.ravelry} view={view} lastSend={lastSend} onLink={() => setRavelrySheet("link")} onSend={() => setRavelrySheet("send")} onCard={() => setRavelrySheet("card")} /></div>
           <div className="craft-part"><span className="craft-eyebrow">{allFinished ? "Project progress" : "Active part"}</span><h3>{part?.name ?? (allFinished ? "All parts finished" : "No parts yet")}</h3>{part?.stitch_count !== null && part?.stitch_count !== undefined && <p>{part.stitch_count} stitches</p>}
@@ -328,7 +332,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
           )}
           {/* Duo layout: the timer + Row done bar and the links under it are one foot; in two columns it is pinned at the bottom
               of the left column (craft.css). In one column the wrapper has no box (display: contents), so nothing moves. */}
-          <div className="craft-foot">
+          <div className="craft-foot" ref={footRef}>
             <div className="craft-s2">
               {saved && (
                 <div className="craft-toast craft-saved" role="status">

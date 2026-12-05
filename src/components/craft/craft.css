@@ -435,6 +435,10 @@
   .craft-main .craft-front > .craft-today { order: 1; }
   .craft-main .craft-foot { order: 2; display: block; position: sticky; bottom: 0; z-index: 5; margin-top: auto; padding-bottom: max(10px, env(safe-area-inset-bottom)); background: var(--background); }
   .craft-main .craft-foot > .craft-s2 { position: relative; padding-bottom: 10px; }
+  /* FR1: what scrolls into view in the left column (the earlier-steps list, the Now card, the checks) stops above the
+     whole pinned foot, not the old 169 px bar: its measured height (--craft-foot-h, written by watchFootHeight), else a
+     value above the usual foot (235 px with the links, measured), plus a gap. */
+  .craft-main .craft-front .craft-earlier, .craft-main .craft-front .craft-pf, .craft-main .craft-front .craft-due-checks { scroll-margin-bottom: calc(var(--craft-foot-h, 280px) + 16px); }
   .craft-main .craft-inside { display: block; border-left: 1px solid var(--stroke); padding-left: 24px; padding-bottom: max(28px, env(safe-area-inset-bottom)); }
   .craft-main .craft-pf-then li:nth-child(n+3), .craft-main .craft-pf[data-quarter] .craft-pf-then li:nth-child(n+2) { display: grid; }
   .craft-main .rv-card-open { display: none; }
