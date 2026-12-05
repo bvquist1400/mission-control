@@ -412,7 +412,11 @@ try {
     const tasks = json(`SELECT json_agg(row_to_json(t) ORDER BY created_at) FROM tasks t WHERE parent_task_id = '${main.umbrella.id}';`);
     assert.deepEqual(tasks.map((t) => t.id), ids, "checklist order");
     assert.deepEqual(tasks.map((t) => t.title), main.rows.map((r) => r.text));
-    assert.deepEqual(tasks.map((t) => t.status), ["Done", "Done", "Done", "In Progress", "Done", "Planned"]);
+    // 079 (auto-block): the chained step waits on the first open step, so it is Blocked/Waiting with that
+    // step's title as its note, and goes back to Planned (what 066 wrote) once the first step is Done.
+    assert.deepEqual(tasks.map((t) => t.status), ["Done", "Done", "Done", "In Progress", "Done", "Blocked/Waiting"]);
+    assert.deepEqual([tasks[5].blocked_reason, tasks[5].waiting_on], ["prerequisite", tasks[3].title]);
+    assert.equal(psql(`SELECT prior_status FROM task_auto_blocks WHERE task_id = '${tasks[5].id}' AND closed_at IS NULL;`), "Planned");
     assert.deepEqual(tasks.map((t) => t.owner), ["brent", "brent", "brent", "brent", "brent", "agent"]);
     for (const t of tasks) {
       assert.equal(t.project_id, main.proj.id);
@@ -447,7 +451,7 @@ try {
     for (const [id, due] of Object.entries(before.dues)) assert.equal(after.dues[id], due, `due date of ${id}`);
     assert.equal(psql(`SELECT count(*) FROM task_date_cascades WHERE user_id = '${userA}';`), "0");
     assert.equal(after.tasks - before.tasks, 6);
-    assert.equal(after.transitions - before.transitions, 6);
+    assert.equal(after.transitions - before.transitions, 7, "6 creation rows + 079's Planned -> Blocked/Waiting on the chained step");
   });
 
   await test("GET /api/tasks/{id} (MCP get_task) and /steps: the umbrella lists its steps (4/6), each step says Part of", async () => {
