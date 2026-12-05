@@ -52,7 +52,12 @@
 --      reason 'prerequisite' in that same write (fix round 1), so un-parking it
 --      shows no stale note;
 --    - a reopen that puts the task back to Waiting always sets reason
---      'prerequisite' (fix round 1; the record keeps the reason from before).
+--      'prerequisite' (fix round 1; the record keeps the reason from before);
+--    - no 079 path ever writes a closed task (fix round 2: the note refresh
+--      skips Done/Parked/Missed);
+--    - a restore that leaves a status Brent changed by hand (Planned / In
+--      Progress) still puts back the reason from before the block while it is
+--      'prerequisite' (fix round 2; no comment for that alone).
 --
 -- 3. In the database. Every link write goes through task_dependencies, so the
 --    trigger below covers the app's panel, MCP add_task_dependency /
@@ -216,8 +221,8 @@ $$;
 -- ── 2b. Shared helpers (fix round 1) ──────────────────────────────────────
 
 -- 079's own note follows what is still open ("Title + n more"). The caller holds
--- the task's row lock. Only while the note is still exactly the one 079 wrote and
--- something is still open. Returns true when it wrote.
+-- the task's row lock. Only on an open task, while the note is still exactly the
+-- one 079 wrote and something is still open. Returns true when it wrote.
 CREATE OR REPLACE FUNCTION task_auto_block_refresh_note(p_user_id UUID, p_task_id UUID)
 RETURNS BOOLEAN
 LANGUAGE plpgsql
@@ -238,8 +243,13 @@ BEGIN
   IF NOT FOUND OR v_rec.filled_waiting_on IS NULL THEN
     RETURN false;
   END IF;
-  SELECT t.waiting_on INTO v_note FROM public.tasks t WHERE t.id = p_task_id AND t.user_id = p_user_id;
-  IF v_note IS DISTINCT FROM v_rec.filled_waiting_on THEN
+  -- Fix round 2: never a closed task (Done, Parked, Missed): 067's rule, and a Done
+  -- task's updated_at feeds the briefs' "done today". Its record stays open; the
+  -- reopen trigger or the next settle handles it once the task is open again.
+  SELECT t.waiting_on INTO v_note FROM public.tasks t
+   WHERE t.id = p_task_id AND t.user_id = p_user_id
+     AND t.status::TEXT IN ('Backlog', 'Planned', 'In Progress', 'Blocked/Waiting');
+  IF NOT FOUND OR v_note IS DISTINCT FROM v_rec.filled_waiting_on THEN
     RETURN false;
   END IF;
   v_text := task_auto_block_text(p_user_id, p_task_id);
@@ -446,6 +456,7 @@ DECLARE
   v_text TEXT;
   v_ours BOOLEAN;
   v_status_back BOOLEAN;
+  v_reason_back BOOLEAN;
   v_new_status TEXT;
   v_new_reason TEXT;
   v_new_waiting TEXT;
@@ -492,13 +503,19 @@ BEGIN
     AND (NULLIF(btrim(COALESCE(v_task.waiting_on, '')), '') IS NULL
          OR v_task.waiting_on IS NOT DISTINCT FROM COALESCE(v_rec.filled_waiting_on, v_rec.prior_waiting_on));
   v_new_status := CASE WHEN v_status_back THEN v_rec.prior_status ELSE v_task.status::TEXT END;
-  v_new_reason := CASE WHEN v_status_back THEN v_rec.prior_blocked_reason ELSE v_task.blocked_reason::TEXT END;
+  -- Fix round 2: a status Brent changed by hand (Planned / In Progress) stays his, but
+  -- the reason 079 set goes back to the one before the block while it is still 079's.
+  v_reason_back := NOT v_status_back
+    AND v_task.status::TEXT <> 'Blocked/Waiting'
+    AND v_task.blocked_reason::TEXT IS NOT DISTINCT FROM 'prerequisite'
+    AND v_rec.prior_blocked_reason IS DISTINCT FROM 'prerequisite';
+  v_new_reason := CASE WHEN v_status_back OR v_reason_back THEN v_rec.prior_blocked_reason ELSE v_task.blocked_reason::TEXT END;
   v_new_waiting := CASE WHEN v_ours THEN NULL ELSE v_task.waiting_on END;
   v_new_follow := CASE
     WHEN v_status_back AND v_task.follow_up_at IS NOT DISTINCT FROM v_rec.block_follow_up_at THEN v_rec.prior_follow_up_at
     ELSE v_task.follow_up_at END;
 
-  IF v_status_back OR v_ours THEN
+  IF v_status_back OR v_ours OR v_reason_back THEN
     v_priority := v_task.priority_score;
     IF v_status_back THEN
       v_priority := task_unblock_priority(
@@ -515,21 +532,25 @@ BEGIN
            priority_score = v_priority
      WHERE id = v_task.id;
 
+    v_comment := NULL;
     IF v_status_back THEN
       INSERT INTO public.task_status_transitions (user_id, task_id, from_status, to_status, transitioned_at)
       VALUES (p_user_id, v_task.id, v_task.status::TEXT, v_new_status, p_now);
       v_comment := 'Nothing it waits on is open any more, so it is back to ' || v_new_status || '.';
-    ELSE
+    ELSIF v_ours THEN
       v_comment := 'Nothing it waits on is open any more, so the Waiting on note was cleared.';
     END IF;
-    INSERT INTO public.task_comments (user_id, task_id, content, source)
-    VALUES (p_user_id, v_task.id, v_comment, 'system');
+    -- (A reason put back alone gets no comment: nothing Brent sees changed.)
+    IF v_comment IS NOT NULL THEN
+      INSERT INTO public.task_comments (user_id, task_id, content, source)
+      VALUES (p_user_id, v_task.id, v_comment, 'system');
+    END IF;
   END IF;
 
   UPDATE public.task_auto_blocks
      SET closed_at = p_now, closed_reason = 'removed', restored_status = v_status_back, cleared_waiting_on = v_ours
    WHERE id = v_rec.id;
-  RETURN CASE WHEN v_status_back OR v_ours THEN 'restored' ELSE 'closed' END;
+  RETURN CASE WHEN v_status_back OR v_ours OR v_reason_back THEN 'restored' ELSE 'closed' END;
 END;
 $$;
 
@@ -737,6 +758,13 @@ BEGIN
           AND v_task.blocked_reason::TEXT IS NOT DISTINCT FROM 'prerequisite'
           AND (NULLIF(btrim(COALESCE(v_task.waiting_on, '')), '') IS NULL
                OR v_task.waiting_on IS NOT DISTINCT FROM COALESCE(v_ab.filled_waiting_on, v_ab.prior_waiting_on));
+        IF NOT v_ab_status_back
+           AND v_task.status::TEXT <> 'Blocked/Waiting'
+           AND v_task.blocked_reason::TEXT IS NOT DISTINCT FROM 'prerequisite'
+           AND v_ab.prior_blocked_reason IS DISTINCT FROM 'prerequisite' THEN
+          -- Fix round 2: a status Brent changed by hand stays; 079's reason goes back.
+          v_new_reason := v_ab.prior_blocked_reason;
+        END IF;
         IF v_ab_status_back THEN
           v_new_status := v_ab.prior_status;
           v_new_reason := v_ab.prior_blocked_reason;

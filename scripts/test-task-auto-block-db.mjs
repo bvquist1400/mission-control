@@ -30,6 +30,9 @@
 // Fix round 1: the reopen re-block sets reason prerequisite (P2-1); the note
 //         follows a reopened item (P3-1); a task closed while blocked loses
 //         079's note and reason (P3-2); the Waiting read's auto_waiting_on (P2-2).
+// Fix round 2: no 079 path writes a closed task (the reopen note refresh, and a
+//         general sweep of every path); a leftover reason on a status Brent
+//         changed goes back on restore.
 // Part 5: two sessions: a removal and a Done at once (both orders: no deadlock,
 //         the task ends restored once); a link add while another blocker's Done
 //         is in flight.
@@ -600,6 +603,83 @@ try {
     unlink(userA, l2);
     setStatus(userA, w2, "Backlog");
     assert.equal(task(w2).waiting_on, "After the holidays");
+  });
+
+  // ── Fix round 2 (Opus re-check e81bfaa8) ──────────────────────────────
+
+  const stamp = (id) => json(`SELECT row_to_json(x) FROM (SELECT updated_at, waiting_on, blocked_reason::TEXT AS blocked_reason, status::TEXT AS status, (SELECT count(*) FROM task_comments c WHERE c.task_id = t.id) AS comments, (SELECT count(*) FROM task_status_transitions h WHERE h.task_id = t.id) AS history FROM tasks t WHERE t.id = ${q(id)}) x;`);
+
+  await test("FR2 P2 (re-check R1): W waits on A and B, B Done, W Parked / Done, B reopened: no write to W (waiting_on, updated_at, comments, history unchanged); after un-parking the note follows again", () => {
+    for (const closed of ["Parked", "Done"]) {
+      const a = makeTask(userA, { title: `R1 A ${closed}`, tags: P });
+      const b = makeTask(userA, { title: `R1 B ${closed}`, tags: P });
+      const w = makeTask(userA, { tags: P });
+      link(userA, w, a);
+      link(userA, w, b);
+      setStatus(userA, b, "Done");
+      assert.equal(task(w).waiting_on, `R1 A ${closed}`);
+      setStatus(userA, w, closed);
+      const before = stamp(w);
+      setStatus(userA, b, "In Progress");
+      assert.deepEqual(stamp(w), before, `${closed}: nothing on the closed task changed`);
+      if (closed === "Parked") {
+        setStatus(userA, w, "Planned");
+        assert.equal(task(w).waiting_on, `R1 A ${closed}`, "un-parked while still waiting: the note stays 079's (its record is open)");
+        setStatus(userA, w, "Blocked/Waiting");
+        setStatus(userA, a, "Done");
+        assert.equal(task(w).waiting_on, `R1 B ${closed}`, "the note follows again once the task is open");
+      }
+    }
+  });
+
+  await test("FR2 general: no 079 path changes a closed task (Done / Parked / Missed with an open block record): link added (task, commitment), link removed, re-pointed, target Done, target reopened, target deleted", () => {
+    for (const closed of ["Done", "Parked", "Missed"]) {
+      const a = makeTask(userA, { title: `Gen A ${closed}`, tags: P });
+      const b = makeTask(userA, { title: `Gen B ${closed}`, tags: P });
+      const c = makeTask(userA, { title: `Gen C ${closed}`, tags: P });
+      const w = makeTask(userA, { tags: P });
+      const la = link(userA, w, a);
+      const lb = link(userA, w, b);
+      // Missed is only set by the recurring generator; stand in with a direct write as postgres.
+      if (closed === "Missed") psql(`UPDATE tasks SET status = 'Missed' WHERE id = ${q(w)};`);
+      else setStatus(userA, w, closed);
+      assert.ok(openBlock(w), `${closed}: the record stays open while closed`);
+      const before = stamp(w);
+      const steps = [
+        ["link a task", () => link(userA, w, c)],
+        ["link a commitment", () => link(userA, w, commitment(userA, `Gen promise ${closed}`), "commitment")],
+        ["target Done", () => setStatus(userA, a, "Done")],
+        ["target reopened", () => setStatus(userA, a, "Planned")],
+        ["re-point a link", () => psql(`UPDATE task_dependencies SET depends_on_task_id = ${q(makeTask(userA, { tags: P }))} WHERE id = ${q(la)};`)],
+        ["link removed", () => unlink(userA, lb)],
+        ["target deleted", () => asUser(userA, `DELETE FROM tasks WHERE id = ${q(c)}`)],
+        ["last target Done", () => asUser(userA, `UPDATE tasks SET status = 'Done' WHERE id IN (SELECT depends_on_task_id FROM task_dependencies WHERE task_id = ${q(w)} AND NOT is_resolved AND depends_on_task_id IS NOT NULL)`)],
+      ];
+      for (const [name, step] of steps) {
+        step();
+        assert.deepEqual(stamp(w), before, `${closed}, ${name}: the closed task is unchanged`);
+      }
+    }
+  });
+
+  await test("FR2 P3: moved out of Waiting by hand while blocked, then the last item Done (or the link removed): the leftover reason 'prerequisite' goes back to the one before the block", () => {
+    for (const how of ["done", "removed"]) {
+      const blocker = makeTask(userA, { tags: P });
+      const w = makeTask(userA, { status: "In Progress", blocked_reason: "approval", tags: P });
+      const linkId = link(userA, w, blocker);
+      setStatus(userA, w, "Planned");
+      assert.equal(task(w).blocked_reason, "prerequisite");
+      if (how === "done") setStatus(userA, blocker, "Done");
+      else unlink(userA, linkId);
+      assert.deepEqual([task(w).status, task(w).blocked_reason, task(w).waiting_on], ["Planned", "approval", null], how);
+    }
+    // A reason Brent set by hand since the block is his and stays.
+    const b2 = makeTask(userA, { tags: P });
+    const w2 = makeTask(userA, { tags: P });
+    link(userA, w2, b2);
+    edit(userA, w2, `status = 'In Progress', blocked_reason = 'decision'`);
+    setStatus(userA, b2, "Done");
+    assert.deepEqual([task(w2).status, task(w2).blocked_reason], ["In Progress", "decision"]);
   });
 
   await test("FR1 P2-2: Today's Waiting read carries 079's own note (auto_waiting_on), null when 079 kept Brent's typed note, so the rail lists his wait", async () => {

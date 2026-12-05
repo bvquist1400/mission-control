@@ -750,7 +750,9 @@ await test("rail fold: which waits count as 'waiting on another task' (reason pr
   const doneLink = { type: "task", unresolved: false };
   assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Pour the slab", auto_waiting_on: "Pour the slab", dependencies: [taskLink] }), true, "079's block with 079's note");
   assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: null, dependencies: [taskLink] }), true, "prerequisite, no note");
-  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: null }), true, "prerequisite with no links and no note (the old 'waits on another task')");
+  // Fix round 2 (re-check e81bfaa8): un-parked straight into Waiting with nothing open: reason prerequisite, no note, no link: listed.
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: null }), false, "prerequisite with no open link: not a task-wait");
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: null, dependencies: [{ type: "task", unresolved: false }] }), false, "prerequisite, its only link Done");
   // Fix round 1 (review P2-2, rail-probe): 079 keeps a note Brent typed; that wait is on a person and stays listed.
   assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Joe to sign off", auto_waiting_on: null, dependencies: [taskLink] }), false, "079 block, Brent's typed note kept");
   assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Joe to sign off", dependencies: [taskLink] }), false, "typed note, no 079 record read");

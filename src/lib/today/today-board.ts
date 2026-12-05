@@ -180,7 +180,7 @@ export interface WaitingRailTaskLike {
  * link points at a task, the reason is 'prerequisite' or none, and there is no
  * person note: the note is empty or exactly the one 079 wrote (fix round 1: 079
  * keeps a note Brent typed, e.g. "Joe to sign off", and that wait stays listed).
- * With no reason it also needs an open task link. A person/company reason (need
+ * It always needs an open task link (fix round 2). A person/company reason (need
  * info, decision, approval, external, other) or an open commitment link keeps it
  * with the waits on people.
  */
@@ -192,7 +192,9 @@ export function isWaitingOnTask(task: WaitingRailTaskLike): boolean {
   const note = (task.waiting_on ?? '').trim();
   const autoNote = (task.auto_waiting_on ?? '').trim();
   if (note && note !== autoNote) return false;
-  return reason === 'prerequisite' || open.length > 0;
+  // Fix round 2: an open task link is always needed (a task put back into Waiting by hand with nothing
+  // open, e.g. un-parked straight into Waiting, keeps reason 'prerequisite' but waits on no task).
+  return open.length > 0;
 }
 
 /** The Waiting rail's two groups, each in the order given: waits on people first, task-waits folded under one line. */
