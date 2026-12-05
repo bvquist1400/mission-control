@@ -1,6 +1,7 @@
 -- Rollback for 079_task_auto_block.sql: drops the trigger
 -- trg_task_dependencies_wait_sync with task_auto_block_on_link, the functions
--- task_auto_block_apply, task_auto_block_settle and task_auto_block_text, the
+-- task_auto_block_apply, task_auto_block_settle, task_auto_block_text,
+-- task_auto_block_refresh_note and task_auto_block_close_closed, the
 -- task_auto_blocks table (block records), and puts back 067's
 -- task_unblock_process_waiter body exactly as 067 wrote it.
 --
@@ -26,6 +27,8 @@ DROP TRIGGER IF EXISTS trg_task_dependencies_wait_sync ON task_dependencies;
 DROP FUNCTION IF EXISTS task_auto_block_on_link();
 DROP FUNCTION IF EXISTS task_auto_block_apply(UUID, UUID, BOOLEAN, TIMESTAMPTZ);
 DROP FUNCTION IF EXISTS task_auto_block_settle(UUID, UUID, TIMESTAMPTZ);
+DROP FUNCTION IF EXISTS task_auto_block_refresh_note(UUID, UUID);
+DROP FUNCTION IF EXISTS task_auto_block_close_closed(UUID, UUID, TIMESTAMPTZ);
 DROP FUNCTION IF EXISTS task_auto_block_text(UUID, UUID);
 DROP TABLE IF EXISTS task_auto_blocks;
 

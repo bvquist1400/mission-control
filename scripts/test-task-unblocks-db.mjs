@@ -855,6 +855,17 @@ try {
     link(userA, pillOnly, b1);
     setStatus(userA, b1, "Done");
     assert.equal(task(pillOnly).priority_score, 77);
+    // And 067's own Planned pill-only case (a link saved before 079, so 079 never blocked it): status and score kept.
+    const b1b = makeTask(userA, { tags: P });
+    const plannedPillOnly = makeTask(userA, { status: "Planned", tags: P, due_at: later, base_priority: 10, priority_score: 77 });
+    if (M079) psql(`ALTER TABLE task_dependencies DISABLE TRIGGER trg_task_dependencies_wait_sync;`);
+    try {
+      link(userA, plannedPillOnly, b1b);
+    } finally {
+      if (M079) psql(`ALTER TABLE task_dependencies ENABLE TRIGGER trg_task_dependencies_wait_sync;`);
+    }
+    setStatus(userA, b1b, "Done");
+    assert.deepEqual([task(plannedPillOnly).status, task(plannedPillOnly).priority_score, Boolean(task(plannedPillOnly).unblocked_at)], ["Planned", 77, true]);
     // Everything restored and the score unchanged: the stored prior value, compare-and-set kept.
     const b2 = makeTask(userA, { tags: P });
     const full = makeTask(userA, { status: "Blocked/Waiting", tags: P, base_priority: 10, priority_score: 0 });

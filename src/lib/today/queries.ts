@@ -62,7 +62,39 @@ export function endOfEtDay(now: Date, timeZone: string): Date {
 export type WaitingSummaryTask = TaskWithImplementation & {
   dependencies: TaskDependencySummary[];
   dependency_blocked: boolean;
+  /** The note 079 wrote, while its block is open (the rail folds that one; a note Brent typed stays listed). */
+  auto_waiting_on: string | null;
 };
+
+/**
+ * 079's open block records for these tasks: task id -> the note it wrote (null when
+ * it kept Brent's). Chunks of 100 ids. A failed read gives an empty map, so the rail
+ * then folds only task-waits with no note at all (never hides a typed note).
+ */
+async function fetchAutoBlockNotes(
+  supabase: SupabaseClient,
+  userId: string,
+  taskIds: string[]
+): Promise<Map<string, string | null>> {
+  const notes = new Map<string, string | null>();
+  try {
+    for (let i = 0; i < taskIds.length; i += 100) {
+      const { data, error } = await supabase
+        .from('task_auto_blocks')
+        .select('task_id, filled_waiting_on')
+        .eq('user_id', userId)
+        .is('closed_at', null)
+        .in('task_id', taskIds.slice(i, i + 100));
+      if (error) return new Map();
+      for (const row of (data ?? []) as Array<{ task_id: string; filled_waiting_on: string | null }>) {
+        notes.set(row.task_id, row.filled_waiting_on);
+      }
+    }
+  } catch {
+    return new Map();
+  }
+  return notes;
+}
 
 export interface TodayCalendarEvent {
   title: string;
@@ -269,7 +301,10 @@ export async function queryWaitingSummary(
     scope
   ).slice(0, limit);
   const taskIds = tasks.map((task) => task.id);
-  const dependencyMap = await fetchTaskDependencySummaries(supabase, userId, taskIds);
+  const [dependencyMap, autoNotes] = await Promise.all([
+    fetchTaskDependencySummaries(supabase, userId, taskIds),
+    fetchAutoBlockNotes(supabase, userId, taskIds),
+  ]);
 
   return tasks.map((task) => {
     const dependencies = dependencyMap.get(task.id) || [];
@@ -277,6 +312,7 @@ export async function queryWaitingSummary(
       ...task,
       dependencies,
       dependency_blocked: dependencies.some((dependency) => dependency.unresolved),
+      auto_waiting_on: autoNotes.get(task.id) ?? null,
     };
   });
 }

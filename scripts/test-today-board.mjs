@@ -31,7 +31,8 @@
 //   6. The Waiting rail fold (auto-block, Baseline 766ac120, option (a)): waits
 //      on another task fold under one line ("4 waiting on other tasks"), apart
 //      from waits on a person or company, which stay listed; the header count
-//      stays the total; the fold opens to the rows.
+//      stays the total; the fold opens to the rows. Fix round 1: a 079 block
+//      that kept Brent's typed note ("Joe to sign off") stays listed.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -747,8 +748,15 @@ await test("rail fold: which waits count as 'waiting on another task' (reason pr
   const taskLink = { type: "task", unresolved: true };
   const commitmentLink = { type: "commitment", unresolved: true };
   const doneLink = { type: "task", unresolved: false };
-  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Pour the slab" }), true, "079's block");
-  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Joe" }), true, "reason decides over the note");
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Pour the slab", auto_waiting_on: "Pour the slab", dependencies: [taskLink] }), true, "079's block with 079's note");
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: null, dependencies: [taskLink] }), true, "prerequisite, no note");
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: null }), true, "prerequisite with no links and no note (the old 'waits on another task')");
+  // Fix round 1 (review P2-2, rail-probe): 079 keeps a note Brent typed; that wait is on a person and stays listed.
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Joe to sign off", auto_waiting_on: null, dependencies: [taskLink] }), false, "079 block, Brent's typed note kept");
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Joe to sign off", dependencies: [taskLink] }), false, "typed note, no 079 record read");
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Joe", auto_waiting_on: "Pour the slab", dependencies: [taskLink] }), false, "note retyped after 079 wrote its own");
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: "Contract from Acme", dependencies: [commitmentLink] }), false, "prerequisite, commitment-only link");
+  assert.equal(isWaitingOnTask({ blocked_reason: "prerequisite", waiting_on: null, dependencies: [taskLink, commitmentLink] }), false, "prerequisite, an open commitment too");
   for (const reason of ["need_info", "decision", "approval", "external", "other"]) {
     assert.equal(isWaitingOnTask({ blocked_reason: reason, dependencies: [taskLink] }), false, reason);
   }
@@ -760,7 +768,7 @@ await test("rail fold: which waits count as 'waiting on another task' (reason pr
   assert.equal(isWaitingOnTask({ blocked_reason: null, waiting_on: null }), false, "plain Waiting");
   const rows = [
     { id: "a", blocked_reason: "approval" },
-    { id: "b", blocked_reason: "prerequisite" },
+    { id: "b", blocked_reason: "prerequisite", waiting_on: "Alpha", auto_waiting_on: "Alpha", dependencies: [taskLink] },
     { id: "c", blocked_reason: null, waiting_on: "Sam" },
     { id: "d", blocked_reason: null, dependencies: [taskLink] },
   ];
@@ -775,19 +783,22 @@ const waitingFixture = {
   ...boardFixture,
   waitingTasks: [
     rawTask(id(21), "Sign-off from legal", TODAY, { status: "Blocked/Waiting", blocked_reason: "approval", waiting_on: "Legal" }),
-    rawTask(id(22), "Frame walls", TODAY, { status: "Blocked/Waiting", blocked_reason: "prerequisite", waiting_on: "Pour the slab" }),
-    rawTask(id(23), "Hang drywall", TODAY, { status: "Blocked/Waiting", blocked_reason: "prerequisite", waiting_on: "Frame walls" }),
+    rawTask(id(22), "Frame walls", TODAY, { status: "Blocked/Waiting", blocked_reason: "prerequisite", waiting_on: "Pour the slab", auto_waiting_on: "Pour the slab", dependencies: [{ type: "task", unresolved: true }] }),
+    rawTask(id(23), "Hang drywall", TODAY, { status: "Blocked/Waiting", blocked_reason: "prerequisite", waiting_on: "Frame walls", auto_waiting_on: "Frame walls", dependencies: [{ type: "task", unresolved: true }] }),
     rawTask(id(24), "Quote from Pat", TODAY, { status: "Blocked/Waiting", waiting_on: "Pat" }),
+    // Fix round 1 (P2-2): 079 blocked it but kept Brent's note: a wait on a person, listed.
+    rawTask(id(26), "Sign the lease", TODAY, { status: "Blocked/Waiting", blocked_reason: "prerequisite", waiting_on: "Joe to sign off", auto_waiting_on: null, dependencies: [{ type: "task", unresolved: true }] }),
     rawTask(id(25), "Paint", TODAY, { status: "Blocked/Waiting", dependencies: [{ type: "task", unresolved: true }], dependency_blocked: true }),
   ],
 };
 const railChunk = (html) => html.slice(html.indexOf('data-rail="waiting"'), html.indexOf("</aside>", html.indexOf('data-rail="waiting"')));
 
-await test("rail fold: waits on people stay listed; the three task-waits fold under one line (closed), the header counts all five", async () => {
+await test("rail fold: waits on people stay listed (incl. a 079 block that kept Brent's note); the three task-waits fold under one line (closed), the header counts all six", async () => {
   const html = await renderBoard(waitingFixture);
   const rail = railChunk(html);
-  assert.match(rail, /<h3 id="today-waiting-h">Waiting<\/h3><span class="tb-n">5<\/span>/, "the total");
-  assert.deepEqual(openOrder(rail), [id(21), id(24)], "only the waits on people are rows; the folded ones are not in ↑ / ↓");
+  assert.match(rail, /<h3 id="today-waiting-h">Waiting<\/h3><span class="tb-n">6<\/span>/, "the total");
+  assert.deepEqual(openOrder(rail), [id(21), id(24), id(26)], "only the waits on people are rows; the folded ones are not in ↑ / ↓");
+  assert.ok(rail.includes("Joe to sign off"), "Brent's note shows in the list");
   assert.match(rail, /data-wait-fold="tasks"/);
   assert.match(rail, /aria-expanded="false" aria-controls="today-waiting-tasks"[^>]*>(<span aria-hidden="true">▸<\/span>)?3 waiting on other tasks</);
   assert.ok(!rail.includes("Frame walls"), "folded rows are not drawn");
@@ -795,7 +806,7 @@ await test("rail fold: waits on people stay listed; the three task-waits fold un
 });
 
 await test("rail fold: no task-waits, no fold line; only task-waits, the fold line alone (no 'Nothing waiting.')", async () => {
-  const people = await renderBoard({ ...boardFixture, waitingTasks: waitingFixture.waitingTasks.filter((t) => [id(21), id(24)].includes(t.id)) });
+  const people = await renderBoard({ ...boardFixture, waitingTasks: waitingFixture.waitingTasks.filter((t) => [id(21), id(24), id(26)].includes(t.id)) });
   assert.ok(!railChunk(people).includes("data-wait-fold"), "no fold without task-waits");
   const tasksOnly = await renderBoard({ ...boardFixture, waitingTasks: waitingFixture.waitingTasks.filter((t) => [id(22)].includes(t.id)) });
   const rail = railChunk(tasksOnly);
@@ -812,6 +823,9 @@ await test("rail fold: the wiring (one row renderer for both groups, the fold op
   const css = read("src/components/today/today-board.css");
   assert.match(css, /@media \(pointer: coarse\) \{\s*\.tb-wfold-btn \{\s*min-height: 44px;/);
   assert.match(read("src/components/today/sections/WeekBoardSection.tsx"), /queryWaitingSummary\(supabase, userId, 100, mode\)/);
+  const queries = read("src/lib/today/queries.ts");
+  assert.match(queries, /auto_waiting_on: autoNotes\.get\(task\.id\) \?\? null/, "fix round 1: the Waiting read carries 079's own note");
+  assert.match(queries, /\.from\('task_auto_blocks'\)[\s\S]{0,200}\.is\('closed_at', null\)/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

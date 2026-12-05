@@ -27,6 +27,9 @@
 //         (add / remove reply task_state, create with blocked_by_task_id) and
 //         the MCP tools (add_task_dependency, remove_task_dependency,
 //         create_task blocked_by_task_id) through /api/mcp.
+// Fix round 1: the reopen re-block sets reason prerequisite (P2-1); the note
+//         follows a reopened item (P3-1); a task closed while blocked loses
+//         079's note and reason (P3-2); the Waiting read's auto_waiting_on (P2-2).
 // Part 5: two sessions: a removal and a Done at once (both orders: no deadlock,
 //         the task ends restored once); a link add while another blocker's Done
 //         is in flight.
@@ -235,13 +238,15 @@ try {
   const part1 = process.env.AUTOBLOCK_TEST_BEFORE === "1" ? async () => {} : test;
 
   await part1("079: table, RLS (owner SELECT; writes only under the writer settings), grants, one-open index, trigger after 067's", () => {
+    // Fix round 1 (P3-3): a fresh stack's up.sh grants ALL after the migrations ran, so 079's own grants show only after a re-apply.
+    psql(MIGRATION);
     assert.equal(psql(`SELECT relrowsecurity FROM pg_class WHERE oid = 'public.task_auto_blocks'::regclass;`), "t");
     assert.equal(psql(`SELECT string_agg(cmd, ',' ORDER BY cmd) FROM pg_policies WHERE tablename = 'task_auto_blocks';`), "INSERT,SELECT,UPDATE");
     assert.equal(psql(`SELECT has_table_privilege('anon', 'public.task_auto_blocks', 'SELECT');`), "f");
     assert.equal(psql(`SELECT has_table_privilege('authenticated', 'public.task_auto_blocks', 'DELETE');`), "f");
     assert.equal(psql(`SELECT has_table_privilege('authenticated', 'public.task_auto_blocks', 'TRUNCATE');`), "f");
     assert.equal(psql(`SELECT indexdef LIKE '%UNIQUE%WHERE (closed_at IS NULL)%' FROM pg_indexes WHERE indexname = 'idx_task_auto_blocks_one_open';`), "t");
-    for (const fn of ["task_auto_block_apply(uuid,uuid,boolean,timestamptz)", "task_auto_block_settle(uuid,uuid,timestamptz)", "task_auto_block_text(uuid,uuid)"]) {
+    for (const fn of ["task_auto_block_apply(uuid,uuid,boolean,timestamptz)", "task_auto_block_settle(uuid,uuid,timestamptz)", "task_auto_block_text(uuid,uuid)", "task_auto_block_refresh_note(uuid,uuid)", "task_auto_block_close_closed(uuid,uuid,timestamptz)"]) {
       assert.equal(psql(`SELECT has_function_privilege('anon', '${fn}', 'EXECUTE');`), "f", fn);
       assert.equal(psql(`SELECT prosecdef FROM pg_proc WHERE oid = '${fn}'::regprocedure;`), "f", `${fn} SECURITY INVOKER`);
     }
@@ -521,6 +526,82 @@ try {
     setStatus(userA, blocker, "Done");
     assert.deepEqual([task(w).status, task(w).waiting_on], ["In Progress", null]);
     assert.equal(psql(`SELECT count(*) FROM task_auto_blocks WHERE task_id = ${q(w)} AND closed_at IS NULL;`), "0");
+  });
+
+  // ── Fix round 1 (Opus review of ae97512): one test per probe ───────────
+
+  await test("FR1 P2-1 (probe P4): a leftover reason from an earlier hold: block, Done, reopen re-blocks with reason prerequisite, the second Done restores again", () => {
+    const blocker = makeTask(userA, { title: "Leftover blocker", tags: P });
+    const w = makeTask(userA, { status: "In Progress", blocked_reason: "approval", tags: P });
+    link(userA, w, blocker);
+    assert.deepEqual([task(w).status, task(w).blocked_reason], ["Blocked/Waiting", "prerequisite"]);
+    setStatus(userA, blocker, "Done");
+    assert.deepEqual([task(w).status, task(w).blocked_reason, task(w).waiting_on], ["In Progress", "approval", null], "the reason from before comes back with the status");
+    setStatus(userA, blocker, "In Progress");
+    assert.deepEqual([task(w).status, task(w).blocked_reason, task(w).waiting_on], ["Blocked/Waiting", "prerequisite", "Leftover blocker"], "079 blocks it, so the reason is 079's");
+    assert.equal(openBlock(w).prior_blocked_reason, "approval");
+    setStatus(userA, blocker, "Done");
+    assert.deepEqual([task(w).status, task(w).blocked_reason, task(w).waiting_on], ["In Progress", "approval", null], "the second Done restores again (was: stuck Waiting)");
+  });
+
+  await test("FR1 P3-1 (probe P3): an item it waited on is reopened while another is still open: 079's note names both again", () => {
+    const a = makeTask(userA, { title: "Reopen A", tags: P });
+    const b = makeTask(userA, { title: "Reopen B", tags: P });
+    const w = makeTask(userA, { tags: P });
+    link(userA, w, a);
+    link(userA, w, b);
+    setStatus(userA, a, "Done");
+    assert.equal(task(w).waiting_on, "Reopen B");
+    setStatus(userA, a, "In Progress");
+    assert.equal(task(w).waiting_on, "Reopen A + 1 more");
+    assert.equal(task(w).status, "Blocked/Waiting");
+    // A note Brent typed is never refreshed.
+    edit(userA, w, `waiting_on = 'Sam first'`);
+    setStatus(userA, a, "Done");
+    setStatus(userA, a, "Planned");
+    assert.equal(task(w).waiting_on, "Sam first");
+  });
+
+  await test("FR1 P3-2 (probe P5): parked while blocked, then the link removed (or the item Done): 079's note and reason go, Parked stays, no comment; un-parked it shows no stale note", () => {
+    for (const how of ["removed", "done"]) {
+      const blocker = makeTask(userA, { title: `Park ${how}`, tags: P });
+      const w = makeTask(userA, { tags: P });
+      const linkId = link(userA, w, blocker);
+      setStatus(userA, w, "Parked");
+      const comments = systemComments(w).length;
+      if (how === "removed") unlink(userA, linkId);
+      else setStatus(userA, blocker, "Done");
+      assert.deepEqual([task(w).status, task(w).waiting_on, task(w).blocked_reason], ["Parked", null, null], how);
+      assert.equal(systemComments(w).length, comments, `${how}: no comment on a closed task`);
+      assert.deepEqual(blocks(w).map((b) => [b.closed_reason, b.cleared_waiting_on]), [["closed", true]], how);
+      setStatus(userA, w, "Planned");
+      assert.deepEqual([task(w).status, task(w).waiting_on, task(w).blocked_reason], ["Planned", null, null], `${how}: un-parked, nothing stale`);
+    }
+    // A note Brent typed on the parked task stays.
+    const b2 = makeTask(userA, { tags: P });
+    const w2 = makeTask(userA, { tags: P });
+    const l2 = link(userA, w2, b2);
+    setStatus(userA, w2, "Parked");
+    edit(userA, w2, `waiting_on = 'After the holidays'`);
+    unlink(userA, l2);
+    assert.equal(task(w2).waiting_on, "After the holidays");
+  });
+
+  await test("FR1 P2-2: Today's Waiting read carries 079's own note (auto_waiting_on), null when 079 kept Brent's typed note, so the rail lists his wait", async () => {
+    const { queryWaitingSummary } = await import("../src/lib/today/queries.ts");
+    const { isWaitingOnTask } = await import("../src/lib/today/today-board.ts");
+    const client = await userClient(userA);
+    const blocker = makeTask(userA, { title: "Pour the slab FR1", tags: P });
+    const ours = makeTask(userA, { title: "Frame walls FR1", tags: P });
+    const typed = makeTask(userA, { title: "Sign lease FR1", tags: P, waiting_on: "Joe to sign off" });
+    link(userA, ours, blocker);
+    link(userA, typed, blocker);
+    const rows = await queryWaitingSummary(client, userA, 1000, "all");
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    assert.equal(byId.get(ours).auto_waiting_on, "Pour the slab FR1");
+    assert.equal(byId.get(typed).auto_waiting_on, null);
+    assert.equal(isWaitingOnTask(byId.get(ours)), true, "folded");
+    assert.equal(isWaitingOnTask(byId.get(typed)), false, "listed with the waits on people");
   });
 
   await test("FamCal-safe note: a famcal_eligible task waiting on a work task or a commitment says 'Another task' / 'A commitment'; on a personal task, its title", () => {

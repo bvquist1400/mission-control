@@ -170,23 +170,29 @@ export function splitTodayBoard<T extends BoardTaskLike>(input: {
 export interface WaitingRailTaskLike {
   blocked_reason?: string | null;
   waiting_on?: string | null;
+  /** The note 079's auto-block wrote and still owns (from the Waiting read). */
+  auto_waiting_on?: string | null;
   dependencies?: ReadonlyArray<{ type: string; unresolved: boolean }> | null;
 }
 
 /**
- * "Waiting on another task" (auto-block, Baseline 766ac120, option (a)): the
- * reason is 'prerequisite' (what 079 sets, and the task window's "waits on
- * another task"), or no reason and no note typed while every open link points at
- * a task. A note typed with no reason, a person/company reason (need info,
- * decision, approval, external, other) or an open commitment link keeps it with
- * the waits on people.
+ * "Waiting on another task" (auto-block, Baseline 766ac120, option (a)): every open
+ * link points at a task, the reason is 'prerequisite' or none, and there is no
+ * person note: the note is empty or exactly the one 079 wrote (fix round 1: 079
+ * keeps a note Brent typed, e.g. "Joe to sign off", and that wait stays listed).
+ * With no reason it also needs an open task link. A person/company reason (need
+ * info, decision, approval, external, other) or an open commitment link keeps it
+ * with the waits on people.
  */
 export function isWaitingOnTask(task: WaitingRailTaskLike): boolean {
-  if (task.blocked_reason === 'prerequisite') return true;
-  if (task.blocked_reason) return false;
-  if ((task.waiting_on ?? '').trim()) return false;
+  const reason = task.blocked_reason ?? null;
+  if (reason !== null && reason !== 'prerequisite') return false;
   const open = (task.dependencies ?? []).filter((dependency) => dependency.unresolved);
-  return open.length > 0 && open.every((dependency) => dependency.type === 'task');
+  if (open.some((dependency) => dependency.type !== 'task')) return false;
+  const note = (task.waiting_on ?? '').trim();
+  const autoNote = (task.auto_waiting_on ?? '').trim();
+  if (note && note !== autoNote) return false;
+  return reason === 'prerequisite' || open.length > 0;
 }
 
 /** The Waiting rail's two groups, each in the order given: waits on people first, task-waits folded under one line. */

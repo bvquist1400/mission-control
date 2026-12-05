@@ -425,6 +425,8 @@ export interface TaskWithImplementation extends Task {
   section_name?: string | null;
   dependencies?: TaskDependencySummary[];
   dependency_blocked?: boolean;
+  /** The waiting_on note 079's auto-block wrote and still owns (Today's Waiting read only; null/absent otherwise). */
+  auto_waiting_on?: string | null;
   /** Today page reads only (multi-day tasks S2): the checklist rows' tick + units, for the card fill. */
   checklist_rows?: Array<Pick<TaskChecklistItem, 'is_done' | 'unit_count'>>;
   /** Today page reads only (Break into tasks, 066): an umbrella's step tasks; its progress counts them. */

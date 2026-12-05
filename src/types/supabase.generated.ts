@@ -4491,6 +4491,14 @@ export type Database = {
         }
         Returns: string
       }
+      task_auto_block_close_closed: {
+        Args: { p_now: string; p_task_id: string; p_user_id: string }
+        Returns: boolean
+      }
+      task_auto_block_refresh_note: {
+        Args: { p_task_id: string; p_user_id: string }
+        Returns: boolean
+      }
       task_auto_block_settle: {
         Args: { p_now: string; p_task_id: string; p_user_id: string }
         Returns: string
