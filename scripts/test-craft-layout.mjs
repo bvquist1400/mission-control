@@ -182,12 +182,86 @@ await test("FR1 watchFootHeight: writes the foot's height to --craft-foot-h on t
   assert.equal(props.has("--craft-foot-h"), false);
   assert.doesNotThrow(() => watchFootHeight(foot, column, undefined)());
 });
-await test("FR1 CraftScreen measures the foot onto the left column once on mount", () => {
+await test("FR1/FR2 CraftScreen measures the foot onto the left column, gated to two columns, once on mount", () => {
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(screen, /import \{ watchFootHeight, watchTwoColumn \} from "@\/lib\/craft\/layout";/);
-  assert.match(screen, /useEffect\(\(\) => \(footRef\.current && frontRef\.current \? watchFootHeight\(footRef\.current, frontRef\.current\) : undefined\), \[\]\);/);
+  assert.match(screen, /import \{ watchFootWhenTwoColumn, watchTwoColumn \} from "@\/lib\/craft\/layout";/);
+  assert.match(screen, /useEffect\(\(\) => \(footRef\.current && frontRef\.current \? watchFootWhenTwoColumn\(footRef\.current, frontRef\.current\) : undefined\), \[\]\);/);
+  assert.doesNotMatch(screen, /watchFootHeight\(/, "never the ungated watcher");
   assert.match(screen, /<section className="craft-front" aria-label="Current progress" ref=\{frontRef\}>/);
   assert.match(screen, /<div className="craft-foot" ref=\{footRef\}>/);
+});
+// FR2 (Codex P2, Opus P3): the clearance is the foot's BORDER box (padding included), so the observer must watch the
+// border box: a padding-only change (safe-area inset on rotation) doesn't change the content box and wouldn't wake it.
+/** A ResizeObserver that, like the real one, calls back only when the box it observes (content-box by default) changes. */
+function boxAwareObserver() {
+  const log = { box: null, constructed: 0, disconnected: 0 };
+  let callback = null, last = null;
+  class Observer {
+    constructor(cb) { callback = cb; log.constructed++; }
+    observe(_el, options) { log.box = options?.box ?? "content-box"; last = null; }
+    disconnect() { log.disconnected++; callback = null; }
+  }
+  const layout = (sizes) => { const size = log.box === "border-box" ? sizes.border : sizes.content; if (callback && size !== last) { last = size; callback(); } };
+  return { Observer, log, layout };
+}
+const fakeColumn = () => { const props = new Map(); return { props, style: { setProperty: (k, v) => props.set(k, v), removeProperty: (k) => props.delete(k) } }; };
+const fakeWindow = () => { const listeners = new Map(); return { listeners, addEventListener: (type, fn) => listeners.set(type, [...(listeners.get(type) ?? []), fn]), removeEventListener: (type, fn) => listeners.set(type, (listeners.get(type) ?? []).filter((f) => f !== fn)), fire: (type) => (listeners.get(type) ?? []).forEach((fn) => fn()) }; };
+await test("FR2 padding-only growth (safe area on rotation): the observer watches the border box, so the clearance follows", async () => {
+  const { watchFootHeight } = await import("../src/lib/craft/layout.ts");
+  const { Observer, log, layout } = boxAwareObserver();
+  let sizes = { content: 225, border: 235 };
+  const foot = { getBoundingClientRect: () => ({ height: sizes.border }) };
+  const column = fakeColumn();
+  const stop = watchFootHeight(foot, column, Observer);
+  layout(sizes);
+  assert.equal(log.box, "border-box");
+  assert.equal(column.props.get("--craft-foot-h"), "235px");
+  sizes = { content: 225, border: 270 }; layout(sizes);
+  assert.equal(column.props.get("--craft-foot-h"), "270px", "safe-area padding 10 → 45 px: the property follows (it stayed 235 px at 680c342)");
+  sizes = { content: 288, border: 298 }; layout(sizes);
+  assert.equal(column.props.get("--craft-foot-h"), "298px", "content growth still follows");
+  stop();
+});
+await test("FR2 fallback: resize and orientationchange re-measure (a browser without the border-box option or without ResizeObserver); cleanup unhooks them", async () => {
+  const { watchFootHeight } = await import("../src/lib/craft/layout.ts");
+  let height = 235;
+  const foot = { getBoundingClientRect: () => ({ height }) };
+  const column = fakeColumn(), win = fakeWindow();
+  const stop = watchFootHeight(foot, column, undefined, win);
+  assert.equal(column.props.get("--craft-foot-h"), "235px", "measured on start even with no ResizeObserver");
+  height = 270; win.fire("orientationchange");
+  assert.equal(column.props.get("--craft-foot-h"), "270px");
+  height = 259; win.fire("resize");
+  assert.equal(column.props.get("--craft-foot-h"), "259px");
+  stop();
+  assert.equal(column.props.has("--craft-foot-h"), false);
+  assert.deepEqual([...win.listeners.values()].flat(), [], "no listener left");
+});
+await test("FR2 one column measures nothing (no observer, no property, no listener); unfolding starts it, folding stops it", async () => {
+  const { watchFootWhenTwoColumn, CRAFT_TWO_COLUMN_QUERY } = await import("../src/lib/craft/layout.ts");
+  const { Observer, log, layout } = boxAwareObserver();
+  let change = null;
+  const query = { matches: false, addEventListener: (type, fn) => { assert.equal(type, "change"); change = fn; }, removeEventListener: (type, fn) => { if (fn === change) change = null; } };
+  const win = { ...fakeWindow(), matchMedia: (q) => { assert.equal(q, CRAFT_TWO_COLUMN_QUERY); return query; } };
+  const foot = { getBoundingClientRect: () => ({ height: 235 }) };
+  const column = fakeColumn();
+  const stop = watchFootWhenTwoColumn(foot, column, win, Observer);
+  assert.equal(log.constructed, 0, "one column: no ResizeObserver");
+  assert.equal(column.props.size, 0, "one column: no --craft-foot-h written");
+  assert.deepEqual([...win.listeners.values()].flat(), [], "one column: no resize listener");
+  query.matches = true; change(); layout({ content: 225, border: 235 });
+  assert.equal(log.constructed, 1);
+  assert.equal(log.box, "border-box");
+  assert.equal(column.props.get("--craft-foot-h"), "235px");
+  change();
+  assert.equal(log.constructed, 1, "already measuring: not twice");
+  query.matches = false; change();
+  assert.equal(log.disconnected, 1);
+  assert.equal(column.props.has("--craft-foot-h"), false, "folded: the property is removed");
+  assert.deepEqual([...win.listeners.values()].flat(), []);
+  stop();
+  assert.equal(change, null, "cleanup removes the media listener");
+  assert.doesNotThrow(() => watchFootWhenTwoColumn(foot, column, { addEventListener() {}, removeEventListener() {} }, Observer)(), "no matchMedia: a no-op");
 });
 await test("50/50 fallback keeps today's centred 1080 px screen and equal columns (no segment rules)", () => {
   assert.equal(applied(TABLET, ".craft-main").get("max-width"), undefined);
@@ -278,7 +352,7 @@ await test("watchTwoColumn: turning two-column scrolls a scrolled page to the to
 });
 await test("CraftScreen hooks watchTwoColumn once on mount", () => {
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(screen, /import \{ (?:watchFootHeight, )?watchTwoColumn \} from "@\/lib\/craft\/layout";/);
+  assert.match(screen, /import \{ (?:watchFootWhenTwoColumn, )?watchTwoColumn \} from "@\/lib\/craft\/layout";/);
   assert.match(screen, /useEffect\(\(\) => watchTwoColumn\(window\), \[\]\);/);
 });
 

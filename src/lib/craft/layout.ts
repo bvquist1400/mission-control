@@ -26,21 +26,52 @@ export function watchTwoColumn(win: Pick<Window, "matchMedia" | "scrollTo" | "sc
 /** The custom property the two-column CSS reads for the pinned foot's height (scroll clearance above it). */
 export const CRAFT_FOOT_HEIGHT_VAR = "--craft-foot-h";
 
-type FootObserver = { observe(target: Element): void; disconnect(): void };
+type FootBox = { box?: "border-box" | "content-box" };
+type FootObserver = { observe(target: Element, options?: FootBox): void; disconnect(): void };
 type FootObserverCtor = new (callback: () => void) => FootObserver;
+type FootWindow = Pick<Window, "addEventListener" | "removeEventListener">;
+const browserWindow = (): (FootWindow & Pick<Window, "matchMedia">) | undefined => (typeof window === "undefined" ? undefined : window);
+const browserObserver = (): FootObserverCtor | undefined => (globalThis as { ResizeObserver?: FootObserverCtor }).ResizeObserver;
 
 /**
  * FR1 (Opus P2, Codex P3): in two columns the foot (timer, Log sitting, Row done and the links) is pinned at the bottom
  * of the left column, and what scrolls into view there (the earlier-steps list, the Now card, the checks) must stop
- * above all of it. Its height changes (a failure line, the "left on?" prompt, the tip, wrapping), so it is measured and
- * written to --craft-foot-h on the column, which craft.css's two-column scroll-margin reads. In one column the foot
- * has no box (display: contents) and nothing reads the property. No ResizeObserver: craft.css's fallback applies.
+ * above all of it. Its height changes (a failure line, the "left on?" prompt, the tip, wrapping, the safe-area padding
+ * on rotation), so it is measured and written to --craft-foot-h on the column, which craft.css's two-column
+ * scroll-margin reads.
+ * FR2 (Codex P2, Opus P3): the height written is the BORDER box (padding included), so the observer watches the border
+ * box too; a padding-only change (safe area) would not wake a content-box observer. resize and orientationchange
+ * re-measure as well, for a browser without the border-box option or without ResizeObserver (then the measurement on
+ * start and those events stand in for it).
  */
-export function watchFootHeight(foot: HTMLElement, column: HTMLElement, Observer: FootObserverCtor | undefined = (globalThis as { ResizeObserver?: FootObserverCtor }).ResizeObserver): () => void {
-  if (typeof Observer !== "function") return () => {};
+export function watchFootHeight(foot: HTMLElement, column: HTMLElement, Observer: FootObserverCtor | undefined = browserObserver(), win: FootWindow | undefined = browserWindow()): () => void {
   const write = () => column.style.setProperty(CRAFT_FOOT_HEIGHT_VAR, `${Math.ceil(foot.getBoundingClientRect().height)}px`);
-  const observer = new Observer(write);
-  observer.observe(foot);
+  const observer = typeof Observer === "function" ? new Observer(write) : null;
+  observer?.observe(foot, { box: "border-box" });
+  win?.addEventListener("resize", write);
+  win?.addEventListener("orientationchange", write);
   write();
-  return () => { observer.disconnect(); column.style.removeProperty(CRAFT_FOOT_HEIGHT_VAR); };
+  return () => {
+    observer?.disconnect();
+    win?.removeEventListener("resize", write);
+    win?.removeEventListener("orientationchange", write);
+    column.style.removeProperty(CRAFT_FOOT_HEIGHT_VAR);
+  };
+}
+
+/**
+ * FR2 (Codex P3): measure only while the screen is two-column. In one column (the Duo closed) nothing is observed and
+ * nothing is written, exactly as at e1f4988; unfolding starts the measurement, folding stops it and removes the property.
+ */
+export function watchFootWhenTwoColumn(foot: HTMLElement, column: HTMLElement, win: (FootWindow & Pick<Window, "matchMedia">) | undefined = browserWindow(), Observer: FootObserverCtor | undefined = browserObserver()): () => void {
+  if (!win || typeof win.matchMedia !== "function") return () => {};
+  const query = win.matchMedia(CRAFT_TWO_COLUMN_QUERY);
+  let stop: (() => void) | null = null;
+  const sync = () => {
+    if (query.matches && !stop) stop = watchFootHeight(foot, column, Observer, win);
+    else if (!query.matches && stop) { stop(); stop = null; }
+  };
+  sync();
+  query.addEventListener("change", sync);
+  return () => { query.removeEventListener("change", sync); stop?.(); stop = null; };
 }

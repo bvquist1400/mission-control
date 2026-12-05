@@ -18,7 +18,7 @@ import {
 import { RavelryCard, RavelryCardSheet, RavelryLine, RavelryLinkSheet, RavelrySendSheet, hereFor, ravelryCall, sendResultText, type LastSend, type SendResult } from "@/components/craft/CraftRavelry";
 import { linkForPart, type RavelryState } from "@/lib/ravelry/types";
 import { percentFor } from "@/lib/ravelry/progress";
-import { watchFootHeight, watchTwoColumn } from "@/lib/craft/layout";
+import { watchFootWhenTwoColumn, watchTwoColumn } from "@/lib/craft/layout";
 import "./craft.css";
 
 type Screen = CraftView & { projects?: CraftProjectOption[]; ravelry?: RavelryState | null };
@@ -90,10 +90,11 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
 
   // Duo layout: unfolding or rotating into two columns brings a scrolled page back to the top (each column scrolls on its own).
   useEffect(() => watchTwoColumn(window), []);
-  // FR1: what scrolls into view in the left column stops above the whole pinned foot (its measured height; craft.css).
+  // FR1/FR2: in two columns, what scrolls into view in the left column stops above the whole pinned foot (its measured
+  // border-box height; craft.css). One column measures nothing.
   const frontRef = useRef<HTMLElement | null>(null);
   const footRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => (footRef.current && frontRef.current ? watchFootHeight(footRef.current, frontRef.current) : undefined), []);
+  useEffect(() => (footRef.current && frontRef.current ? watchFootWhenTwoColumn(footRef.current, frontRef.current) : undefined), []);
 
   // The clock ticks once a second while a timer runs (the digits only; nothing is counted here).
   const running = Boolean(view.timer?.running);
