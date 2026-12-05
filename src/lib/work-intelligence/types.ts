@@ -65,6 +65,8 @@ export interface WorkIntelligenceCommentRow {
   content: string;
   created_at: string;
   updated_at: string;
+  /** 'manual' | 'system' | 'llm' (task_comments.source); absent when a reader didn't select it. */
+  source?: string | null;
 }
 
 export interface WorkIntelligenceTask extends Omit<TaskWithImplementation, "sprint"> {

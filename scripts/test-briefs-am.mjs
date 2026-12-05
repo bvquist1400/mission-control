@@ -722,5 +722,49 @@ await test("comment window: personal tasks and comments on unknown tasks stay ou
   assert.deepEqual(plain.flags, []);
 });
 
+// ── Cascade notes don't crowd out real comments (Baseline task 5a0ed726) ──
+
+const systemNote = (id, taskId, createdAt) => ({
+  ...windowComment(id, taskId, createdAt, "Due date moved from Thu 10/22 to Mon 10/26 because \"Ship build 30\" slipped 2 working days."),
+  source: "system",
+});
+
+await test("5a0ed726: a big cascade's system notes never push people's comments off new_comments, and never become a task's latest comment", () => {
+  const { resolveCommentWindow, buildNewCommentsSection, NEW_COMMENTS_LIMIT } = needCommentWindow();
+  const window = resolveCommentWindow({ explicitSince: null, previousBrief: TUE_EOD, dayStartIso: WED_START });
+  const at = "2026-10-21T01:00:00.000Z"; // 9 PM Tue, inside the window
+  const later = "2026-10-21T02:00:00.000Z";
+  const tasks = [windowTask("t-brent"), windowTask("t-mixed"), ...Array.from({ length: 25 }, (_, i) => windowTask(`t-moved-${String(i).padStart(2, "0")}`))];
+  const comments = [
+    windowComment("c-brent", "t-brent", "2026-10-20T21:00:00.000Z", "Brent: please check the export before Friday."),
+    // A real comment, then a newer move note on the same task.
+    windowComment("c-mixed", "t-mixed", at, "PM 10/20: sent the fix to Codex."),
+    systemNote("s-mixed", "t-mixed", later),
+    // One cascade moved 25 tasks: each got a newer "Due date moved…" note.
+    ...Array.from({ length: 25 }, (_, i) => systemNote(`s-${i}`, `t-moved-${String(i).padStart(2, "0")}`, later)),
+  ];
+  const section = buildNewCommentsSection({ window, comments, tasks });
+  assert.ok(NEW_COMMENTS_LIMIT < 27, "the cascade alone would fill the list");
+  assert.deepEqual(section.tasks.map((task) => task.id).sort(), ["t-brent", "t-mixed"]);
+  assert.equal(section.total_tasks, 2);
+  assert.equal(section.total_comments, 2, "system notes aren't counted as comments");
+  const mixed = section.tasks.find((task) => task.id === "t-mixed");
+  assert.equal(mixed.count, 1);
+  assert.equal(mixed.latest_author, "PM", "the latest comment is the person's, not the authorless move note");
+  assert.equal(mixed.latest_gist, "sent the fix to Codex.");
+  assert.equal(mixed.latest_at, at);
+  // Rows without a source (a reader that didn't select it) still count as comments.
+  const { source: _drop, ...noSource } = systemNote("x", "t-brent", later);
+  assert.equal(buildNewCommentsSection({ window, comments: [noSource], tasks }).total_comments, 1);
+});
+
+await test("5a0ed726 wiring: the digest reads task_comments.source and leaves system notes out of the activity behind recent_update", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/lib/briefing/digest.ts", import.meta.url), "utf8");
+  assert.match(src, /\.from\("task_comments"\)\s*\.select\("id, task_id, content, created_at, updated_at, source"\)/);
+  assert.match(src, /taskComments: windowComments\.filter\(\(row\) => !isSystemComment\(row\)\)/);
+  assert.match(src, /new_comments: buildNewCommentsSection\(\{\s*window: activityWindow,\s*comments: windowComments,/);
+});
+
 console.log(`\n${passed} passed${failed.length ? `, ${failed.length} failed` : ""}`);
 if (failed.length) process.exit(1);

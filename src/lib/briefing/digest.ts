@@ -29,6 +29,7 @@ import {
   type PreviousBriefRef,
 } from "@/lib/briefing/comment-window";
 import { listRecentBriefSaves } from "@/lib/briefs/service";
+import { isSystemComment } from "@/lib/task-page";
 import { fetchWorkDigestSection, type WorkDigestSection } from "@/lib/briefing/work-digest";
 import {
   buildListTotals,
@@ -1703,7 +1704,7 @@ async function fetchTaskCommentsInWindow(
 ): Promise<TaskCommentRow[]> {
   const { data, error } = await supabase
     .from("task_comments")
-    .select("id, task_id, content, created_at, updated_at")
+    .select("id, task_id, content, created_at, updated_at, source")
     .eq("user_id", userId)
     .gte("created_at", sinceIso)
     .lt("created_at", untilExclusiveIso)
@@ -1925,7 +1926,9 @@ export async function buildDailyBriefDigest({
     },
     tasks: allTasks,
     events: todayEvents,
-    taskComments: windowComments,
+    // System notes (a cascade's "Due date moved…") aren't comments: a moved task's
+    // recent_update says "Updated at …", never "New comment: "Due date moved…"".
+    taskComments: windowComments.filter((row) => !isSystemComment(row)),
     currentSprint,
   });
   const priorityStack = workPriorityStackRead(snapshot, { limit: 3 });

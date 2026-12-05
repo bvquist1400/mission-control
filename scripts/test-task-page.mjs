@@ -5,6 +5,7 @@
 //   npm run test:task-page
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 const {
   commentGist,
@@ -17,6 +18,8 @@ const {
   composePageComment,
   GIST_MAX_LENGTH,
   RECENT_COMMENT_COUNT,
+  splitRecentComments,
+  isSystemComment,
 } = await import("../src/lib/task-page.ts");
 
 let passed = 0;
@@ -235,6 +238,60 @@ test("page: long descriptions start folded; empty ones are null", () => {
   const none = buildTaskPageView({ task: baseTask({ description: "  " }), checklist: [], comments: [], blockers: [], now: NOW });
   assert.equal(none.description, null);
   assert.equal(none.descriptionFolded, false);
+});
+
+// ── System notes don't crowd out real comments (Baseline task 5a0ed726) ──
+const at = (minute) => `2026-09-28T${String(10 + Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}:00.000Z`;
+const person = (id, minute, content = `PM 9/28: note ${id}.`) => ({ id, content, created_at: at(minute), source: "manual" });
+const note = (id, minute) => ({ id, content: "Due date moved from Thu 10/1 to Mon 10/5 because \"Build 28\" slipped 2 working days.", created_at: at(minute), source: "system" });
+const newestFirst = (rows) => [...rows].sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+test("5a0ed726: isSystemComment is source 'system' only", () => {
+  assert.equal(typeof isSystemComment, "function", "isSystemComment is exported");
+  assert.equal(isSystemComment({ source: "system" }), true);
+  for (const source of ["manual", "llm", null, undefined]) assert.equal(isSystemComment({ source }), false);
+});
+
+test("5a0ed726: move notes never push a person's comment into the fold (panel: 5 shown)", () => {
+  assert.equal(typeof splitRecentComments, "function", "splitRecentComments is exported");
+  // Six moves newer than five real comments: before, the five newest were all move notes.
+  const rows = newestFirst([...[1, 2, 3, 4, 5].map((n) => person(`p${n}`, n)), ...[10, 11, 12, 13, 14, 15].map((n) => note(`s${n}`, n))]);
+  const { recent, older } = splitRecentComments(rows, 5);
+  assert.deepEqual(recent.map((row) => row.id), ["s15", "p5", "p4", "p3", "p2", "p1"], "every comment shown, plus the newest move note");
+  assert.deepEqual(older.map((row) => row.id), ["s14", "s13", "s12", "s11", "s10"]);
+});
+
+test("5a0ed726: notes fill the slots people's comments leave; an old note doesn't jump the fold", () => {
+  const few = newestFirst([person("p1", 1), note("s2", 2), note("s3", 3), note("s4", 4), note("s5", 5), note("s6", 6), note("s7", 7)]);
+  const split = splitRecentComments(few, 5);
+  assert.deepEqual(split.recent.map((row) => row.id), ["s7", "s6", "s5", "s4", "p1"]);
+  assert.deepEqual(split.older.map((row) => row.id), ["s3", "s2"]);
+  // Full of comments and the only note is older than all of them: it stays folded.
+  const full = newestFirst([note("s0", 0), ...[1, 2, 3, 4, 5, 6].map((n) => person(`p${n}`, n))]);
+  const kept = splitRecentComments(full, 5);
+  assert.deepEqual(kept.recent.map((row) => row.id), ["p6", "p5", "p4", "p3", "p2"]);
+  assert.deepEqual(kept.older.map((row) => row.id), ["p1", "s0"]);
+  // No system notes: exactly the old slice.
+  const plain = newestFirst([1, 2, 3, 4, 5, 6, 7].map((n) => person(`p${n}`, n)));
+  assert.deepEqual(splitRecentComments(plain, 5).recent, plain.slice(0, 5));
+});
+
+test("5a0ed726: the task page keeps 20 people's comments in view however many move notes there are, and names the notes 'System'", () => {
+  const rows = [...Array.from({ length: 20 }, (_, i) => person(`p${i}`, i)), ...Array.from({ length: 30 }, (_, i) => note(`s${i}`, 100 + i))];
+  const view = buildTaskPageView({ task: baseTask(), checklist: [], comments: rows, blockers: [], now: NOW });
+  assert.equal(view.recentComments.filter((comment) => !comment.system).length, RECENT_COMMENT_COUNT);
+  assert.equal(view.recentComments.filter((comment) => comment.system).length, 1);
+  assert.equal(view.recentComments.length + view.olderComments.length, 50);
+  const shownNote = view.recentComments.find((comment) => comment.system);
+  assert.equal(shownNote.label, "System", "never a blank author");
+  assert.equal(view.recentComments[0].id, "s29", "newest first");
+});
+
+test("5a0ed726 wiring: the panel splits with splitRecentComments, and the record page and panel pass the source", () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
+  assert.match(read("src/components/tasks/TaskComments.tsx"), /const \{ recent, older \} = splitRecentComments\(ordered, PANEL_RECENT_COMMENTS\);/);
+  assert.match(read("src/lib/task-page-queries.ts"), /\.from\("task_comments"\)\s*\.select\("id, content, created_at, source"\)/);
+  assert.match(read("src/components/tasks/panel/TaskPanelBody.tsx"), /created_at: comment\.created_at, source: comment\.source \}\)\)/);
 });
 
 console.log(`\n${passed} passed${failed.length ? `, ${failed.length} failed` : ""}`);

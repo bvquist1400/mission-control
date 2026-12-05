@@ -5,7 +5,7 @@ import type { TaskComment } from "@/types/database";
 import { Button } from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Field";
 import { Markdown } from "@/components/markdown/Markdown";
-import { commentAuthor, commentGist, composePageComment, formatCommentTime } from "@/lib/task-page";
+import { commentAuthor, commentGist, composePageComment, formatCommentTime, splitRecentComments } from "@/lib/task-page";
 
 interface TaskCommentsProps {
   taskId: string;
@@ -211,8 +211,8 @@ export function TaskComments({
         </li>
       );
     };
-    const recent = ordered.slice(0, PANEL_RECENT_COMMENTS);
-    const older = ordered.slice(PANEL_RECENT_COMMENTS);
+    // System notes (a cascade's "Due date moved…") never push a comment someone wrote into the fold.
+    const { recent, older } = splitRecentComments(ordered, PANEL_RECENT_COMMENTS);
     return (
       <div className="space-y-3">
         <div className="space-y-2">

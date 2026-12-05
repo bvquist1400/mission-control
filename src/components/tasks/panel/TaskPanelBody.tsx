@@ -166,7 +166,7 @@ export const TaskPanelBody = memo(function TaskPanelBody({
         unblocked_at: task.unblocked_at ?? null,
       },
       checklist: detail.checklist,
-      comments: detail.comments.map((comment) => ({ id: comment.id, content: comment.content, created_at: comment.created_at })),
+      comments: detail.comments.map((comment) => ({ id: comment.id, content: comment.content, created_at: comment.created_at, source: comment.source })),
       blockers: detail.dependencies.filter((dependency) => dependency.unresolved).map((dependency) => dependency.title),
     });
   }, [task, detail.checklist, detail.comments, detail.dependencies]);

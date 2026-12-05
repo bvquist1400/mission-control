@@ -148,6 +148,41 @@ export interface TaskPageTaskRow {
   unblocked_at?: string | null;
 }
 
+// ── System notes ──────────────────────────────────────────────────────────
+
+/**
+ * A note Baseline wrote itself (task_comments.source = 'system'): a cascade's
+ * "Due date moved…" and its Undo, Break into tasks, Now unblocked. Nobody
+ * typed it, so it never takes the place of a comment someone wrote.
+ */
+export function isSystemComment(row: { source?: string | null }): boolean {
+  return row.source === "system";
+}
+
+/**
+ * Comments, newest first, split into the ones shown and the ones folded under
+ * "older comments" (Baseline task 5a0ed726: one big cascade otherwise pushes
+ * real comments out of view). People's comments get the `limit` slots; system
+ * notes fill whatever is left, and when none is left the newest note still
+ * shows if it is newer than the oldest comment shown, so a fresh date change
+ * isn't hidden. Both lists keep the order they were given.
+ */
+export function splitRecentComments<T extends { id: string; created_at: string; source?: string | null }>(
+  newestFirst: readonly T[],
+  limit: number
+): { recent: T[]; older: T[] } {
+  const people = newestFirst.filter((row) => !isSystemComment(row)).slice(0, limit);
+  const notes = newestFirst.filter(isSystemComment);
+  const free = limit - people.length;
+  const shownNotes =
+    free > 0 ? notes.slice(0, free) : notes.length && people.length && notes[0].created_at > people[people.length - 1].created_at ? [notes[0]] : [];
+  const shown = new Set([...people, ...shownNotes].map((row) => row.id));
+  return {
+    recent: newestFirst.filter((row) => shown.has(row.id)),
+    older: newestFirst.filter((row) => !shown.has(row.id)),
+  };
+}
+
 export interface TaskPageChecklistRow {
   id: string;
   text: string;
@@ -159,12 +194,17 @@ export interface TaskPageCommentRow {
   id: string;
   content: string;
   created_at: string;
+  /** 'manual' | 'system' | 'llm'; absent on rows read before it was selected. */
+  source?: string | null;
 }
 
 export interface TaskPageComment {
   id: string;
   who: TaskOwner | null;
+  /** The text's own author, else "System" for a note Baseline wrote itself. */
   label: string | null;
+  /** A note Baseline wrote itself (see `isSystemComment`). */
+  system: boolean;
   when: string;
   gist: string;
   truncated: boolean;
@@ -280,21 +320,25 @@ export function buildTaskPageView(input: {
     stand = `${holder}, ${status}${waiting}.${list}`;
   }
 
-  const comments = [...input.comments]
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
-    .map((row): TaskPageComment => {
-      const author = commentAuthor(row.content);
-      const { gist, truncated } = commentGist(author.body);
-      return {
-        id: row.id,
-        who: author.who,
-        label: author.label,
-        when: formatCommentTime(row.created_at, now),
-        gist,
-        truncated,
-        body: row.content,
-      };
-    });
+  const toComment = (row: TaskPageCommentRow): TaskPageComment => {
+    const author = commentAuthor(row.content);
+    const { gist, truncated } = commentGist(author.body);
+    const system = isSystemComment(row);
+    return {
+      id: row.id,
+      who: author.who,
+      label: author.label ?? (system ? "System" : null),
+      system,
+      when: formatCommentTime(row.created_at, now),
+      gist,
+      truncated,
+      body: row.content,
+    };
+  };
+  const split = splitRecentComments(
+    [...input.comments].sort((a, b) => b.created_at.localeCompare(a.created_at)),
+    RECENT_COMMENT_COUNT
+  );
 
   const description = task.description?.trim() || null;
   return {
@@ -318,8 +362,8 @@ export function buildTaskPageView(input: {
     descriptionFolded: Boolean(description && description.length > DESCRIPTION_FOLD_LENGTH),
     checklist,
     checklistDone,
-    recentComments: comments.slice(0, RECENT_COMMENT_COUNT),
-    olderComments: comments.slice(RECENT_COMMENT_COUNT),
+    recentComments: split.recent.map(toComment),
+    olderComments: split.older.map(toComment),
   };
 }
 

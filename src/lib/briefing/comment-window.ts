@@ -1,5 +1,5 @@
 import { excludePersonalTasks } from "@/lib/personal-exclusion";
-import { commentAuthor, commentGist } from "@/lib/task-page";
+import { commentAuthor, commentGist, isSystemComment } from "@/lib/task-page";
 import type { WorkIntelligenceCommentRow } from "@/lib/work-intelligence/types";
 import type { TaskOwner, TaskStatus } from "@/types/database";
 
@@ -169,8 +169,12 @@ interface CommentTaskInput {
 const FLAG_ORDER: CommentFlag[] = ["hand_back", "review", "handoff"];
 
 /**
- * Every work task with a comment written in [since, until): personal tasks
- * and comments on tasks not in `tasks` are left out. Tasks with a hand-back
+ * Every work task with a comment written in [since, until): personal tasks,
+ * comments on tasks not in `tasks` and system notes (source 'system': a
+ * cascade's "Due date moved…", its Undo, Break into tasks, Now unblocked;
+ * Baseline task 5a0ed726) are left out, so one big cascade can't push the
+ * comments people wrote off the list or make a task's latest comment an
+ * authorless move note. Tasks with a hand-back
  * come first, then REVIEW / HANDOFF, then the newest.
  */
 export function buildNewCommentsSection(input: {
@@ -188,6 +192,7 @@ export function buildNewCommentsSection(input: {
   for (const row of input.comments) {
     const ms = toMs(row.created_at);
     if (ms === null || ms < sinceMs || (untilMs !== null && ms >= untilMs)) continue;
+    if (isSystemComment(row)) continue;
     const task = taskById.get(row.task_id);
     if (!task) continue;
     const group = groups.get(task.id) ?? { task, rows: [] };

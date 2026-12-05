@@ -40,7 +40,7 @@ export async function loadTaskPageInput(
       .order("sort_order", { ascending: true }),
     supabase
       .from("task_comments")
-      .select("id, content, created_at")
+      .select("id, content, created_at, source")
       .eq("task_id", taskId)
       .eq("user_id", userId)
       .order("created_at", { ascending: false }),
