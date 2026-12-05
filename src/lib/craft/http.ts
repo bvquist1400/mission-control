@@ -4,6 +4,7 @@ import { isPostgrestNotFound } from "@/lib/supabase/errors";
 import { withCorsHeaders } from "@/lib/cors";
 import { CraftNotFoundError, loadCraftView } from "@/lib/craft/loader";
 import { CraftSetupRefusal, createCraftSetup, loadCraftResetPreview, loadCraftSetupPreview, removeCraftProject, resetCraftProject } from "@/lib/craft/setup-service";
+import { GearRefusal, commitCraftGear, previewCraftGear, readCraftGear } from "@/lib/craft/gear-service";
 import { CraftWriteError, deleteNote, writeCheck, writeFrog, writeNote, writePart, writeRows, writeSitting, writeSittingRows, writeTimer, writeTotal } from "@/lib/craft/write-service";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -78,6 +79,33 @@ export async function craftWriteRoute(request: NextRequest, kind: CraftWriteKind
     if (error instanceof CraftWriteError) return json({ error: error.message, reason: error.reason, ...error.extra }, error.status);
     if (isPostgrestNotFound(error as { code: string } | null)) return json({ error: "Craft project or part not found" }, 404);
     console.error(`Error in craft write (${kind}):`, error);
+    return json({ error: "Internal server error" }, 500);
+  }
+}
+
+/**
+ * Ravelry 2a: GET /api/craft/[id]/gear (the needles line and yarn rows), POST /api/craft/[id]/gear/preview (what a
+ * change does + its token; writes nothing) and POST /api/craft/[id]/gear (commit with that token). Same auth path as
+ * every craft route (the screen, the MCP's signed-in path and the legacy key; the FamCal and Actions keys are refused
+ * before any read by their allowlists); the Ravelry key is never involved.
+ */
+export async function craftGearRoute(request: NextRequest, action: "read" | "preview" | "commit", projectId: string) {
+  const json = jsonFor(request);
+  try {
+    const auth = await requireAuthenticatedRoute(request);
+    if (auth.response || !auth.context) return auth.response as Response;
+    if (!UUID.test(projectId)) return json({ error: "projectId must be a UUID" }, 400);
+    const { supabase, userId } = auth.context;
+    const id = projectId.toLowerCase();
+    if (action === "read") return json(await readCraftGear(supabase, userId, id), 200);
+    let body: unknown;
+    try { body = await request.json(); } catch { return json({ error: "Body must be JSON", reason: "bad_body" }, 400); }
+    return json(action === "preview" ? await previewCraftGear(supabase, userId, id, body) : await commitCraftGear(supabase, userId, id, body), 200);
+  } catch (error) {
+    if (error instanceof GearRefusal) return json({ error: error.message, reason: error.reason }, error.status);
+    if (isPostgrestNotFound(error as { code: string } | null)) return json({ error: "Craft project not found" }, 404);
+    if ((error as { code?: string })?.code === "23514") return json({ error: "A value is out of range.", reason: "bad_input" }, 400);
+    console.error(`Error in craft gear (${action}):`, (error as { code?: string })?.code ?? (error as { name?: string })?.name ?? "error");
     return json({ error: "Internal server error" }, 500);
   }
 }

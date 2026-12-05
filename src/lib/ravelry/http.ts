@@ -8,9 +8,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuthenticatedRoute } from "@/lib/supabase/route-auth";
 import { isPostgrestNotFound } from "@/lib/supabase/errors";
 import { withCorsHeaders } from "@/lib/cors";
-import { ravelryGate, type RavelryConfig } from "@/lib/ravelry/config";
+import { ravelryGate, ravelryReadGate, type RavelryConfig } from "@/lib/ravelry/config";
 import { createRavelryClient, RavelryError, type RavelryClient } from "@/lib/ravelry/client";
 import { RavelryRefusal, refusalFor } from "@/lib/ravelry/service";
+import { ravelryRead } from "@/lib/ravelry/read";
 import { RAVELRY_WORDS } from "@/lib/ravelry/words";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
@@ -49,4 +50,26 @@ export async function ravelryRoute(request: NextRequest, projectIdRaw: string, h
 /** Body as JSON or a 400. */
 export async function jsonBody(request: NextRequest): Promise<unknown> {
   try { return await request.json(); } catch { throw new RavelryRefusal(400, "bad_body", "Body must be JSON"); }
+}
+
+/**
+ * Ravelry 2a: GET /api/ravelry/<what>[/<ref>] for the AI assistant's read tools (reached through the MCP upstream
+ * router). Order: sign-in, then `ravelryReadGate` (the MCP's OAuth path, RAVELRY_OWNER_ID, key configured) before
+ * anything else; these routes read no Baseline table and only GET from Ravelry. Every refusal of the gate is the same
+ * 503 "isn't set up", whatever failed.
+ */
+export async function ravelryReadRoute(request: NextRequest, path: string[]) {
+  const json = (body: unknown, status: number) => withCorsHeaders(NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } }), request);
+  try {
+    const auth = await requireAuthenticatedRoute(request);
+    if (auth.response || !auth.context) return auth.response as Response;
+    const gate = ravelryReadGate(auth.context.userId, auth.context.authSource);
+    if (!gate.ok) return json({ error: RAVELRY_WORDS.not_set_up, reason: "not_set_up" }, 503);
+    const client = createRavelryClient(gate.config, fetcher ?? fetch);
+    return json(await ravelryRead(gate.config, client, path, request.nextUrl.searchParams), 200);
+  } catch (error) {
+    if (error instanceof RavelryRefusal) return json({ error: error.message, reason: error.reason, ...error.extra }, error.status);
+    console.error("Ravelry read failed:", (error as { name?: string })?.name ?? "error", (error as { code?: string })?.code ?? "");
+    return json({ error: "Internal server error" }, 500);
+  }
 }

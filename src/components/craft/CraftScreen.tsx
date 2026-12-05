@@ -17,6 +17,7 @@ import {
 } from "@/lib/craft/actions";
 import { RavelryCard, RavelryCardSheet, RavelryLine, RavelryLinkSheet, RavelrySendSheet, hereFor, ravelryCall, sendResultText, type LastSend, type SendResult } from "@/components/craft/CraftRavelry";
 import { linkForPart, type RavelryState } from "@/lib/ravelry/types";
+import { GearSheet, type GearFocus } from "@/components/craft/CraftGear";
 import { percentFor } from "@/lib/ravelry/progress";
 import { watchFootWhenTwoColumn, watchTwoColumn } from "@/lib/craft/layout";
 import "./craft.css";
@@ -49,6 +50,8 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   const [ravelrySheet, setRavelrySheet] = useState<"link" | "again" | "send" | "card" | null>(null);
   const [lastSend, setLastSend] = useState<LastSend | null>(null);
   const [ravelryBusy, setRavelryBusy] = useState(false);
+  // Ravelry 2a: the Needles & yarn sheet (Edit on the needles line, a yarn row, or the ⋯ menu).
+  const [gearFocus, setGearFocus] = useState<GearFocus | null>(null);
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [sheet, setSheet] = useState<SheetName | null>(null);
   const [check, setCheck] = useState<BandCheck | null>(null);
@@ -257,8 +260,9 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
     : timer.running ? `Since ${new Date(timer.sitting_started_at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })}`
     : `Paused${timer.paused_at ? ` · stopped ${minutesText(Math.max(0, (nowMs - Date.parse(timer.paused_at)) / 60000))} ago` : ""}`;
   const leftOn = timer && timer.long_run && leftOnOk !== timer.sitting_started_at;
-  const ravelryMenu = view.ravelry && (view.ravelry.available || ravelryLink)
-    ? [{ label: "Ravelry…", onSelect: () => setRavelrySheet(ravelryLink ? "card" : "link") }] : [];
+  const ravelryMenu = [...(view.ravelry && (view.ravelry.available || ravelryLink)
+    ? [{ label: "Ravelry…", onSelect: () => setRavelrySheet(ravelryLink ? "card" : "link") }] : []),
+    { label: "Needles & yarn…", onSelect: () => setGearFocus("yarn") }];
 
   return (
     <main className="craft-screen craft-main">
@@ -276,7 +280,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
       </header>
       <div className="craft-columns">
         <section className="craft-front" aria-label="Current progress" ref={frontRef}>
-          <div className="craft-project"><p className="craft-eyebrow">{view.craft === "knit" ? "Knitting" : view.craft === "crochet" ? "Crochet" : "Craft"}</p>{(view.projects?.length ?? 0) > 1 ? <CraftProjectSwitcher currentId={view.project.id} currentName={view.project.name} projects={view.projects ?? []} /> : <h2>{view.project.name}</h2>}{view.gear && <p>{view.gear}</p>}
+          <div className="craft-project"><p className="craft-eyebrow">{view.craft === "knit" ? "Knitting" : view.craft === "crochet" ? "Crochet" : "Craft"}</p>{(view.projects?.length ?? 0) > 1 ? <CraftProjectSwitcher currentId={view.project.id} currentName={view.project.name} projects={view.projects ?? []} /> : <h2>{view.project.name}</h2>}{view.gear && <p>{view.gear} <button type="button" className="rv-go" onClick={() => setGearFocus("needles")} aria-label="Edit the needles line">Edit</button></p>}
             <RavelryLine state={view.ravelry} view={view} lastSend={lastSend} onLink={() => setRavelrySheet("link")} onSend={() => setRavelrySheet("send")} onCard={() => setRavelrySheet("card")} /></div>
           <div className="craft-part"><span className="craft-eyebrow">{allFinished ? "Project progress" : "Active part"}</span><h3>{part?.name ?? (allFinished ? "All parts finished" : "No parts yet")}</h3>{part?.stitch_count !== null && part?.stitch_count !== undefined && <p>{part.stitch_count} stitches</p>}
             {view.parts.length > 0 && <button type="button" className="craft-parts-open" onClick={() => setSheet("parts")} aria-label={`Parts (${view.parts.length}): work on another part or change a total`}>Parts</button>}</div>
@@ -401,7 +405,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
           <CraftPaceSection estimate={estimate} projectId={projectId} reload={paceKey} onAddRows={addRows} />
           {view.ravelry && (view.ravelry.available || ravelryLink) && (
             <section className="rv-section" aria-label="Pattern and yarn"><h2>Pattern &amp; yarn</h2>
-              <RavelryCard state={view.ravelry} view={view} link={ravelryLink} busy={ravelryBusy} onLink={() => setRavelrySheet("link")} onImportAgain={() => setRavelrySheet("again")} onUnlink={() => { void unlinkRavelry(); }} />
+              <RavelryCard state={view.ravelry} view={view} link={ravelryLink} busy={ravelryBusy} onLink={() => setRavelrySheet("link")} onImportAgain={() => setRavelrySheet("again")} onUnlink={() => { void unlinkRavelry(); }} onEditGear={setGearFocus} />
             </section>
           )}
           <section><h2>Parts</h2><PartsList view={view} estimate={estimate} busy={busy?.startsWith("part-") ? busy.slice(5) : null}
@@ -454,7 +458,10 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
         onClose={() => setRavelrySheet(null)} onLinked={(next) => { accept(next); setRavelrySheet(null); confirm("Imported again from Ravelry."); }} />}
       {ravelrySheet === "send" && ravelryLink && <RavelrySendSheet projectId={projectId} view={view} link={ravelryLink} onClose={() => setRavelrySheet(null)} onSent={onRavelrySent} />}
       {ravelrySheet === "card" && view.ravelry && <RavelryCardSheet state={view.ravelry} view={view} link={ravelryLink} busy={ravelryBusy} onClose={() => setRavelrySheet(null)}
-        onLink={() => setRavelrySheet("link")} onImportAgain={() => setRavelrySheet("again")} onUnlink={() => { void unlinkRavelry(); }} />}
+        onLink={() => setRavelrySheet("link")} onImportAgain={() => setRavelrySheet("again")} onUnlink={() => { void unlinkRavelry(); }}
+        onEditGear={(focus) => { setRavelrySheet(null); setGearFocus(focus); }} />}
+      {gearFocus && <GearSheet projectId={projectId} focus={gearFocus} onClose={() => setGearFocus(null)}
+        onSaved={(next, summary) => { accept(next as Screen); confirm(`✓ Saved. ${summary}`); }} />}
       {part && <BandCloseSheet key={check?.segment_id ?? "none"} check={check} onClose={() => setCheck(null)} part={part} send={send} />}
       <TimerConflictSheet other={conflict} onClose={() => setConflict(null)} onDiscardAndStart={async () => {
         if (!conflict) return null;

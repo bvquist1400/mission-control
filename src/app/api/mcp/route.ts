@@ -1256,6 +1256,157 @@ function createMcpServer(): McpServer {
     }
   );
 
+  // ── CRAFT NEEDLES + YARN (Ravelry 2a): read, then preview → commit with the preview's token ─────────
+  const gearYarnSchema = z.object({
+    name: z.string().optional().describe('Yarn name, e.g. "Malabrigo Rios" (required when adding)'),
+    colour: z.string().nullable().optional().describe('Colour or colourway, e.g. "Teal Feather" (null clears)'),
+    lot: z.string().nullable().optional().describe('Dye lot from the ball band (null clears)'),
+    weight: z.string().nullable().optional().describe('Yarn weight, e.g. "worsted" (null clears)'),
+    skeins: z.number().nonnegative().nullable().optional().describe('Skeins on hand (null clears)'),
+    yards_per_skein: z.number().nonnegative().nullable().optional().describe('Yards per skein (null clears)'),
+  });
+  const gearChangeSchema = z.object({
+    kind: z.enum(['needles', 'yarn_add', 'yarn_edit', 'yarn_remove']).describe('needles = set the needles line; yarn_add / yarn_edit / yarn_remove = one yarn row'),
+    needles: z.string().nullable().optional().describe('kind needles: the whole new line, e.g. "US 8 / 5 mm · 20 sts = 4 in" ("" or null clears it)'),
+    part_id: z.string().nullable().optional().describe('kind yarn_add: the part it belongs to (default: the whole project)'),
+    yarn_id: z.string().optional().describe('kind yarn_edit / yarn_remove: the row id from get_craft_gear'),
+    yarn: gearYarnSchema.optional().describe('kind yarn_add: the row; kind yarn_edit: only the fields that change'),
+  });
+  const craftJson = async (res: Response) => (await res.json().catch(() => ({ error: `HTTP ${res.status}` }))) as Record<string, unknown>;
+
+  mcp.tool(
+    'get_craft_gear',
+    'Read (look up, show) a knitting/crochet project\'s needles line and yarn rows on the craft screen: needle sizes and gauge as one line, and each yarn row with name, colour, dye lot, weight, skeins, yards per skein, the pattern\'s yardage (a range when the pattern gives one) and whether it came from Ravelry. Use the row ids with craft_gear_edit. Put yarn and needles here, not in project or task descriptions.',
+    {
+      project_id: z.string().describe('Project UUID (a project on the craft screen)'),
+    },
+    async ({ project_id }) => {
+      const res = await fetch(`https://mission-control-orpin-chi.vercel.app/api/craft/${encodeURIComponent(project_id)}/gear`, {
+        headers: { 'X-Mission-Control-Key': process.env.MISSION_CONTROL_API_KEY! },
+      });
+      const data = await craftJson(res);
+      return { ...toMcpResponse(data), ...(res.ok ? {} : { isError: true }) };
+    }
+  );
+
+  mcp.tool(
+    'craft_gear_edit',
+    'Change (set, fix, update, add, edit, remove, delete) a craft project\'s needles line or one yarn row, the same two steps as craft_setup: action "preview" with one change shows exactly what it does and returns a token (nothing is written); show that to the user, then action "commit" with the SAME change and the token. Commit is refused if the needles or yarn changed since the preview, or the token was already used. Changes: kind "needles" sets the whole needles line; "yarn_add" adds a typed yarn row (Ravelry\'s Import again never replaces typed rows); "yarn_edit" changes only the fields given on one row; "yarn_remove" removes one row. Editing or removing a row that came from Ravelry is allowed, but Import again replaces those rows.',
+    {
+      project_id: z.string().describe('Project UUID'),
+      action: z.enum(['preview', 'commit']).describe('preview first, then commit with its token'),
+      change: gearChangeSchema.describe('The one change (send the same change to commit)'),
+      token: z.string().optional().describe('The preview\'s token (required for commit)'),
+    },
+    async ({ project_id, action, change, token }) => {
+      const base = `https://mission-control-orpin-chi.vercel.app/api/craft/${encodeURIComponent(project_id)}/gear`;
+      if (action === 'commit' && !token) return { ...toMcpResponse({ error: 'token is required for commit; run preview first' }), isError: true };
+      const clean = Object.fromEntries(Object.entries(change).filter(([, value]) => value !== undefined));
+      const res = await fetch(action === 'preview' ? `${base}/preview` : base, {
+        method: 'POST',
+        headers: { 'X-Mission-Control-Key': process.env.MISSION_CONTROL_API_KEY!, 'Content-Type': 'application/json' },
+        body: JSON.stringify(action === 'preview' ? { change: clean } : { change: clean, token }),
+      });
+      const data = await craftJson(res);
+      if (!res.ok) return { ...toMcpResponse(data), isError: true };
+      if (action === 'preview') return toMcpResponse({ token: data.token, summary: data.summary, before: data.before });
+      return toMcpResponse({ saved: data.saved, summary: data.summary, gear: data.gear });
+    }
+  );
+
+  // ── RAVELRY READS (Ravelry 2a): GET only, the signed-in assistant connection only ─────────
+  // The main app's ravelryReadGate opens only for the MCP's OAuth path and the Ravelry owner; the legacy key path
+  // (this route on the main app with X-Mission-Control-Key) is refused here before any call, and again by the gate.
+  const ravelryGet = async (path: string, query: Record<string, string | number | undefined> = {}) => {
+    if (getRuntimeConfig().mode !== 'oauth') {
+      return { ...toMcpResponse({ error: "Ravelry isn't set up", reason: 'not_set_up', detail: 'Ravelry tools work only through the signed-in assistant connection.' }), isError: true };
+    }
+    const url = new URL(`/api/ravelry/${path}`, 'https://mission-control-orpin-chi.vercel.app');
+    for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') url.searchParams.set(key, String(value));
+    const res = await fetch(url.toString());
+    const data = await res.json().catch(() => ({ error: `Ravelry read failed (HTTP ${res.status})` }));
+    return { ...toMcpResponse(data), ...(res.ok ? {} : { isError: true }) };
+  };
+  const ravelryRef = z.union([z.string(), z.number()]).transform((value) => String(value).trim());
+  const pageArg = z.number().int().min(1).max(100).optional().describe('Page (default 1)');
+  const pageSizeArg = z.number().int().min(1).max(20).optional().describe('Results per page (default 10, max 20)');
+
+  mcp.tool(
+    'ravelry_search_patterns',
+    'Search (find, browse, look up) Ravelry patterns by words and filters: craft, yarn weight, designer, fit and availability (free, Ravelry download, online, in print, in your library). Small pages; each result has the pattern id (use it with ravelry_get_pattern), name, designer, free or not, and its Ravelry link. Read only.',
+    {
+      query: z.string().max(200).optional().describe('Search words, e.g. "top down raglan cardigan"'),
+      craft: z.enum(['knitting', 'crochet']).optional(),
+      weight: z.enum(['thread', 'cobweb', 'lace', 'light-fingering', 'fingering', 'sport', 'dk', 'worsted', 'aran', 'bulky', 'super-bulky', 'jumbo']).optional().describe('Yarn weight'),
+      designer: z.string().max(80).optional().describe('Designer name'),
+      fit: z.enum(['adult', 'child', 'teen', 'toddler', 'baby', 'newborn', 'preemie', 'doll', 'pet']).optional(),
+      availability: z.enum(['free', 'ravelry', 'online', 'inprint', 'library']).optional(),
+      page: pageArg,
+      page_size: pageSizeArg,
+    },
+    async (args) => ravelryGet('patterns', args)
+  );
+
+  mcp.tool(
+    'ravelry_get_pattern',
+    'Get (open, look up) one Ravelry pattern\'s details: yardage (low and top, and as written), sizes, yarn weight, needle sizes, gauge, suggested yarns, whether it is in your favourites, queue or library, and its Ravelry link. Never the pattern text or PDF. Read only.',
+    { pattern_id: z.number().int().positive().describe('Ravelry pattern id (from ravelry_search_patterns, a project or the queue)') },
+    async ({ pattern_id }) => ravelryGet(`patterns/${pattern_id}`)
+  );
+
+  mcp.tool(
+    'ravelry_list_projects',
+    'List (browse) your Ravelry projects, newest first: id, name, pattern, status, progress %, craft, started and finished dates, link. Small pages. Use ravelry_get_project for one project\'s yarn, needles and notes. Read only.',
+    { page: pageArg, page_size: pageSizeArg },
+    async (args) => ravelryGet('projects', args)
+  );
+
+  mcp.tool(
+    'ravelry_get_project',
+    'Get (open, look up) one of your Ravelry projects: pattern, status, progress, size, needles, gauge, the yarn used (name, colour, dye lot, skeins, yards), tags and your notes (shortened). Read only.',
+    { project: ravelryRef.describe('Ravelry project id or permalink') },
+    async ({ project }) => ravelryGet(`projects/${encodeURIComponent(project)}`)
+  );
+
+  mcp.tool(
+    'ravelry_list_stash',
+    'List (browse) your Ravelry yarn stash, most recent first: id, yarn, colour, dye lot, weight, skeins, yards, where it is stored, status, link. Small pages; ravelry_get_stash for one entry. Read only.',
+    { page: pageArg, page_size: pageSizeArg },
+    async (args) => ravelryGet('stash', args)
+  );
+
+  mcp.tool(
+    'ravelry_get_stash',
+    'Get (open, look up) one Ravelry stash entry: yarn, colour, dye lot, weight, skeins, total yards, yards and grams per skein, storage location, each pack, your notes (shortened). Read only.',
+    { stash: ravelryRef.describe('Stash id or permalink (from ravelry_list_stash)') },
+    async ({ stash }) => ravelryGet(`stash/${encodeURIComponent(stash)}`)
+  );
+
+  mcp.tool(
+    'ravelry_list_needles',
+    'List your Ravelry needle and hook library: each needle or hook with its kind, size, length and comment. Small pages. Read only.',
+    { page: pageArg, page_size: pageSizeArg },
+    async (args) => ravelryGet('needles', args)
+  );
+
+  mcp.tool(
+    'ravelry_list_queue',
+    'List (browse) your Ravelry queue in order: position, name, pattern and pattern id, designer, planned yarn and skeins, notes (shortened). Small pages. Read only.',
+    { page: pageArg, page_size: pageSizeArg },
+    async (args) => ravelryGet('queue', args)
+  );
+
+  mcp.tool(
+    'ravelry_list_favorites',
+    'List (browse) your Ravelry favourites (favorites, bookmarks), newest first, optionally one type: pattern, project, yarn, stash or designer. Each has its type, name, the item id (a pattern id works with ravelry_get_pattern), your comment and a link for patterns. Small pages. Read only.',
+    {
+      type: z.enum(['pattern', 'project', 'yarn', 'stash', 'designer']).optional().describe('Only this kind (default: all five)'),
+      page: pageArg,
+      page_size: pageSizeArg,
+    },
+    async (args) => ravelryGet('favorites', args)
+  );
+
   // ── PACE TRACKING (work sessions + forecast) ─────────────────────────
   const paceHeaders = () => ({
     'X-Mission-Control-Key': process.env.MISSION_CONTROL_API_KEY!,

@@ -10,6 +10,8 @@ export interface RavelryLinkView {
 export interface RavelryYarnView {
   id: string; part_id: string | null; name: string; color: string | null; weight: string | null;
   yards_per_skein: number | null; skeins_on_hand: number | null; yards_needed: number | null;
+  /** Ravelry 2a (078): the pattern's low yardage when it gives a range (yards_needed is the top). */
+  yards_needed_min: number | null;
   /** Made by an import (role "From Ravelry"): "Import again" replaces it; typed yarn stays. */
   from_ravelry: boolean;
 }

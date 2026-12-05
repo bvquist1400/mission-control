@@ -45,7 +45,8 @@ export function buildRavelryState(available: boolean, links: LinkRow[], yarns: Y
   const yarnViews: RavelryYarnView[] = [...yarns].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).map((y) => ({
     id: y.id, part_id: y.part_id, name: y.name, color: y.color, weight: y.weight,
     yards_per_skein: y.yards_per_skein === null ? null : Number(y.yards_per_skein), skeins_on_hand: y.skeins_on_hand === null ? null : Number(y.skeins_on_hand),
-    yards_needed: y.yards_needed === null ? null : Number(y.yards_needed), from_ravelry: y.role === RAVELRY_YARN_ROLE,
+    yards_needed: y.yards_needed === null ? null : Number(y.yards_needed),
+    yards_needed_min: y.yards_needed_min === null || y.yards_needed_min === undefined ? null : Number(y.yards_needed_min), from_ravelry: y.role === RAVELRY_YARN_ROLE,
   }));
   return { available, links: out, yarns: yarnViews };
 }

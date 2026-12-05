@@ -951,6 +951,7 @@ export type Database = {
           user_id: string
           weight: string | null
           yards_needed: number | null
+          yards_needed_min: number | null
           yards_per_skein: number | null
         }
         ComputedFields: never
@@ -968,6 +969,7 @@ export type Database = {
           user_id: string
           weight?: string | null
           yards_needed?: number | null
+          yards_needed_min?: number | null
           yards_per_skein?: number | null
         }
         Update: {
@@ -984,6 +986,7 @@ export type Database = {
           user_id?: string
           weight?: string | null
           yards_needed?: number | null
+          yards_needed_min?: number | null
           yards_per_skein?: number | null
         }
         Relationships: [

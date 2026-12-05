@@ -264,8 +264,9 @@ await test("Import yarn packs (from the docs; UNPROVEN on a real project): brand
     ] };
   const plan = imp.buildImportPlan(project, { ...FX.pattern, yardage: 300, yardage_max: 420 }, "testknitter");
   assert.deepEqual(plan.yarns, [
-    { role: words.RAVELRY_YARN_ROLE, name: "HiKoo Sueño Worsted", color: "1350 Plum · lot 7H7749", weight: "Worsted", yards_per_skein: 182, skeins_on_hand: 2, yards_needed: 420 },
-    { role: words.RAVELRY_YARN_ROLE, name: "Contrast", color: null, weight: "DK", yards_per_skein: null, skeins_on_hand: null, yards_needed: null },
+    // Ravelry 2a (078): the first yarn also carries the pattern's low yardage when it gives a real range.
+    { role: words.RAVELRY_YARN_ROLE, name: "HiKoo Sueño Worsted", color: "1350 Plum · lot 7H7749", weight: "Worsted", yards_per_skein: 182, skeins_on_hand: 2, yards_needed: 420, yards_needed_min: 300 },
+    { role: words.RAVELRY_YARN_ROLE, name: "Contrast", color: null, weight: "DK", yards_per_skein: null, skeins_on_hand: null, yards_needed: null, yards_needed_min: null },
   ]);
   assert.equal(plan.needles, "US 7 / 4.5 mm", "his own needles win over the pattern's");
   assert.equal(plan.gauge, "18 sts × 24 rows = 4 in stockinette", "his own gauge wins too");

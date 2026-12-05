@@ -42,6 +42,9 @@ import * as workSessionsRoute from '@/app/api/work-sessions/route';
 import * as workSessionRoute from '@/app/api/work-sessions/[id]/route';
 import * as craftSetupRoute from '@/app/api/craft/setup/[projectId]/route';
 import * as craftResetRoute from '@/app/api/craft/[projectId]/reset/route';
+import * as craftGearRoute from '@/app/api/craft/[projectId]/gear/route';
+import * as craftGearPreviewRoute from '@/app/api/craft/[projectId]/gear/preview/route';
+import * as ravelryReadRoute from '@/app/api/ravelry/[...path]/route';
 import * as sectionRoute from '@/app/api/sections/[id]/route';
 import * as sprintsRoute from '@/app/api/sprints/route';
 import * as sprintRoute from '@/app/api/sprints/[id]/route';
@@ -371,6 +374,25 @@ async function handleRequest(
   if (segments[0] === 'craft' && segments[1] && segments[2] === 'reset' && segments.length === 3) {
     if (request.method === 'GET') return invokeDynamic(craftResetRoute.GET, requestWithContext, { projectId: segments[1] });
     if (request.method === 'POST') return invokeDynamic(craftResetRoute.POST, requestWithContext, { projectId: segments[1] });
+    return methodNotAllowed();
+  }
+
+  // Ravelry 2a: the needles line and yarn rows (read, preview, commit), the screen's own routes.
+  if (segments[0] === 'craft' && segments[1] && segments[2] === 'gear' && segments.length === 3) {
+    if (request.method === 'GET') return invokeDynamic(craftGearRoute.GET, requestWithContext, { projectId: segments[1] });
+    if (request.method === 'POST') return invokeDynamic(craftGearRoute.POST, requestWithContext, { projectId: segments[1] });
+    return methodNotAllowed();
+  }
+
+  if (segments[0] === 'craft' && segments[1] && segments[2] === 'gear' && segments[3] === 'preview' && segments.length === 4) {
+    if (request.method === 'POST') return invokeDynamic(craftGearPreviewRoute.POST, requestWithContext, { projectId: segments[1] });
+    return methodNotAllowed();
+  }
+
+  // Ravelry 2a: the AI assistant's Ravelry reads. GET only; ravelryReadGate inside opens only for this path's
+  // OAuth context (authSource mcp_oauth) and RAVELRY_OWNER_ID.
+  if (segments[0] === 'ravelry' && segments.length >= 2 && segments.length <= 3) {
+    if (request.method === 'GET') return ravelryReadRoute.GET(requestWithContext, { params: Promise.resolve({ path: segments.slice(1) }) });
     return methodNotAllowed();
   }
 

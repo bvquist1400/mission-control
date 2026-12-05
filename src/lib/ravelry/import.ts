@@ -7,12 +7,14 @@
  * - pattern page → a second craft_links row, kind "ravelry", title "Pattern: <name> · <designer>"
  * - the PROJECT's yarn packs → craft_yarns (role "From Ravelry"): name (brand + yarn), color "colorway · lot X"
  *   (071 has no lot column), weight, skeins, yards per skein; the pattern's yardage (range top) → the first yarn's
- *   yards_needed. Yarn packs are coded from the docs only: the 12/2 fixture project had none (unproven).
+ *   yards_needed, and (Ravelry 2a, migration 078) its low end → yards_needed_min when it is a real range. Yarn packs are coded from the docs only: the 12/2 fixture project had none (unproven).
  * - needles (the project's own, else the pattern's) and gauge (the project's, else the pattern's) → craft_projects.gear,
  *   "US 8 / 5 mm · 20 sts = 4 in stockinette"; with no yarn row to hold it, the pattern's yardage joins that line.
  * Never pattern text, PDFs or photos: links and these facts only.
  */
 import { RAVELRY_YARN_ROLE, type RavelryFailure } from "@/lib/ravelry/words";
+import { patternYardsMin } from "@/lib/ravelry/yardage";
+import { yarnColorText } from "@/lib/craft/gear";
 
 type Json = Record<string, unknown>;
 const str = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim().replace(/\s+/g, " ") : null);
@@ -83,6 +85,8 @@ export function gaugeText(source: Json): string | null {
 export interface ImportYarn {
   role: string; name: string; color: string | null; weight: string | null;
   yards_per_skein: number | null; skeins_on_hand: number | null; yards_needed: number | null;
+  /** Ravelry 2a (078): the pattern's low yardage, only when it gives a real range; null otherwise. */
+  yards_needed_min: number | null;
 }
 export interface ImportPlan {
   ravelry: { id: number; permalink: string; name: string; status_name: string | null; progress: number | null; url: string };
@@ -124,7 +128,7 @@ export function buildImportPlan(project: Json, pattern: Json | null, username: s
   const needleList = (projectNeedles.length ? projectNeedles : patternNeedles).map((n) => obj(n)).filter((n): n is Json => n !== null).map(needleText).filter((t): t is string => Boolean(t));
   const needles = needleList.length ? [...new Set(needleList)].join(", ") : null;
   const gauge = gaugeText(project) ?? (pattern ? gaugeText(pattern) : null);
-  const yards = patternYards(pattern);
+  const yards = patternYards(pattern), yardsMin = patternYardsMin(pattern);
   const yardage = str(pattern?.yardage_description) ?? (yards !== null ? `${yards} yards` : null);
 
   const packs = (Array.isArray(project.packs) ? project.packs : []).map((p) => obj(p)).filter((p): p is Json => p !== null);
@@ -133,7 +137,7 @@ export function buildImportPlan(project: Json, pattern: Json | null, username: s
     const brand = str(yarn?.yarn_company_name) ?? str(obj(yarn?.yarn_company)?.name);
     const yarnName = str(yarn?.name) ?? str(pack.yarn_name) ?? str(pack.personal_name) ?? "Yarn";
     const colorway = str(pack.colorway), lot = str(pack.dye_lot);
-    const color = [colorway, lot ? `lot ${lot}` : null].filter(Boolean).join(" · ") || null;
+    const color = yarnColorText(colorway, lot);
     const weight = str(obj(pack.yarn_weight)?.name) ?? str(obj(yarn?.yarn_weight)?.name) ?? str(pack.yarn_weight);
     const skeins = num(pack.skeins), perSkein = num(pack.yards_per_skein) ?? num(yarn?.yardage);
     return {
@@ -144,6 +148,7 @@ export function buildImportPlan(project: Json, pattern: Json | null, username: s
       yards_per_skein: perSkein !== null && perSkein >= 0 ? perSkein : null,
       skeins_on_hand: skeins !== null && skeins >= 0 ? skeins : null,
       yards_needed: i === 0 && yards !== null && yards >= 0 ? yards : null,
+      yards_needed_min: i === 0 && yards !== null && yardsMin !== null && yardsMin < yards ? yardsMin : null,
     };
   });
   const suggested = (Array.isArray(pattern?.packs) ? pattern.packs as unknown[] : []).map((p) => obj(p)).filter((p): p is Json => p !== null)

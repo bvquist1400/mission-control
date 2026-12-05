@@ -49,6 +49,18 @@ export function getRequiredScopesForPath(pathSegments: string[], method: string)
     return ['mcp.read'] as const;
   }
 
+  // Ravelry 2a: a needles/yarn preview is a POST that writes nothing (its body carries the change), like the
+  // briefing narrative; the commit (POST craft/<id>/gear) still needs mcp.write.
+  if (
+    normalizedMethod === 'POST'
+    && pathSegments[0] === 'craft'
+    && pathSegments[2] === 'gear'
+    && pathSegments[3] === 'preview'
+    && pathSegments.length === 4
+  ) {
+    return ['mcp.read'] as const;
+  }
+
   if (normalizedMethod === 'DELETE') {
     return ['mcp.delete'] as const;
   }

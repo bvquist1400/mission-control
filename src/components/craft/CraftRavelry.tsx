@@ -16,6 +16,7 @@ import { ravelryPercentText } from "@/lib/ravelry/send";
 import { linkForPart, type RavelryLinkView, type RavelryProjectChoice, type RavelryState } from "@/lib/ravelry/types";
 import { RAVELRY_WORDS, SEND_SMALL_PRINT, ravelryRetryable, type RavelryStatusChoice } from "@/lib/ravelry/words";
 import type { ImportPlan } from "@/lib/ravelry/import";
+import { patternNeedsText } from "@/lib/ravelry/yardage";
 
 type Fetcher = typeof fetch;
 interface Reply<T> { ok: boolean; status: number | null; body: (T & { error?: string; reason?: string }) | null; error: string | null; reason: string | null }
@@ -70,9 +71,11 @@ export function RavelryLine({ state, view, lastSend, onLink, onSend, onCard }: {
 }
 
 // ── Pattern & yarn card ──────────────────────────────────────────────────────
-export function RavelryCard({ state, view, link, onImportAgain, onUnlink, onLink, busy }: {
+export function RavelryCard({ state, view, link, onImportAgain, onUnlink, onLink, busy, onEditGear }: {
   state: RavelryState; view: CraftView; link: RavelryLinkView | null;
   onImportAgain: () => void; onUnlink: () => void; onLink: () => void; busy?: boolean;
+  /** Ravelry 2a: open the Needles & yarn sheet (the needles line, one yarn row, or the yarn list). */
+  onEditGear?: (focus: "needles" | "yarn" | { edit: string }) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
   if (!link) {
@@ -97,10 +100,13 @@ export function RavelryCard({ state, view, link, onImportAgain, onUnlink, onLink
           <li key={yarn.id}>
             <p className="rv-v">{yarn.name}{!yarn.from_ravelry && <small className="rv-typed"> · typed</small>}</p>
             <p className="rv-s">{yarnFacts(yarn)}</p>
+            {onEditGear && <div className="rv-links"><button type="button" onClick={() => onEditGear({ edit: yarn.id })} aria-label={`Edit yarn ${yarn.name}`}>Edit</button></div>}
           </li>
         ))}</ul> : <p className="rv-s">No yarn on the Ravelry project yet.</p>}
+        {onEditGear && <div className="rv-links"><button type="button" onClick={() => onEditGear("yarn")}>Add yarn</button></div>}
       </div>
-      {view.gear && <div><p className="rv-k">Needles · gauge</p><p className="rv-s">{view.gear}</p></div>}
+      {(view.gear || onEditGear) && <div><p className="rv-k">Needles · gauge</p>{view.gear ? <p className="rv-s">{view.gear}</p> : <p className="rv-s">No needles line yet.</p>}
+        {onEditGear && <div className="rv-links"><button type="button" onClick={() => onEditGear("needles")} aria-label="Edit the needles line">Edit</button></div>}</div>}
       <div>
         <p className="rv-k">Ravelry project</p>
         <p className="rv-v">{link.project.title}{link.part_id && <small className="rv-typed"> · {view.parts.find((part) => part.id === link.part_id)?.name ?? "one part"}</small>}</p>
@@ -121,11 +127,12 @@ export function RavelryCard({ state, view, link, onImportAgain, onUnlink, onLink
   );
 }
 
-function yarnFacts(yarn: { color: string | null; weight: string | null; skeins_on_hand: number | null; yards_per_skein: number | null; yards_needed: number | null }) {
+/** Ravelry 2a: "pattern needs 437–722 yd" when the low end is stored too (078), else the one number. */
+export function yarnFacts(yarn: { color: string | null; weight: string | null; skeins_on_hand: number | null; yards_per_skein: number | null; yards_needed: number | null; yards_needed_min?: number | null }) {
   const n = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 2 });
   return [yarn.color, yarn.skeins_on_hand !== null ? `${n(yarn.skeins_on_hand)} ${yarn.skeins_on_hand === 1 ? "skein" : "skeins"}` : null,
     yarn.yards_per_skein !== null ? `${n(yarn.yards_per_skein)} yd each` : null, yarn.weight,
-    yarn.yards_needed !== null ? `pattern needs ${n(yarn.yards_needed)} yd` : null].filter(Boolean).join(" · ") || "No details on Ravelry";
+    patternNeedsText(yarn.yards_needed_min ?? null, yarn.yards_needed)].filter(Boolean).join(" · ") || "No details on Ravelry";
 }
 
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {

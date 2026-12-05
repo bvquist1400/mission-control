@@ -446,6 +446,8 @@ const e2 = (html) => html.replace(/<section class="cp-section" aria-label="Pace"
 // Duo layout (Baseline 343e8c6f) adds the craft-main class and the craft-foot wrapper around the timer bar and the links
 // under it (one column: no box). The wrapper's closing tag goes with S2_BLOCK, so dropping its opening tag balances it.
 const duo = (html) => html.replace('<main class="craft-screen craft-main">', '<main class="craft-screen">').replace('<div class="craft-foot"><div class="craft-s2">', '<div class="craft-s2">');
+// Ravelry 2a adds a small "Edit" after the needles line under the project name (it opens the Needles & yarn sheet).
+const gear2a = (html) => html.replace(/ <button type="button" class="rv-go" aria-label="Edit the needles line">Edit<\/button><\/p>/, "</p>");
 await test("Before/after: the blanket and scarf screens render byte for byte as at ca00c76, apart from the header menu and S2's screen-on chip, timer card and action bar", () => {
   const pinned = JSON.parse(readFileSync(new URL("./fixtures/craft/screen-s1a.snapshot.json", import.meta.url), "utf8"));
   const now = pinnedInputs();
@@ -454,7 +456,7 @@ await test("Before/after: the blanket and scarf screens render byte for byte as 
     const after = renderScreen(now[name]);
     assert.match(after, MENU, `${name}: menu`);
     assert.match(after, S2_BLOCK, `${name}: S2 controls`);
-    const s1 = s3fr3(e2(duo(after)).replace(MENU, "").replace('<span class="craft-awake"></span>', '<span class="craft-readonly">Read only</span>').replace(S2_BLOCK, S1_TIMER));
+    const s1 = s3fr3(e2(duo(gear2a(after))).replace(MENU, "").replace('<span class="craft-awake"></span>', '<span class="craft-readonly">Read only</span>').replace(S2_BLOCK, S1_TIMER));
     assert.equal(s1, html, `${name} changed outside the S2 controls`);
   }
 });

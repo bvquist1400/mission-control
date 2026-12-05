@@ -228,6 +228,148 @@
     }
   },
   {
+    "name": "craft_gear_edit",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "description": "Project UUID"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "preview",
+            "commit"
+          ],
+          "description": "preview first, then commit with its token"
+        },
+        "change": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "needles",
+                "yarn_add",
+                "yarn_edit",
+                "yarn_remove"
+              ],
+              "description": "needles = set the needles line; yarn_add / yarn_edit / yarn_remove = one yarn row"
+            },
+            "needles": {
+              "description": "kind needles: the whole new line, e.g. \"US 8 / 5 mm · 20 sts = 4 in\" (\"\" or null clears it)",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "part_id": {
+              "description": "kind yarn_add: the part it belongs to (default: the whole project)",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "yarn_id": {
+              "description": "kind yarn_edit / yarn_remove: the row id from get_craft_gear",
+              "type": "string"
+            },
+            "yarn": {
+              "description": "kind yarn_add: the row; kind yarn_edit: only the fields that change",
+              "type": "object",
+              "properties": {
+                "name": {
+                  "description": "Yarn name, e.g. \"Malabrigo Rios\" (required when adding)",
+                  "type": "string"
+                },
+                "colour": {
+                  "description": "Colour or colourway, e.g. \"Teal Feather\" (null clears)",
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "lot": {
+                  "description": "Dye lot from the ball band (null clears)",
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "weight": {
+                  "description": "Yarn weight, e.g. \"worsted\" (null clears)",
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "skeins": {
+                  "description": "Skeins on hand (null clears)",
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "yards_per_skein": {
+                  "description": "Yards per skein (null clears)",
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The one change (send the same change to commit)"
+        },
+        "token": {
+          "description": "The preview's token (required for commit)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_id",
+        "action",
+        "change"
+      ]
+    }
+  },
+  {
     "name": "craft_reset",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -1550,6 +1692,22 @@
     }
   },
   {
+    "name": "get_craft_gear",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "description": "Project UUID (a project on the craft screen)"
+        }
+      },
+      "required": [
+        "project_id"
+      ]
+    }
+  },
+  {
     "name": "get_focus",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -2318,6 +2476,266 @@
       "required": [
         "task_id"
       ]
+    }
+  },
+  {
+    "name": "ravelry_get_pattern",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "pattern_id": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Ravelry pattern id (from ravelry_search_patterns, a project or the queue)"
+        }
+      },
+      "required": [
+        "pattern_id"
+      ]
+    }
+  },
+  {
+    "name": "ravelry_get_project",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "project": {
+          "description": "Ravelry project id or permalink",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "required": [
+        "project"
+      ]
+    }
+  },
+  {
+    "name": "ravelry_get_stash",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "stash": {
+          "description": "Stash id or permalink (from ravelry_list_stash)",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "required": [
+        "stash"
+      ]
+    }
+  },
+  {
+    "name": "ravelry_list_favorites",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "type": {
+          "description": "Only this kind (default: all five)",
+          "type": "string",
+          "enum": [
+            "pattern",
+            "project",
+            "yarn",
+            "stash",
+            "designer"
+          ]
+        },
+        "page": {
+          "description": "Page (default 1)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "page_size": {
+          "description": "Results per page (default 10, max 20)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      }
+    }
+  },
+  {
+    "name": "ravelry_list_needles",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "page": {
+          "description": "Page (default 1)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "page_size": {
+          "description": "Results per page (default 10, max 20)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      }
+    }
+  },
+  {
+    "name": "ravelry_list_projects",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "page": {
+          "description": "Page (default 1)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "page_size": {
+          "description": "Results per page (default 10, max 20)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      }
+    }
+  },
+  {
+    "name": "ravelry_list_queue",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "page": {
+          "description": "Page (default 1)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "page_size": {
+          "description": "Results per page (default 10, max 20)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      }
+    }
+  },
+  {
+    "name": "ravelry_list_stash",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "page": {
+          "description": "Page (default 1)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "page_size": {
+          "description": "Results per page (default 10, max 20)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      }
+    }
+  },
+  {
+    "name": "ravelry_search_patterns",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "query": {
+          "description": "Search words, e.g. \"top down raglan cardigan\"",
+          "type": "string",
+          "maxLength": 200
+        },
+        "craft": {
+          "type": "string",
+          "enum": [
+            "knitting",
+            "crochet"
+          ]
+        },
+        "weight": {
+          "description": "Yarn weight",
+          "type": "string",
+          "enum": [
+            "thread",
+            "cobweb",
+            "lace",
+            "light-fingering",
+            "fingering",
+            "sport",
+            "dk",
+            "worsted",
+            "aran",
+            "bulky",
+            "super-bulky",
+            "jumbo"
+          ]
+        },
+        "designer": {
+          "description": "Designer name",
+          "type": "string",
+          "maxLength": 80
+        },
+        "fit": {
+          "type": "string",
+          "enum": [
+            "adult",
+            "child",
+            "teen",
+            "toddler",
+            "baby",
+            "newborn",
+            "preemie",
+            "doll",
+            "pet"
+          ]
+        },
+        "availability": {
+          "type": "string",
+          "enum": [
+            "free",
+            "ravelry",
+            "online",
+            "inprint",
+            "library"
+          ]
+        },
+        "page": {
+          "description": "Page (default 1)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "page_size": {
+          "description": "Results per page (default 10, max 20)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      }
     }
   },
   {

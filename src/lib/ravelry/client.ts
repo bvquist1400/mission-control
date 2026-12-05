@@ -1,12 +1,19 @@
 /**
  * Ravelry 1/4: the only code that talks to api.ravelry.com. Server-only (it holds the personal key, which grants full
  * account access). Every request goes through `request()`, which first checks it against a fixed allow-list of
- * methods and paths, so nothing but these five calls can ever leave:
+ * methods and paths, so nothing but these calls can ever leave:
  *   GET  /projects/{username}/list.json              his project list
  *   GET  /projects/{username}/{id or permalink}.json one project (full, with private notes)
  *   GET  /patterns/{id}.json                         one pattern
  *   POST /projects/project_statuses.json             the valid status list (read-only, but Ravelry made it a POST)
  *   POST /projects/{username}/{numeric id}.json      update: ONLY { progress, project_status_id? } (progressUpdateBody)
+ * Ravelry 2a adds five READS for the AI assistant's tools (GET only; no write was added):
+ *   GET  /patterns/search.json                       pattern search (query + filters, small pages)
+ *   GET  /people/{username}/stash/list.json          his stash
+ *   GET  /people/{username}/stash/{id or permalink}.json  one stash entry
+ *   GET  /people/{username}/needles/list.json        his needle library
+ *   GET  /people/{username}/queue/list.json          his queue
+ *   GET  /people/{username}/favorites/list.json      his favourites
  * Failures map to plain kinds (401/403 key, 404 gone, 429/5xx/timeout busy, other 4xx bad_request); no message,
  * log line or error ever carries the key, the Authorization header or a response body.
  */
@@ -53,7 +60,7 @@ export function progressUpdateBody(input: { progress: number; project_status_id?
 const SEGMENT = /^[A-Za-z0-9_-]{1,120}$/;
 const NUMERIC = /^[1-9][0-9]{0,15}$/;
 
-/** The allow-list. Returns true only for the five calls above; `username` must be the configured one. */
+/** The allow-list. Returns true only for the calls above; `username` must be the configured one. */
 export function isAllowedRavelryRequest(method: string, path: string, username: string): boolean {
   const parts = path.split("?")[0].split("/").filter(Boolean);
   const u = encodeURIComponent(username);
@@ -61,6 +68,10 @@ export function isAllowedRavelryRequest(method: string, path: string, username: 
     if (parts.length === 3 && parts[0] === "projects" && parts[1] === u && parts[2] === "list.json") return true;
     if (parts.length === 3 && parts[0] === "projects" && parts[1] === u && parts[2].endsWith(".json") && SEGMENT.test(parts[2].slice(0, -5)) && parts[2] !== "list.json") return true;
     if (parts.length === 2 && parts[0] === "patterns" && parts[1].endsWith(".json") && NUMERIC.test(parts[1].slice(0, -5))) return true;
+    // Ravelry 2a reads (GET only).
+    if (parts.length === 2 && parts[0] === "patterns" && parts[1] === "search.json") return true;
+    if (parts.length === 4 && parts[0] === "people" && parts[1] === u && ["stash", "needles", "queue", "favorites"].includes(parts[2]) && parts[3] === "list.json") return true;
+    if (parts.length === 4 && parts[0] === "people" && parts[1] === u && parts[2] === "stash" && parts[3].endsWith(".json") && parts[3] !== "list.json" && SEGMENT.test(parts[3].slice(0, -5))) return true;
     return false;
   }
   if (method === "POST") {
@@ -78,6 +89,13 @@ export interface RavelryClient {
   projectStatuses(): Promise<{ id: number; name: string }[]>;
   /** The one write. The body is rebuilt here from the allow-list, whatever the caller passed. */
   updateProgress(projectId: number, update: { progress: number; project_status_id?: number | null }): Promise<RavelryJson>;
+  /** Ravelry 2a reads (GET only): the whole JSON answer; the read service picks the fields it shows. */
+  searchPatterns(query: URLSearchParams): Promise<RavelryJson>;
+  listStash(query: URLSearchParams): Promise<RavelryJson>;
+  getStash(idOrPermalink: string | number): Promise<RavelryJson>;
+  listNeedles(): Promise<RavelryJson>;
+  listQueue(query: URLSearchParams): Promise<RavelryJson>;
+  listFavorites(query: URLSearchParams): Promise<RavelryJson>;
   /** How many requests this client sent (tests and the "about 3 calls per send" check). */
   readonly sent: number;
 }
@@ -126,6 +144,7 @@ export function createRavelryClient(config: RavelryConfig, fetcher: typeof fetch
     }
   }
   const user = encodeURIComponent(config.username);
+  const queryText = (query: URLSearchParams) => { const text = query.toString(); return text ? `?${text}` : ""; };
   const segment = (value: string | number) => {
     const text = String(value);
     if (!SEGMENT.test(text)) throw new RavelryError("bad_request", null);
@@ -157,6 +176,16 @@ export function createRavelryClient(config: RavelryConfig, fetcher: typeof fetch
       if (!pattern || typeof pattern !== "object" || Array.isArray(pattern)) throw new RavelryError("bad_reply", 200);
       return pattern as RavelryJson;
     },
+    async searchPatterns(query) { return request("GET", `/patterns/search.json${queryText(query)}`); },
+    async listStash(query) { return request("GET", `/people/${user}/stash/list.json${queryText(query)}`); },
+    async getStash(idOrPermalink) {
+      const text = segment(idOrPermalink);
+      if (text === "list") throw new RavelryError("bad_request", null);
+      return request("GET", `/people/${user}/stash/${text}.json`);
+    },
+    async listNeedles() { return request("GET", `/people/${user}/needles/list.json`); },
+    async listQueue(query) { return request("GET", `/people/${user}/queue/list.json${queryText(query)}`); },
+    async listFavorites(query) { return request("GET", `/people/${user}/favorites/list.json${queryText(query)}`); },
     async projectStatuses() {
       const json = await request("POST", "/projects/project_statuses.json", new URLSearchParams());
       const list = Array.isArray(json.project_statuses) ? json.project_statuses : [];

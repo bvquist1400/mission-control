@@ -58,3 +58,21 @@ export function ravelryAvailableFor(userId: string | null | undefined, env: Env 
   const config = readRavelryConfig(env);
   return Boolean(config && secureCompare((userId ?? "").toLowerCase(), config.ownerId));
 }
+
+/**
+ * Ravelry 2a: the AI assistant's READ gate, separate from `ravelryGate` (which stays session-only for the 1/4 routes).
+ * Open only when all hold: the key is configured, the caller is RAVELRY_OWNER_ID, and the request came through the
+ * MCP's signed-in path (`authSource === "mcp_oauth"`). That source is set in exactly one place,
+ * `requireMcpOauthRoute` (src/lib/mcp/oauth.ts), after it finds the opaque OAuth access token's hash in
+ * oauth_mcp_access_tokens, unexpired, with the scope the upstream router asks for (mcp.read for these GETs), and
+ * resolves its user; the upstream router then hands that context to the route in-process (internal-auth symbol, never
+ * a header). So the legacy static Mission Control key (`legacy_api_key`), the Actions and FamCal keys, a Supabase
+ * bearer token, a browser session, another user's OAuth token and an unconfigured key all get the same "isn't set up".
+ * The routes behind it only read (GET, allow-listed); this gate never opens a write.
+ */
+export function ravelryReadGate(userId: string | null | undefined, authSource: string | null | undefined, env: Env = process.env):
+  { ok: true; config: RavelryConfig } | { ok: false } {
+  const config = readRavelryConfig(env);
+  if (!config || authSource !== "mcp_oauth" || !secureCompare((userId ?? "").toLowerCase(), config.ownerId)) return { ok: false };
+  return { ok: true, config };
+}
