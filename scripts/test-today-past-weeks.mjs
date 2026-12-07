@@ -37,6 +37,13 @@
 //      (task_due_moves) makes plain and bulk moves show as Moved, chains start
 //      at their real first day, the older records it also holds are dropped,
 //      and a database without 080 still reads.
+//   8. Fix round 2 (Brent 12/7, "Yes, once per week"): one Moved line per task
+//      per week it was moved OUT OF, on the day its earliest move out of that
+//      week left, "to <where it is due now>"; a task rolled forward week to
+//      week shows in each week it passed through (Opus repro: Fri 27 Nov →
+//      Mon 30 Nov → Mon 7 Dec shows in Week 48 AND Week 49); several moves
+//      inside one week = one line; moved back = not drawn. 080: moved_at is
+//      clock_timestamp() and the trigger function runs with lock_timeout 1s.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -136,7 +143,7 @@ const rec = (task, oldDate, newDate, when, source = "cascade_root") => ({
   task_id: id(task), old_due_at: oldDate ? endOf(oldDate) : null, new_due_at: newDate ? endOf(newDate) : null, at: when, source,
 });
 
-await test("moved: a task moved several times shows once, on its earliest due day, saying where it is due now", () => {
+await test("moved: a task moved several times inside one week shows once, on its earliest due day there, saying where it is due now", () => {
   const lib = need(history, "week-history");
   const records = [
     rec(1, "2026-12-02", "2026-12-04", at("2026-12-01"), "brief"), // Wed → Fri, the second move
@@ -146,13 +153,21 @@ await test("moved: a task moved several times shows once, on its earliest due da
   assert.deepEqual(placed.map((p) => [p.task_id, p.from_date, p.to_date, p.source]), [[id(1), "2026-11-30", "2026-12-11", "cascade_root"]]);
 });
 
-await test("moved: moved back to its original day = not shown; a first record in another week = not shown in this one", () => {
+await test("moved: moved back to its original day = not shown; a task that came into this week from an earlier one and left again shows in both", () => {
   const lib = need(history, "week-history");
   const back = [rec(2, "2026-12-01", "2026-12-03", at("2026-11-30"), "cascade_move")];
   assert.deepEqual(lib.movedInWeek(back, new Map([[id(2), endOf("2026-12-01")]]), WEEK49), [], "moved Tue → Thu, then put back on Tue");
   const earlier = [rec(3, "2026-11-27", "2026-12-01", at("2026-11-26")), rec(3, "2026-12-01", "2026-12-14", at("2026-12-01"))];
-  assert.deepEqual(lib.movedInWeek(earlier, new Map([[id(3), endOf("2026-12-14")]]), WEEK49), [], "its original day is Fri 27 Nov (Week 48)");
-  assert.equal(lib.movedInWeek(earlier, new Map([[id(3), endOf("2026-12-14")]]), "2026-11-23")[0]?.from_date, "2026-11-27", "…where Week 48 shows it");
+  assert.deepEqual(
+    lib.movedInWeek(earlier, new Map([[id(3), endOf("2026-12-14")]]), WEEK49).map((p) => [p.from_date, p.to_date]),
+    [["2026-12-01", "2026-12-14"]],
+    "Week 49: on Tue 1 Dec (the day it left this week), to where it is due now"
+  );
+  assert.deepEqual(
+    lib.movedInWeek(earlier, new Map([[id(3), endOf("2026-12-14")]]), "2026-11-23").map((p) => [p.from_date, p.to_date]),
+    [["2026-11-27", "2026-12-14"]],
+    "Week 48: on Fri 27 Nov, also to where it is due now (not 'to Tue 1 Dec')"
+  );
 });
 
 await test("moved: a task not in the current-due map (deleted, or out of the scope) and records without an old date are skipped; no date now = to_date null", () => {
@@ -288,10 +303,11 @@ await test("week history (All): Done and Missed by due day in the week, Moved on
     result.moved.map((m) => [m.task.title, m.from_date, m.to_date]),
     [
       ["Review the OnCore build", "2026-11-30", "2026-12-11"],
+      ["Moved from Week 48", "2026-12-01", "2026-12-14"],
       ["Dependent step", "2026-12-03", "2026-12-09"],
       ["Garage shelves", "2026-12-04", "2026-12-07"],
     ],
-    "OnCore once on Mon (not again on Wed); Draft the budget (moved back) and Week 48's task left out"
+    "OnCore once on Mon (not again on Wed); Week 48's task on Tue, the day it left this week; Draft the budget (moved back) left out"
   );
 });
 
@@ -299,7 +315,7 @@ await test("week history: Work / Personal / All applies to Done, Missed and Move
   const work = (await readWeek("work")).result;
   assert.deepEqual(titles(work.done), ["Send the Q4 export"]);
   assert.deepEqual(titles(work.missed), ["Daily standup notes"]);
-  assert.deepEqual(titles(work.moved.map((m) => m.task)), ["Dependent step", "Review the OnCore build"]);
+  assert.deepEqual(titles(work.moved.map((m) => m.task)), ["Dependent step", "Moved from Week 48", "Review the OnCore build"]);
   const personal = (await readWeek("personal")).result;
   assert.deepEqual(titles(personal.done), ["Book the dentist"]);
   assert.deepEqual(titles(personal.missed), ["Water the plants"]);
@@ -764,10 +780,10 @@ await test("moved: before 080 is applied (no task_due_moves table) the older rec
   };
   const result = await need(historyQueries, "week-history-queries").queryWeekHistory(client, USER, WEEK49, "all");
   assert.deepEqual(result.failed, []);
-  assert.deepEqual(result.moved.map((m) => m.task.title), ["Review the OnCore build", "Dependent step", "Garage shelves"]);
+  assert.deepEqual(result.moved.map((m) => m.task.title), ["Review the OnCore build", "Moved from Week 48", "Dependent step", "Garage shelves"]);
 });
 
-await test("moved: the move log is read by user, by old due in the week (candidates) and by task (their whole history)", async () => {
+await test("moved: every date-change log is read by user and by old due in the week only (a task's moves out of other weeks can't change this week's line)", async () => {
   const { calls } = await movedOf();
   const reads = calls.filter((c) => c.table === "task_due_moves");
   for (const call of reads) {
@@ -775,8 +791,12 @@ await test("moved: the move log is read by user, by old due in the week (candida
     assert.ok(call.filters.some(([op, col]) => op === "notnull" && col === "old_due_at"));
   }
   const byWeek = reads.filter((c) => c.filters.some(([op, col]) => op === "gte" && col === "old_due_at"));
-  const byTask = reads.filter((c) => c.filters.some(([op, col]) => op === "in" && col === "task_id"));
-  assert.ok(byWeek.length >= 1 && byTask.length >= 1 && byWeek.length + byTask.length === reads.length, "week candidates, then the candidates' rows (keyset pages)");
+  assert.ok(reads.length >= 1 && byWeek.length === reads.length, "only the week's rows (keyset pages), no whole-history read by task");
+  for (const table of ["task_due_moves", "task_date_cascade_moves", "task_date_cascades", "task_unblocks"]) {
+    const logReads = calls.filter((c) => c.table === table);
+    assert.ok(logReads.length >= 1, table);
+    assert.ok(logReads.every((c) => !c.filters.some(([op]) => op === "in")), `${table}: no by-task read`);
+  }
   assert.equal(byWeek[0].filters.find(([op, col]) => op === "gte" && col === "old_due_at")[2], "2026-11-30T05:00:00.000Z");
   assert.equal(byWeek[0].filters.find(([op, col]) => op === "lte" && col === "old_due_at")[2], "2026-12-07T04:59:59.999Z");
 });
@@ -796,6 +816,85 @@ await test("migration 080: one AFTER UPDATE OF due_at trigger, only on a real ch
   assert.match(sql, /ON task_due_moves\(user_id, moved_at\)/);
   const down = read("supabase/rollbacks/080_task_due_moves.down.sql");
   for (const drop of ["DROP TRIGGER IF EXISTS trg_tasks_due_moves ON tasks;", "DROP FUNCTION IF EXISTS task_due_moves_record();", "DROP TABLE IF EXISTS task_due_moves;"]) assert.ok(down.includes(drop), drop);
+});
+
+// ── 8. Fix round 2: one Moved line per week moved out of (Brent 12/7, "Yes, once per week") ──
+
+const WEEK48 = "2026-11-23";
+const WEEK50 = "2026-12-07";
+const WEEK51 = "2026-12-14";
+async function linesFor(tables, weekStart, scope = "all") {
+  const result = await need(historyQueries, "week-history-queries").queryWeekHistory(fakeClient(tables).client, USER, weekStart, scope);
+  assert.deepEqual(result.failed, []);
+  return result.moved.map((m) => [m.task.title, m.from_date, m.to_date]);
+}
+
+await test("fr2 chain (Opus repro): Fri 27 Nov → Mon 30 Nov → Mon 7 Dec: Week 48 and Week 49 each show one line, both 'to 7 Dec'; Week 50 none", async () => {
+  const lib = need(history, "week-history");
+  const records = [rec(301, "2026-11-27", "2026-11-30", at("2026-11-27", "09:00"), "due_move"), rec(301, "2026-11-30", "2026-12-07", at("2026-11-30", "09:00"), "due_move")];
+  const now = new Map([[id(301), endOf("2026-12-07")]]);
+  const pick = (week) => lib.movedInWeek(records, now, week).map((p) => [p.from_date, p.to_date, lib.movedToText(p.to_date)]);
+  assert.deepEqual(pick(WEEK48), [["2026-11-27", "2026-12-07", "to Mon 7 Dec"]]);
+  assert.deepEqual(pick(WEEK49), [["2026-11-30", "2026-12-07", "to Mon 7 Dec"]], "Week 49's Monday: it was due there and moved off it");
+  assert.deepEqual(pick(WEEK50), [], "due on Mon 7 Dec now: not moved out of Week 50");
+  // The same through the week-history read (080 log rows).
+  const tables = { ...MOVES, tasks: [rawTask(301, "Rolled forward", "2026-12-07")], task_due_moves: [mv(301, 301, "2026-11-27", "2026-11-30", at("2026-11-27", "09:00")), mv(302, 301, "2026-11-30", "2026-12-07", at("2026-11-30", "09:00"))], task_date_cascades: [] };
+  assert.deepEqual(await linesFor(tables, WEEK48), [["Rolled forward", "2026-11-27", "2026-12-07"]]);
+  assert.deepEqual(await linesFor(tables, WEEK49), [["Rolled forward", "2026-11-30", "2026-12-07"]]);
+  assert.deepEqual(await linesFor(tables, WEEK50), []);
+});
+
+await test("fr2 three-week roll: Wed 25 Nov → Wed 2 Dec → Fri 4 Dec → Wed 9 Dec → Thu 17 Dec: one line in each of Weeks 48, 49, 50 (Week 49's on Wed, not Fri), all 'to Thu 17 Dec'", async () => {
+  const hops = [["2026-11-25", "2026-12-02", "2026-11-24"], ["2026-12-02", "2026-12-04", "2026-12-01"], ["2026-12-04", "2026-12-09", "2026-12-03"], ["2026-12-09", "2026-12-17", "2026-12-08"]];
+  const tables = {
+    ...MOVES,
+    tasks: [rawTask(310, "Rolled three weeks", "2026-12-17")],
+    task_due_moves: hops.map(([from, to, when], index) => mv(310 + index, 310, from, to, at(when, "10:00"))),
+    task_date_cascades: [],
+  };
+  assert.deepEqual(await linesFor(tables, WEEK48), [["Rolled three weeks", "2026-11-25", "2026-12-17"]]);
+  assert.deepEqual(await linesFor(tables, WEEK49), [["Rolled three weeks", "2026-12-02", "2026-12-17"]], "two hops in Week 49 = one line, on the day it first left");
+  assert.deepEqual(await linesFor(tables, WEEK50), [["Rolled three weeks", "2026-12-09", "2026-12-17"]]);
+  assert.deepEqual(await linesFor(tables, WEEK51), [], "due in Week 51 now");
+  // Mixed sources: an older (pre-080) cascade record for the first hop, the move log for the rest.
+  const mixed = { ...tables, task_due_moves: tables.task_due_moves.slice(1), task_date_cascades: [{ id: "c310", user_id: USER, root_task_id: id(310), root_old_due_at: endOf("2026-11-25"), root_new_due_at: endOf("2026-12-02"), created_at: at("2026-11-24", "10:00") }] };
+  assert.deepEqual(await linesFor(mixed, WEEK48), [["Rolled three weeks", "2026-11-25", "2026-12-17"]]);
+  assert.deepEqual(await linesFor(mixed, WEEK49), [["Rolled three weeks", "2026-12-02", "2026-12-17"]]);
+});
+
+await test("fr2 moved back in the same week = not drawn there (Mon → Wed → Fri → Mon; and one that came in from Week 48 and was put back on Mon), still drawn in the week it left", async () => {
+  const lib = need(history, "week-history");
+  const loop = [rec(320, "2026-11-30", "2026-12-02", at("2026-11-29"), "due_move"), rec(320, "2026-12-02", "2026-12-04", at("2026-12-01"), "due_move"), rec(320, "2026-12-04", "2026-11-30", at("2026-12-03"), "due_move")];
+  assert.deepEqual(lib.movedInWeek(loop, new Map([[id(320), endOf("2026-11-30")]]), WEEK49), [], "due Mon again: no line on Mon, Wed or Fri");
+  const cameIn = [rec(321, "2026-11-27", "2026-11-30", at("2026-11-26"), "due_move"), rec(321, "2026-11-30", "2026-12-02", at("2026-11-30"), "due_move"), rec(321, "2026-12-02", "2026-11-30", at("2026-12-01"), "due_move")];
+  const now = new Map([[id(321), endOf("2026-11-30")]]);
+  assert.deepEqual(lib.movedInWeek(cameIn, now, WEEK49), [], "Week 49: back on Mon 30 Nov");
+  assert.deepEqual(lib.movedInWeek(cameIn, now, WEEK48).map((p) => [p.from_date, p.to_date]), [["2026-11-27", "2026-11-30"]], "Week 48: it did leave Fri 27 Nov");
+  // Two records at the same instant (pre-fix 080 stamped both moves of one transaction alike): the earlier old due wins the tie, as before.
+  const tie = [rec(322, "2026-12-02", "2026-11-30", at("2026-12-01"), "due_move"), rec(322, "2026-11-30", "2026-12-02", at("2026-12-01"), "due_move")];
+  assert.equal(lib.movedInWeek(tie, new Map([[id(322), endOf("2026-12-04")]]), WEEK49)[0]?.from_date, "2026-11-30");
+});
+
+await test("fr2 two moves in one transaction: records apart only in microseconds (as PostgREST sends clock_timestamp) keep their order; Wed → Mon → Wed is not drawn, Wed → Mon → Fri is on Wed", () => {
+  const lib = need(history, "week-history");
+  assert.equal(lib.recordTimeMicros("2026-12-01T17:00:00.123456+00:00") - lib.recordTimeMicros("2026-12-01T17:00:00.123455+00:00"), 1);
+  assert.equal(lib.recordTimeMicros("2026-12-01T17:00:00.1+00:00"), Date.parse("2026-12-01T17:00:00.100Z") * 1000);
+  assert.equal(lib.recordTimeMicros("2026-12-01T17:00:00Z"), Date.parse("2026-12-01T17:00:00Z") * 1000);
+  const t1 = "2026-12-01T17:00:00.123401+00:00";
+  const t2 = "2026-12-01T17:00:00.123987+00:00"; // same millisecond
+  const back = [{ task_id: id(330), old_due_at: endOf("2026-11-30"), new_due_at: endOf("2026-12-02"), at: t2, source: "due_move" }, { task_id: id(330), old_due_at: endOf("2026-12-02"), new_due_at: endOf("2026-11-30"), at: t1, source: "due_move" }];
+  assert.deepEqual(lib.movedInWeek(back, new Map([[id(330), endOf("2026-12-02")]]), WEEK49), [], "Wed → Mon → Wed in one transaction: back on Wed");
+  const on = [{ ...back[0], new_due_at: endOf("2026-12-04") }, back[1]];
+  assert.deepEqual(lib.movedInWeek(on, new Map([[id(330), endOf("2026-12-04")]]), WEEK49).map((p) => [p.from_date, p.to_date]), [["2026-12-02", "2026-12-04"]]);
+});
+
+await test("fr2 migration 080: moved_at defaults to clock_timestamp() (also on a log an earlier draft made); the trigger function runs with lock_timeout 1s, guard kept", () => {
+  const sql = read("supabase/migrations/080_task_due_moves.sql");
+  assert.match(sql, /moved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp\(\),/);
+  assert.doesNotMatch(sql, /DEFAULT now\(\)/);
+  assert.match(sql, /ALTER TABLE task_due_moves ALTER COLUMN moved_at SET DEFAULT clock_timestamp\(\);/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION task_due_moves_record\(\)\s+RETURNS trigger\s+LANGUAGE plpgsql\s+SECURITY DEFINER\s+SET search_path = public, pg_temp\s+SET lock_timeout = '1s'\s+AS \$\$/);
+  assert.match(sql, /EXCEPTION WHEN OTHERS THEN\s+RAISE WARNING 'task_due_moves: due-date move of task % not recorded \(SQLSTATE %\)'/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

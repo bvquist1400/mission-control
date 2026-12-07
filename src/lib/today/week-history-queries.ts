@@ -47,8 +47,6 @@ function chunks<T>(items: ReadonlyArray<T>, size: number): T[][] {
   return out;
 }
 
-type Bounds = { kind: 'week'; start: Date; end: Date } | { kind: 'tasks'; ids: string[] };
-
 // A narrow view of the PostgREST builder the paged reads chain.
 interface PageQuery {
   eq(column: string, value: unknown): PageQuery;
@@ -100,33 +98,28 @@ async function readMoveLog(supabase: SupabaseClient, userId: string, apply: (que
   }
 }
 
-/** The move log (080), the cascade log (061/062: the edited task and each task it moved) and the unblock record (067), within the bounds. */
-async function readLogRecords(supabase: SupabaseClient, userId: string, bounds: Bounds): Promise<DueChangeRecord[]> {
-  const records: DueChangeRecord[] = [];
-  const groups = bounds.kind === 'week' ? [null] : chunks(bounds.ids, ID_CHUNK);
-  for (const ids of groups) {
-    const within = (column: string, idColumn: string) => (query: PageQuery) =>
-      ids ? query.in(idColumn, ids) : query.gte(column, (bounds as { start: Date }).start.toISOString()).lte(column, (bounds as { end: Date }).end.toISOString());
-    const [logged, moves, roots, unblocks] = await Promise.all([
-      readMoveLog(supabase, userId, within('old_due_at', 'task_id')),
-      readAll(supabase, 'task_date_cascade_moves', 'id, task_id, old_due_at, new_due_at, created_at', userId, within('old_due_at', 'task_id')),
-      readAll(supabase, 'task_date_cascades', 'id, root_task_id, root_old_due_at, root_new_due_at, created_at', userId, (query) =>
-        within('root_old_due_at', 'root_task_id')(query.not('root_old_due_at', 'is', null))
-      ),
-      readAll(supabase, 'task_unblocks', 'id, task_id, prior_due_at, new_due_at, unblocked_at', userId, (query) =>
-        within('prior_due_at', 'task_id')(query.eq('due_changed', true).not('prior_due_at', 'is', null))
-      ),
-    ]);
-    records.push(...logged);
-    for (const row of moves) {
-      records.push({ task_id: String(row.task_id), old_due_at: text(row.old_due_at), new_due_at: text(row.new_due_at), at: String(row.created_at), source: 'cascade_move' });
-    }
-    for (const row of roots) {
-      records.push({ task_id: String(row.root_task_id), old_due_at: text(row.root_old_due_at), new_due_at: text(row.root_new_due_at), at: String(row.created_at), source: 'cascade_root' });
-    }
-    for (const row of unblocks) {
-      records.push({ task_id: String(row.task_id), old_due_at: text(row.prior_due_at), new_due_at: text(row.new_due_at), at: String(row.unblocked_at), source: 'unblock' });
-    }
+/** The move log (080), the cascade log (061/062: the edited task and each task it moved) and the unblock record (067) whose old due is within the week's bounds. */
+async function readLogRecords(supabase: SupabaseClient, userId: string, bounds: { start: Date; end: Date }): Promise<DueChangeRecord[]> {
+  const within = (column: string) => (query: PageQuery) => query.gte(column, bounds.start.toISOString()).lte(column, bounds.end.toISOString());
+  const [logged, moves, roots, unblocks] = await Promise.all([
+    readMoveLog(supabase, userId, within('old_due_at')),
+    readAll(supabase, 'task_date_cascade_moves', 'id, task_id, old_due_at, new_due_at, created_at', userId, within('old_due_at')),
+    readAll(supabase, 'task_date_cascades', 'id, root_task_id, root_old_due_at, root_new_due_at, created_at', userId, (query) =>
+      within('root_old_due_at')(query.not('root_old_due_at', 'is', null))
+    ),
+    readAll(supabase, 'task_unblocks', 'id, task_id, prior_due_at, new_due_at, unblocked_at', userId, (query) =>
+      within('prior_due_at')(query.eq('due_changed', true).not('prior_due_at', 'is', null))
+    ),
+  ]);
+  const records: DueChangeRecord[] = [...logged];
+  for (const row of moves) {
+    records.push({ task_id: String(row.task_id), old_due_at: text(row.old_due_at), new_due_at: text(row.new_due_at), at: String(row.created_at), source: 'cascade_move' });
+  }
+  for (const row of roots) {
+    records.push({ task_id: String(row.root_task_id), old_due_at: text(row.root_old_due_at), new_due_at: text(row.root_new_due_at), at: String(row.created_at), source: 'cascade_root' });
+  }
+  for (const row of unblocks) {
+    records.push({ task_id: String(row.task_id), old_due_at: text(row.prior_due_at), new_due_at: text(row.new_due_at), at: String(row.unblocked_at), source: 'unblock' });
   }
   return records;
 }
@@ -149,9 +142,10 @@ async function readTasks(supabase: SupabaseClient, userId: string, ids: string[]
 }
 
 /**
- * Moved tasks of the week (see `movedInWeek`): records whose old due day is in
- * the week name the candidates; all records of those tasks decide each one's
- * earliest (original) day; the tasks as they are now give where they are due.
+ * Moved tasks of the week (see `movedInWeek`): the records whose old due day
+ * is in the week (each task's earliest of them gives its line; records of
+ * other weeks can't change it, so they are not read), and the tasks as they
+ * are now for where they are due.
  */
 export async function queryWeekMovedTasks(
   supabase: SupabaseClient,
@@ -160,15 +154,12 @@ export async function queryWeekMovedTasks(
   scope: TaskScope = 'all'
 ): Promise<MovedTask[]> {
   const { start, end } = weekBoundsOf(weekStart);
-  const [weekLog, brief] = await Promise.all([readLogRecords(supabase, userId, { kind: 'week', start, end }), readBriefRecords(supabase, userId)]);
+  const [weekLog, brief] = await Promise.all([readLogRecords(supabase, userId, { start, end }), readBriefRecords(supabase, userId)]);
   const candidates = candidateTaskIds([...weekLog, ...brief], weekStart);
   if (candidates.length === 0) return [];
-  const [allLog, tasks] = await Promise.all([
-    readLogRecords(supabase, userId, { kind: 'tasks', ids: candidates }),
-    readTasks(supabase, userId, candidates, scope),
-  ]);
+  const tasks = await readTasks(supabase, userId, candidates, scope);
   const candidateSet = new Set(candidates);
-  const records = dedupeDueChanges([...allLog, ...brief.filter((record) => candidateSet.has(record.task_id))]);
+  const records = dedupeDueChanges([...weekLog, ...brief.filter((record) => candidateSet.has(record.task_id))]);
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const currentDue = new Map(tasks.map((task) => [task.id, task.due_at ?? null]));
   return movedInWeek(records, currentDue, weekStart).flatMap((placement) => {

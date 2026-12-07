@@ -9,8 +9,10 @@
 --
 -- 1. task_due_moves: an append-only log, one row per change of tasks.due_at:
 --    the task, its owner, the due date before and after (either may be NULL:
---    a first date or a cleared one), when (now(): the writing transaction's
---    start) and a cheap source label. Rows are written only by the trigger
+--    a first date or a cleared one), when (clock_timestamp(): the moment of
+--    the change itself, not the transaction's start, so two moves of one task
+--    in one transaction keep their order; fix round 2) and a cheap source
+--    label. Rows are written only by the trigger
 --    below. Owner SELECT; nobody inserts, updates or deletes through the API
 --    (policies refuse, and the API roles get SELECT only). The foreign key to
 --    tasks is ON DELETE CASCADE, like every other per-task record, so a deleted
@@ -28,7 +30,11 @@
 --    older copy, so no writer had to change.
 --    It never blocks or fails a task update: the insert runs in its own
 --    exception block (a failure is a WARNING with the task id and SQLSTATE,
---    no row, and the task update goes on). SECURITY DEFINER with a fixed
+--    no row, and the task update goes on), and the function runs with
+--    lock_timeout 1s, so a lock held on the log (e.g. someone rolling 080
+--    back) makes the insert give up after a second with 55P03, caught as
+--    that WARNING, instead of the task update waiting until its statement
+--    timeout cancels it (fix round 2). SECURITY DEFINER with a fixed
 --    search_path, so the API roles need no write rights on the log.
 --    Source (informational only): 'database' when another trigger or
 --    database function made the change from inside a trigger (e.g. 067's
@@ -52,9 +58,13 @@ CREATE TABLE IF NOT EXISTS task_due_moves (
   task_id UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   old_due_at TIMESTAMPTZ,
   new_due_at TIMESTAMPTZ,
-  moved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  moved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   source TEXT NOT NULL DEFAULT 'sql'
 );
+
+-- A copy of the log made by an earlier draft of this file (now()) gets the
+-- clock default too; no-op otherwise.
+ALTER TABLE task_due_moves ALTER COLUMN moved_at SET DEFAULT clock_timestamp();
 
 COMMENT ON TABLE task_due_moves IS
   '080: one row per change of tasks.due_at (old/new, when, source), written only by trg_tasks_due_moves; append-only, owner SELECT.';
@@ -87,6 +97,7 @@ RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
+SET lock_timeout = '1s'
 AS $$
 DECLARE
   v_source TEXT := 'sql';
@@ -113,7 +124,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION task_due_moves_record() IS
-  '080: logs a tasks.due_at change into task_due_moves; never raises (a failed insert is a WARNING and the update goes on).';
+  '080: logs a tasks.due_at change into task_due_moves; never raises (a failed insert, or a lock on the log held over 1s, is a WARNING and the update goes on).';
 
 REVOKE ALL ON FUNCTION task_due_moves_record() FROM PUBLIC, anon, authenticated, service_role;
 

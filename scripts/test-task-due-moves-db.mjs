@@ -24,13 +24,20 @@
 //         due set (cascade:false + cascade_quiet) and a cascade (root + the
 //         task it moved, logged once on read though the cascade log also has
 //         it) all show as Moved in queryWeekHistory under the user's session.
+// Fix round 2 (Brent 12/7, "Yes, once per week"): moved_at is
+//         clock_timestamp(), so two moves of one task in one transaction keep
+//         their order (and one moved back inside one transaction isn't drawn);
+//         the trigger function's lock_timeout 1s turns a lock held on the log
+//         into a caught WARNING (55P03) while the task update still saves; a
+//         task rolled forward week to week shows one line in each week it
+//         left (the Opus repro and a three-week roll, through the real PATCH).
 // Each test reports and the run continues; throwaway users are deleted at the end.
 // DUE_MOVES_TEST_BEFORE=1 takes 080 off and skips Part 1, to show the rule
 // tests failing on a database without 080 (fail-before-fix); 080 is put back
 // at the end of that run.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
@@ -168,6 +175,8 @@ try {
       const trig = psql(`SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'trg_tasks_due_moves';`);
       assert.match(trig, /AFTER UPDATE OF due_at ON public\.tasks FOR EACH ROW WHEN \(\(old\.due_at IS DISTINCT FROM new\.due_at\)\) EXECUTE FUNCTION task_due_moves_record\(\)/);
       assert.equal(psql(`SELECT prosecdef FROM pg_proc WHERE proname = 'task_due_moves_record';`), "t");
+      assert.equal(psql(`SELECT array_to_string(proconfig, ',') FROM pg_proc WHERE proname = 'task_due_moves_record';`), "search_path=public, pg_temp,lock_timeout=1s", "fr2: lock_timeout 1s on the trigger function");
+      assert.equal(psql(`SELECT column_default FROM information_schema.columns WHERE table_name = 'task_due_moves' AND column_name = 'moved_at';`), "clock_timestamp()", "fr2: moved_at is the moment of the change");
     });
 
     await test("080: no backfill (an empty log after apply, though tasks with due dates exist); rollback drops all three; re-apply works", () => {
@@ -267,6 +276,43 @@ try {
     assert.deepEqual(moves(t), [[endOf("2026-12-01"), endOf("2026-12-02"), "sql"]]);
   });
 
+  await test("fr2: two moves of one task in one transaction get their own times, in the order they happened (clock_timestamp, not the transaction start)", () => {
+    const t = makeTask(userA, { due_at: endOf("2026-12-02") });
+    asUser(userA, `UPDATE tasks SET due_at = ${q(endOf("2026-11-30"))} WHERE id = ${q(t)}; SELECT pg_sleep(0.01); UPDATE tasks SET due_at = ${q(endOf("2026-12-04"))} WHERE id = ${q(t)}`);
+    const rows = json(`SELECT json_agg(json_build_array(to_char(old_due_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), moved_at) ORDER BY moved_at) FROM task_due_moves WHERE task_id = ${q(t)};`);
+    assert.equal(rows.length, 2);
+    assert.ok(Date.parse(rows[0][1]) < Date.parse(rows[1][1]), `distinct, ordered times: ${JSON.stringify(rows)}`);
+    assert.deepEqual(rows.map((row) => row[0]), ["2026-12-03", "2026-12-01"], "Wed (UTC 3 Dec 04:59) first, then Mon (UTC 1 Dec 04:59)");
+  });
+
+  await test("fr2 held-lock probe: with task_due_moves locked by another session, a due UPDATE still saves within ~1s, WARNING 55P03, no row", async () => {
+    const t = makeTask(userA, { due_at: endOf("2026-12-01") });
+    const holder = spawn("docker", ["exec", "-i", dbContainer, "psql", "-U", "postgres", "-d", "postgres", "-q", "-t", "-A"], { stdio: ["pipe", "ignore", "ignore"] });
+    const held = new Promise((resolve) => holder.on("exit", resolve));
+    holder.stdin.end("BEGIN; LOCK TABLE task_due_moves IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;\n");
+    try {
+      let locked = false;
+      for (let i = 0; i < 50 && !locked; i += 1) {
+        locked = psql(`SELECT count(*) FROM pg_locks WHERE relation = 'public.task_due_moves'::regclass AND mode = 'AccessExclusiveLock' AND granted;`) === "1";
+        if (!locked) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.ok(locked, "the other session holds the lock");
+      const started = Date.now();
+      const warn = psqlWithStderr(`SET statement_timeout = '6s'; SET client_min_messages = warning; UPDATE tasks SET due_at = ${q(endOf("2026-12-09"))} WHERE id = ${q(t)};`);
+      const took = Date.now() - started;
+      assert.match(warn, /task_due_moves: due-date move of task [0-9a-f-]{36} not recorded \(SQLSTATE 55P03\)/);
+      assert.ok(took < 4000, `gave up on the lock after ~1s, took ${took} ms`);
+      assert.equal(json(`SELECT to_json(due_at) FROM tasks WHERE id = ${q(t)};`), endOf("2026-12-09").replace("Z", "+00:00"), "the task update saved");
+      // A title-only update never touches the log.
+      asUser(userA, `UPDATE tasks SET title = 'Locked log, renamed' WHERE id = ${q(t)}`);
+    } finally {
+      await held;
+    }
+    assert.deepEqual(moves(t), [], "the move made while the log was locked is not recorded (the agreed trade-off)");
+    asUser(userA, `UPDATE tasks SET due_at = ${q(endOf("2026-12-10"))} WHERE id = ${q(t)}`);
+    assert.equal(moves(t).length, 1, "the log records again once the lock is gone");
+  });
+
   // ── Part 3: RLS and rights ──────────────────────────────────────────────
 
   await test("RLS: the owner reads their own rows; another user reads none; the API roles can't insert, update or delete", async () => {
@@ -316,8 +362,8 @@ try {
     const response = await taskRoute.PATCH(writeInternalAuthContext(request, { supabase: clientA, user: { id: userA }, userId: userA, authSource: "session" }), params({ id }));
     return { status: response.status, body: await response.json() };
   }
-  const movedLines = async (scope = "all") => {
-    const history = await queryWeekHistory(clientA, userA, WEEK, scope);
+  const movedLines = async (week = WEEK, scope = "all") => {
+    const history = await queryWeekHistory(clientA, userA, week, scope);
     assert.deepEqual(history.failed, []);
     return history.moved.map((m) => [m.task.title, m.from_date, m.to_date, m.source]);
   };
@@ -369,6 +415,36 @@ try {
     const lines = await movedLines();
     assert.ok(!lines.some(([title]) => title === "There and back"));
     assert.deepEqual(lines.filter(([title]) => title === "Chain"), [["Chain", "2026-11-30", "2026-12-11", "due_move"]]);
+  });
+
+  await test("fr2 route (Opus repro): Fri 27 Nov → Mon 30 Nov → Mon 7 Dec by two PATCHes: Week 48 and Week 49 each draw one line, both to 7 Dec; Week 50 none", async () => {
+    const t = makeTask(userA, { title: "Rolled forward", due_at: endOf("2026-11-27") });
+    assert.equal((await patch(t, { due_at: endOf("2026-11-30") })).status, 200);
+    assert.equal((await patch(t, { due_at: endOf("2026-12-07") })).status, 200);
+    const pick = async (week) => (await movedLines(week)).filter(([title]) => title === "Rolled forward");
+    assert.deepEqual(await pick("2026-11-23"), [["Rolled forward", "2026-11-27", "2026-12-07", "due_move"]]);
+    assert.deepEqual(await pick(WEEK), [["Rolled forward", "2026-11-30", "2026-12-07", "due_move"]]);
+    assert.deepEqual(await pick("2026-12-07"), []);
+  });
+
+  await test("fr2 route: a three-week roll (Wed 25 Nov → Wed 2 Dec → Fri 4 Dec → Wed 9 Dec → Thu 17 Dec) draws one line in each of Weeks 48, 49 (Wed, not Fri) and 50, all to 17 Dec", async () => {
+    const t = makeTask(userA, { title: "Three-week roll", due_at: endOf("2026-11-25") });
+    for (const date of ["2026-12-02", "2026-12-04", "2026-12-09", "2026-12-17"]) assert.equal((await patch(t, { due_at: endOf(date) })).status, 200);
+    const pick = async (week) => (await movedLines(week)).filter(([title]) => title === "Three-week roll").map(([, from, to]) => [from, to]);
+    assert.deepEqual(await pick("2026-11-23"), [["2026-11-25", "2026-12-17"]]);
+    assert.deepEqual(await pick(WEEK), [["2026-12-02", "2026-12-17"]]);
+    assert.deepEqual(await pick("2026-12-07"), [["2026-12-09", "2026-12-17"]]);
+    assert.deepEqual(await pick("2026-12-14"), []);
+  });
+
+  await test("fr2: two moves in one transaction are drawn by clock order: Wed → Mon → Fri is one line on Wed (not Mon); Wed → Mon → Wed (moved back) is not drawn", async () => {
+    const order = makeTask(userA, { title: "One transaction", due_at: endOf("2026-12-02") });
+    asUser(userA, `UPDATE tasks SET due_at = ${q(endOf("2026-11-30"))} WHERE id = ${q(order)}; UPDATE tasks SET due_at = ${q(endOf("2026-12-04"))} WHERE id = ${q(order)}`);
+    const back = makeTask(userA, { title: "Back in one transaction", due_at: endOf("2026-12-02") });
+    asUser(userA, `UPDATE tasks SET due_at = ${q(endOf("2026-11-30"))} WHERE id = ${q(back)}; UPDATE tasks SET due_at = ${q(endOf("2026-12-02"))} WHERE id = ${q(back)}`);
+    const lines = await movedLines();
+    assert.deepEqual(lines.filter(([title]) => title === "One transaction"), [["One transaction", "2026-12-02", "2026-12-04", "due_move"]]);
+    assert.deepEqual(lines.filter(([title]) => title === "Back in one transaction"), [], "due Wed again: no line");
   });
 } finally {
   for (const id of users) {

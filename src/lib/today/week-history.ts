@@ -26,8 +26,10 @@ import { mondayOf, parseDayParam } from '@/lib/today/today-day';
  *      log (the edited task and every task it moved), the brief's Tomorrow /
  *      Move (`brief_items.prior_due`) and the unblock record's due change
  *      (`task_unblocks`). An older record that the move log also holds is
- *      dropped (`dedupeDueChanges`). A task appears once, on the EARLIEST due
- *      day those records show for it.
+ *      dropped (`dedupeDueChanges`). A task appears once PER WEEK it was moved
+ *      out of (Brent 12/7, "Yes, once per week"): on the day its earliest move
+ *      out of that week left, so a task rolled forward week to week shows in
+ *      every week it passed through.
  *
  * The current week is unchanged: it shows none of this extra data. Everything
  * here is pure and browser-safe; the reads are in `week-history-queries.ts`.
@@ -108,11 +110,18 @@ export function parseWeekStartParam(raw: string | string[] | null | undefined): 
   return day ? mondayOf(day) : null;
 }
 
-/** The records' earliest change per task (by the record's time; same time: the earlier old due, then the source). */
-export function earliestChangeByTask(records: ReadonlyArray<DueChangeRecord>): Map<string, DueChangeRecord> {
+/**
+ * The records' earliest change per task (by the record's time; same time: the
+ * earlier old due, then the source). With `weekStart`, only records whose old
+ * due day (ET) is in that week count: the task's earliest move OUT OF that week.
+ */
+export function earliestChangeByTask(records: ReadonlyArray<DueChangeRecord>, weekStart?: string): Map<string, DueChangeRecord> {
+  const days = weekStart ? new Set(weekDatesOf(weekStart)) : null;
   const byTask = new Map<string, DueChangeRecord>();
   for (const record of records) {
-    if (!record.task_id || !record.old_due_at || !etDate(record.old_due_at)) continue;
+    if (!record.task_id || !record.old_due_at) continue;
+    const from = etDate(record.old_due_at);
+    if (!from || (days && !days.has(from))) continue;
     const atMs = Date.parse(record.at);
     if (!Number.isFinite(atMs)) continue;
     const current = byTask.get(record.task_id);
@@ -121,8 +130,21 @@ export function earliestChangeByTask(records: ReadonlyArray<DueChangeRecord>): M
   return byTask;
 }
 
+/**
+ * A record time in microseconds since the epoch. The database keeps
+ * microseconds (080's moved_at is clock_timestamp(), so two moves of one task
+ * in one transaction differ only there) and PostgREST sends them
+ * ("…:12.123456+00:00"), but Date.parse keeps milliseconds only.
+ */
+export function recordTimeMicros(at: string): number {
+  const ms = Date.parse(at);
+  if (!Number.isFinite(ms)) return NaN;
+  const fraction = /T\d{2}:\d{2}:\d{2}\.(\d+)/.exec(at)?.[1] ?? '';
+  return ms * 1000 + Number(fraction.slice(3, 6).padEnd(3, '0'));
+}
+
 function compareRecords(a: DueChangeRecord, b: DueChangeRecord): number {
-  const at = Date.parse(a.at) - Date.parse(b.at);
+  const at = recordTimeMicros(a.at) - recordTimeMicros(b.at);
   if (at !== 0) return at;
   const due = Date.parse(a.old_due_at as string) - Date.parse(b.old_due_at as string);
   if (due !== 0) return due;
@@ -130,31 +152,33 @@ function compareRecords(a: DueChangeRecord, b: DueChangeRecord): number {
 }
 
 /**
- * The moved tasks to draw in the week starting `weekStart` (Brent 12/7: "Show
- * the latest move only; a task moved several times appears once on its
- * original day"). A task's original day is the old due date of its EARLIEST
- * record; it is drawn there when that day is in the week and the task is due
- * on another day now (`currentDueById`: its due_at as it is now, null = no
- * date). A task moved back to its original day, or one not in
- * `currentDueById` (deleted, or out of the scope), is not drawn. Sorted by
- * day, then by when it moved.
+ * The moved tasks to draw in the week starting `weekStart`: one Moved line
+ * per task per week it was moved out of (Brent 12/7, "Yes, once per week").
+ * Of the task's records whose OLD due day is in this week, the earliest (by
+ * when it was made) gives the day; the line sits on that day and says where
+ * the task is due now (`currentDueById`: its due_at as it is now, null = no
+ * date). Not per hop: a task moved Mon → Wed → Fri inside one week is one line
+ * on Mon "to <now>". A task rolled forward Fri 27 Nov → Mon 30 Nov → Mon 7 Dec
+ * shows in Week 48 (Fri) and in Week 49 (Mon), both "to Mon 7 Dec". A task
+ * now due on that very day again (moved back), or one not in `currentDueById`
+ * (deleted, or out of the scope), is not drawn. Sorted by day, then by when it
+ * moved.
  */
 export function movedInWeek(
   records: ReadonlyArray<DueChangeRecord>,
   currentDueById: ReadonlyMap<string, string | null>,
   weekStart: string
 ): MovedPlacement[] {
-  const days = new Set(weekDatesOf(weekStart));
   const placed: MovedPlacement[] = [];
-  for (const [taskId, first] of earliestChangeByTask(records)) {
+  for (const [taskId, first] of earliestChangeByTask(records, weekStart)) {
     if (!currentDueById.has(taskId)) continue;
     const from = etDate(first.old_due_at);
-    if (!from || !days.has(from)) continue;
+    if (!from) continue;
     const to = etDate(currentDueById.get(taskId) ?? null);
     if (to === from) continue;
     placed.push({ task_id: taskId, from_date: from, to_date: to, moved_at: first.at, source: first.source });
   }
-  return placed.sort((a, b) => (a.from_date === b.from_date ? Date.parse(a.moved_at) - Date.parse(b.moved_at) : a.from_date < b.from_date ? -1 : 1));
+  return placed.sort((a, b) => (a.from_date === b.from_date ? recordTimeMicros(a.moved_at) - recordTimeMicros(b.moved_at) : a.from_date < b.from_date ? -1 : 1));
 }
 
 /** The task ids of records whose old due date falls in the week (the candidates `movedInWeek` may draw). */
