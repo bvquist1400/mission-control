@@ -431,6 +431,8 @@ export interface TaskWithImplementation extends Task {
   checklist_rows?: Array<Pick<TaskChecklistItem, 'is_done' | 'unit_count'>>;
   /** Today page reads only (Break into tasks, 066): an umbrella's step tasks; its progress counts them. */
   step_tasks?: Array<{ id: string; title?: string; status: TaskStatus }>;
+  /** Today's done reads only (`queryWeekDoneTasks`): when the task last became Done (task_status_transitions); null = unknown, its line sits on its due day. */
+  finished_at?: string | null;
 }
 
 // Allowed fields for task updates via API

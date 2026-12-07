@@ -8,6 +8,7 @@ import { queryWeekDoneTasks, queryWeekMissedTasks } from '@/lib/today/queries';
 import {
   briefPriorDueRecords,
   candidateTaskIds,
+  dedupeDueChanges,
   movedInWeek,
   type DueChangeRecord,
   type MovedPlacement,
@@ -80,14 +81,34 @@ async function readAll(
 
 const text = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
-/** The cascade log (061/062: the edited task and each task it moved) and the unblock record (067), within the bounds. */
+/** 080's move log not there yet (the app deployed before the migration): read as no rows, the older records still count. */
+function isMissingMoveLog(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = String((error as { code?: unknown }).code ?? '');
+  const message = String((error as { message?: unknown }).message ?? '');
+  return code === '42P01' || ((code === 'PGRST205' || code === 'PGRST200' || message.includes('does not exist')) && message.includes('task_due_moves'));
+}
+
+/** The move log (080: every due-date change since it was applied), within the bounds; none before 080. */
+async function readMoveLog(supabase: SupabaseClient, userId: string, apply: (query: PageQuery) => PageQuery): Promise<DueChangeRecord[]> {
+  try {
+    const rows = await readAll(supabase, 'task_due_moves', 'id, task_id, old_due_at, new_due_at, moved_at', userId, (query) => apply(query.not('old_due_at', 'is', null)));
+    return rows.map((row) => ({ task_id: String(row.task_id), old_due_at: text(row.old_due_at), new_due_at: text(row.new_due_at), at: String(row.moved_at), source: 'due_move' as const }));
+  } catch (error) {
+    if (isMissingMoveLog(error)) return [];
+    throw error;
+  }
+}
+
+/** The move log (080), the cascade log (061/062: the edited task and each task it moved) and the unblock record (067), within the bounds. */
 async function readLogRecords(supabase: SupabaseClient, userId: string, bounds: Bounds): Promise<DueChangeRecord[]> {
   const records: DueChangeRecord[] = [];
   const groups = bounds.kind === 'week' ? [null] : chunks(bounds.ids, ID_CHUNK);
   for (const ids of groups) {
     const within = (column: string, idColumn: string) => (query: PageQuery) =>
       ids ? query.in(idColumn, ids) : query.gte(column, (bounds as { start: Date }).start.toISOString()).lte(column, (bounds as { end: Date }).end.toISOString());
-    const [moves, roots, unblocks] = await Promise.all([
+    const [logged, moves, roots, unblocks] = await Promise.all([
+      readMoveLog(supabase, userId, within('old_due_at', 'task_id')),
       readAll(supabase, 'task_date_cascade_moves', 'id, task_id, old_due_at, new_due_at, created_at', userId, within('old_due_at', 'task_id')),
       readAll(supabase, 'task_date_cascades', 'id, root_task_id, root_old_due_at, root_new_due_at, created_at', userId, (query) =>
         within('root_old_due_at', 'root_task_id')(query.not('root_old_due_at', 'is', null))
@@ -96,6 +117,7 @@ async function readLogRecords(supabase: SupabaseClient, userId: string, bounds: 
         within('prior_due_at', 'task_id')(query.eq('due_changed', true).not('prior_due_at', 'is', null))
       ),
     ]);
+    records.push(...logged);
     for (const row of moves) {
       records.push({ task_id: String(row.task_id), old_due_at: text(row.old_due_at), new_due_at: text(row.new_due_at), at: String(row.created_at), source: 'cascade_move' });
     }
@@ -146,7 +168,7 @@ export async function queryWeekMovedTasks(
     readTasks(supabase, userId, candidates, scope),
   ]);
   const candidateSet = new Set(candidates);
-  const records = [...allLog, ...brief.filter((record) => candidateSet.has(record.task_id))];
+  const records = dedupeDueChanges([...allLog, ...brief.filter((record) => candidateSet.has(record.task_id))]);
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const currentDue = new Map(tasks.map((task) => [task.id, task.due_at ?? null]));
   return movedInWeek(records, currentDue, weekStart).flatMap((placement) => {

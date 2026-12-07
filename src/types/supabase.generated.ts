@@ -3397,6 +3397,45 @@ export type Database = {
           },
         ]
       }
+      task_due_moves: {
+        Row: {
+          id: string
+          moved_at: string
+          new_due_at: string | null
+          old_due_at: string | null
+          source: string
+          task_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          id?: string
+          moved_at?: string
+          new_due_at?: string | null
+          old_due_at?: string | null
+          source?: string
+          task_id: string
+          user_id: string
+        }
+        Update: {
+          id?: string
+          moved_at?: string
+          new_due_at?: string | null
+          old_due_at?: string | null
+          source?: string
+          task_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "task_due_moves_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       task_status_transitions: {
         Row: {
           created_at: string

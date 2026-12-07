@@ -80,6 +80,7 @@ import {
 } from "@/lib/today/today-day";
 import { DayList, type DayRowModel } from "@/components/today/sections/DayList";
 import { HISTORY_COPY_LIMIT, missedCopyLabel, movedCopyLabel, movedToText, weekHistoryDays } from "@/lib/today/week-history";
+import { doneDayOf } from "@/lib/today/done-day";
 import type { WeekHistory } from "@/lib/today/week-history-queries";
 import {
   boardStepsId,
@@ -127,7 +128,7 @@ const BLOCKED_REASON_WORDS: Record<string, string> = {
 interface WeekBoardProps {
   weekBoardTasks: TaskWithImplementation[];
   waitingTasks: TaskWithImplementation[];
-  /** Done tasks due this week (Mon–Sun): the struck-through lines and the "n done" counts. */
+  /** Done tasks finished this week (Mon–Sun), else due this week when the finish time is unknown: the struck-through lines and the "n done" counts. */
   doneTasks: TaskWithImplementation[];
   needsReviewCount: number;
   syncedTaskIds: string[];
@@ -420,7 +421,8 @@ export function WeekBoard({
   for (const list of singlesByDate.values()) list.sort(compareDueThenPriority);
   const doneByDate = new Map<string, WeekBoardTaskData[]>(weekDates.map((date) => [date, []]));
   for (const task of weekDone) {
-    const date = etDate(task.due_at);
+    // The day it was finished, else its due day (Brent 12/7, "Yes, day finished"; done-day.ts).
+    const date = doneDayOf(task);
     if (date && doneByDate.has(date)) doneByDate.get(date)!.push(toData(task));
   }
 
@@ -661,8 +663,8 @@ export function WeekBoard({
       onOptimistic: () => {
         setTasks((prev) => prev.filter((item) => item.id !== taskId));
         setWaiting((prev) => prev.filter((item) => item.id !== taskId));
-        // Shown struck through on its day at once (the refresh brings the same row).
-        setDone((prev) => (prev.some((item) => item.id === taskId) ? prev : [...prev, { ...task, status: "Done" }]));
+        // Shown struck through at once on today, the day it was finished (the refresh brings the same row and day).
+        setDone((prev) => (prev.some((item) => item.id === taskId) ? prev : [...prev, { ...task, status: "Done", finished_at: new Date().toISOString() }]));
       },
       onRollback: restore,
       onUndo: restore,

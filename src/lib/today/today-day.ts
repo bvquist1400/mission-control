@@ -19,6 +19,7 @@
  */
 import { dayOfRange, etDate, isPastDue, rangeOf, type RangeDay, type RangeTaskInput } from '../task-range';
 import { addDateOnlyDays } from './week-board';
+import { doneDayOf } from './done-day';
 import { dueTimeText, weekdayOf, type MoveChoice } from './today-board';
 
 export const DAY_PARAM = 'day';
@@ -125,6 +126,8 @@ export interface DayTaskLike extends RangeTaskInput {
   start_at?: string | null;
   priority_score?: number | null;
   title?: string | null;
+  /** A done task's finish time (Today's done read); its line sits on that day, else its due day. */
+  finished_at?: string | null;
 }
 
 export interface DayGroups<T> {
@@ -173,7 +176,8 @@ export function groupDayList<T extends DayTaskLike>(input: {
     if (runsThrough(task, input.day)) running.push(task);
     else if (etDate(task.due_at) === input.day) due.push(task);
   }
-  const done = input.done.filter((task) => !seen.has(task.id) && etDate(task.due_at) === input.day);
+  // A done task on the day it was finished, else its due day (Brent 12/7; done-day.ts).
+  const done = input.done.filter((task) => !seen.has(task.id) && doneDayOf(task) === input.day);
   due.sort(compareDue);
   running.sort(compareDue);
   done.sort(compareDue);

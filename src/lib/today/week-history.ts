@@ -9,29 +9,32 @@ import { mondayOf, parseDayParam } from '@/lib/today/today-day';
  * tasks from the server; any other week now loads the same story on demand
  * from `GET /api/today/week-history`:
  *
- *   1. Done: Done tasks due that week, drawn as the current week's done lines,
- *      on the same day the current week uses: the task's DUE day (ET), not the
- *      day it was finished (see `queryWeekDoneTasks`).
+ *   1. Done: Done tasks of that week, drawn as the current week's done lines,
+ *      on the same day the current week uses (Brent 12/7, "Yes, day
+ *      finished"): the ET day the task was FINISHED, else its due day when the
+ *      finish time is unknown (`queryWeekDoneTasks`, `done-day.ts`).
  *   2. Late: the faded late copies keep working (they come from the open tasks
  *      the board already loads; nothing new here).
  *   3. Missed: Missed tasks (recurring occurrences that were never done) due
  *      that week, a faded "Missed" line on their due day.
  *   4. Moved: tasks that were due on a day of that week and whose due date was
  *      moved since, a faded "Moved" line on that day saying where the task is
- *      due now. Read from the date-change records Baseline already keeps (no
- *      new table): the cascade log (the edited task and every task it moved),
- *      the brief's Tomorrow / Move (`brief_items.prior_due`) and the unblock
- *      record's due change (`task_unblocks`). A task appears once, on the
- *      EARLIEST due day those records show for it. Plain due-date edits that
- *      moved nothing else leave no record, so they can't show (see the build
- *      handoff for the exact list).
+ *      due now. Read from the due-date move log (`task_due_moves`, migration
+ *      080: a trigger records EVERY due-date change, whatever path made it,
+ *      from the day 080 is applied; Brent 12/7, "Yes, record moves") and, for
+ *      moves made before it, the records Baseline already kept: the cascade
+ *      log (the edited task and every task it moved), the brief's Tomorrow /
+ *      Move (`brief_items.prior_due`) and the unblock record's due change
+ *      (`task_unblocks`). An older record that the move log also holds is
+ *      dropped (`dedupeDueChanges`). A task appears once, on the EARLIEST due
+ *      day those records show for it.
  *
  * The current week is unchanged: it shows none of this extra data. Everything
  * here is pure and browser-safe; the reads are in `week-history-queries.ts`.
  */
 
 /** Where a date-change record comes from. */
-export type DueChangeSource = 'cascade_root' | 'cascade_move' | 'brief' | 'unblock';
+export type DueChangeSource = 'due_move' | 'cascade_root' | 'cascade_move' | 'brief' | 'unblock';
 
 /** One recorded due-date change of a task: it was due `old_due_at` until `at`. */
 export interface DueChangeRecord {
@@ -52,7 +55,47 @@ export interface MovedPlacement {
   source: DueChangeSource;
 }
 
-const SOURCE_ORDER: Record<DueChangeSource, number> = { cascade_root: 0, cascade_move: 1, brief: 2, unblock: 3 };
+const SOURCE_ORDER: Record<DueChangeSource, number> = { due_move: 0, cascade_root: 1, cascade_move: 2, brief: 3, unblock: 4 };
+
+/** How far apart (ms) an older record and the move log's row for the same change can be timed (separate requests of one save). */
+export const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
+
+const sameInstant = (a: string | null, b: string | null): boolean => {
+  if (a === null || b === null) return a === b;
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  return Number.isFinite(aMs) && aMs === bMs;
+};
+
+/**
+ * The records with each older record (cascade log, brief, unblock) dropped
+ * when the move log (080, source 'due_move') holds the same change: same
+ * task, same old and new due instant, timed within DUPLICATE_WINDOW_MS. The
+ * trigger logs every due change, so after 080 a cascade, brief or unblock
+ * move is recorded twice; the move log's row is kept (it is the one every
+ * path writes). Duplicates could not change a placement (same old due), but
+ * this keeps one record per move.
+ */
+export function dedupeDueChanges(records: ReadonlyArray<DueChangeRecord>): DueChangeRecord[] {
+  const logged = new Map<string, DueChangeRecord[]>();
+  for (const record of records) {
+    if (record.source !== 'due_move') continue;
+    const list = logged.get(record.task_id) ?? [];
+    list.push(record);
+    logged.set(record.task_id, list);
+  }
+  return records.filter((record) => {
+    if (record.source === 'due_move') return true;
+    const atMs = Date.parse(record.at);
+    return !(logged.get(record.task_id) ?? []).some(
+      (row) =>
+        sameInstant(row.old_due_at, record.old_due_at) &&
+        sameInstant(row.new_due_at, record.new_due_at) &&
+        Number.isFinite(atMs) &&
+        Math.abs(Date.parse(row.at) - atMs) <= DUPLICATE_WINDOW_MS
+    );
+  });
+}
 
 /** The seven ET dates of the week starting `weekStart` (Mon–Sun). */
 export function weekDatesOf(weekStart: string): string[] {

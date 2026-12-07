@@ -16,6 +16,8 @@ import {
 } from '@/lib/personal-exclusion';
 import type { TaskWithImplementation } from '@/types/database';
 import { addDateOnlyDays, getDateStartInTimeZone } from '@/lib/today/week-board';
+import { fetchAllPages } from '@/lib/task-dependency-links';
+import { doneInstantOf, finishTimesFromTransitions, type StatusTransitionRow } from '@/lib/today/done-day';
 
 /**
  * Multi-day tasks S2: the Today page's task reads also embed each task's
@@ -239,10 +241,16 @@ export async function queryWeeklyBoardTasks(
 }
 
 /**
- * Today's board (redesign S4): Done tasks due in the shown week (`weekStart` to
- * `weekEnd`, both instants), for the struck-through lines on their day and the
- * folded "n done" line. Read-only and Today-only (no `/api/tasks` view uses it);
- * the weekly board read above stays exactly as it was.
+ * Today's board: the Done tasks whose line sits in the shown week (`weekStart`
+ * to `weekEnd`, both instants), for the struck-through lines on their day and
+ * the folded "n done" line. One read for every week, the current one included
+ * (Brent 12/7, "Yes, day finished"): a task sits on the day it was FINISHED
+ * (its latest move into Done in `task_status_transitions`), else on its due
+ * day (`src/lib/today/done-day.ts` has the rules). So a task finished this
+ * week but due another week is here, and one due this week but finished in
+ * another week is not. Each task comes back with `finished_at` (null = unknown,
+ * placed by its due day). Read-only and Today-only (no `/api/tasks` view uses
+ * it); the weekly board read above stays exactly as it was.
  */
 export async function queryWeekDoneTasks(
   supabase: SupabaseClient,
@@ -252,13 +260,16 @@ export async function queryWeekDoneTasks(
   scope: TaskScope = 'all',
   limit = 200
 ): Promise<TaskWithImplementation[]> {
+  const startIso = weekStart.toISOString();
+  const endIso = weekEnd.toISOString();
+  // 1. Done tasks due in the week (placed here unless they were finished in another week).
   const { data, error } = await supabase
     .from('tasks')
     .select(TASK_WITH_RELATIONS_SELECT)
     .eq('user_id', userId)
     .eq('status', 'Done')
-    .gte('due_at', weekStart.toISOString())
-    .lte('due_at', weekEnd.toISOString())
+    .gte('due_at', startIso)
+    .lte('due_at', endIso)
     .order('due_at', { ascending: true })
     .order('id', { ascending: true })
     .limit(scope === 'all' ? limit : 1000);
@@ -266,11 +277,84 @@ export async function queryWeekDoneTasks(
   if (error) {
     throw error;
   }
+  const dueInWeek = normalizeTaskWithRelationsList((data || []) as Array<Record<string, unknown>>);
 
-  return filterTasksByScope(
-    normalizeTaskWithRelationsList((data || []) as Array<Record<string, unknown>>),
-    scope
-  ).slice(0, limit);
+  // 2. Tasks moved into Done during the week (whatever their due day).
+  const finishedInWeek = await fetchAllPages<{ id: string; task_id: string }>((afterId, pageSize) => {
+    let query = supabase
+      .from('task_status_transitions')
+      .select('id, task_id')
+      .eq('user_id', userId)
+      .eq('to_status', 'Done')
+      .gte('transitioned_at', startIso)
+      .lte('transitioned_at', endIso);
+    if (afterId) query = query.gt('id', afterId);
+    return query.order('id', { ascending: true }).limit(pageSize) as unknown as PromiseLike<{
+      data: Array<{ id: string; task_id: string }> | null;
+      error: unknown;
+    }>;
+  });
+
+  // 3. Every status row of those tasks decides when each was last finished.
+  const dueIds = new Set(dueInWeek.map((task) => task.id));
+  const extraIds = [...new Set(finishedInWeek.map((row) => row.task_id))].filter((id) => !dueIds.has(id));
+  const allIds = [...dueIds, ...extraIds];
+  const transitions: StatusTransitionRow[] = [];
+  for (let index = 0; index < allIds.length; index += DONE_ID_CHUNK) {
+    const ids = allIds.slice(index, index + DONE_ID_CHUNK);
+    const rows = await fetchAllPages<StatusTransitionRow & { id: string }>((afterId, pageSize) => {
+      let query = supabase
+        .from('task_status_transitions')
+        .select('id, task_id, from_status, to_status, transitioned_at')
+        .eq('user_id', userId)
+        .in('task_id', ids);
+      if (afterId) query = query.gt('id', afterId);
+      return query.order('id', { ascending: true }).limit(pageSize) as unknown as PromiseLike<{
+        data: Array<StatusTransitionRow & { id: string }> | null;
+        error: unknown;
+      }>;
+    });
+    transitions.push(...rows);
+  }
+  const finishTimes = finishTimesFromTransitions(transitions);
+
+  // 4. The tasks finished in the week but due elsewhere (or undated), still Done now.
+  const extraTasks: TaskWithImplementation[] = [];
+  for (let index = 0; index < extraIds.length; index += DONE_ID_CHUNK) {
+    const { data: rows, error: extraError } = await supabase
+      .from('tasks')
+      .select(TASK_WITH_RELATIONS_SELECT)
+      .eq('user_id', userId)
+      .eq('status', 'Done')
+      .in('id', extraIds.slice(index, index + DONE_ID_CHUNK));
+    if (extraError) {
+      throw extraError;
+    }
+    extraTasks.push(...normalizeTaskWithRelationsList((rows || []) as Array<Record<string, unknown>>));
+  }
+
+  const startMs = weekStart.getTime();
+  const endMs = weekEnd.getTime();
+  const placed = [...dueInWeek, ...extraTasks]
+    .map((task) => ({ ...task, finished_at: finishTimes.get(task.id) ?? null }))
+    .filter((task) => {
+      const instant = doneInstantOf(task);
+      const ms = instant ? Date.parse(instant) : NaN;
+      return Number.isFinite(ms) && ms >= startMs && ms <= endMs;
+    })
+    .sort(compareDoneLines);
+
+  return filterTasksByScope(placed, scope).slice(0, limit);
+}
+
+const DONE_ID_CHUNK = 100;
+
+/** The done read's order: by due time (undated last), then id, as before. */
+function compareDoneLines(a: TaskWithImplementation, b: TaskWithImplementation): number {
+  const aDue = a.due_at ? Date.parse(a.due_at) : Infinity;
+  const bDue = b.due_at ? Date.parse(b.due_at) : Infinity;
+  if (aDue !== bDue) return aDue < bDue ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 /**

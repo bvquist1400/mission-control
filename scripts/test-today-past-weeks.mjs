@@ -28,6 +28,15 @@
 //   6. Wiring: WeekBoard fetches the history for other weeks only, re-reads
 //      after a refresh, draws the copies after the late copies on weekdays and
 //      the weekend, and the day list uses the same done lines.
+//   7. Fix round 1 (Brent 12/7, "Yes, day finished" and "Yes, record moves"):
+//      done lines sit on the day the task was FINISHED (its latest move into
+//      Done in task_status_transitions), every week including the current one,
+//      else on the due day; a task finished in another week than its due week
+//      shows in the week it was finished; reopened + re-done = the latest Done;
+//      re-done without a row = the due day. Moves: the 080 move log
+//      (task_due_moves) makes plain and bulk moves show as Moved, chains start
+//      at their real first day, the older records it also holds are dropped,
+//      and a database without 080 still reads.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -437,7 +446,7 @@ await test("rendered: a Missed line and a Moved line are faded copies that only 
 // The whole board for the CURRENT week, as Today renders it (Thu 5 Nov 2026, 3 PM ET), compared with the
 // markup origin/main 5d7b223 renders for the same fixture (UPDATE_SNAPSHOT=1 rewrites it, only on purpose).
 const SNAPSHOT = "scripts/fixtures/today-current-week.snapshot.html";
-async function renderCurrentWeek() {
+async function renderCurrentWeek(extraDone = []) {
   const NOW_S4 = new Date("2026-11-05T20:00:00.000Z");
   const WeekBoardMod = need(await load("src/components/today/sections/WeekBoard.tsx"), "WeekBoard");
   const { TaskPanelProvider } = need(await load("src/components/tasks/panel/TaskPanelProvider.tsx"), "TaskPanelProvider");
@@ -458,7 +467,7 @@ async function renderCurrentWeek() {
       day(55, "Range this week", "2026-11-06", { start_at: endOf("2026-11-03") }),
     ],
     waitingTasks: [day(56, "Waiting on Joe", "2026-11-04", { status: "Blocked/Waiting", waiting_on: "Joe" })],
-    doneTasks: [day(57, "Done Monday", "2026-11-02", { status: "Done" }), day(58, "Done today", "2026-11-05", { status: "Done" })],
+    doneTasks: [day(57, "Done Monday", "2026-11-02", { status: "Done" }), day(58, "Done today", "2026-11-05", { status: "Done" }), ...extraDone],
     needsReviewCount: 2, syncedTaskIds: [], updatedAt: NOW_S4.toISOString(), hasError: false, mode: "work", meetings: [], meetingsFailed: false,
   };
   const RealDate = globalThis.Date;
@@ -523,6 +532,270 @@ await test("css: missed / moved lines keep the late copy's look (dashed, faded) 
   assert.match(css, /\.tb-lc\[data-copy="missed"\] \.tb-lc-tag \{\s*color: var\(--tb-behind\);/);
   assert.match(css, /\.tb-lc\[data-copy="moved"\] \.tb-lc-tag \{\s*color: var\(--ink-3\);/);
   assert.match(css, /\.tb-lc-to \{\s*font: 400 12px/);
+});
+
+// ── 7. Fix round 1: done on the day finished; every due-date move recorded ──
+
+const doneDay = await load("src/lib/today/done-day.ts");
+const todayDay = await load("src/lib/today/today-day.ts");
+const tr = (task, toStatus, when, fromStatus = null, n = 0) => ({
+  id: `t${String(task).padStart(3, "0")}-${n}-${when}`, user_id: USER, task_id: id(task), from_status: fromStatus, to_status: toStatus, transitioned_at: when, created_at: when,
+});
+
+await test("done day (pure): the latest move into Done wins; left Done after it = unknown; no row = no entry; the line falls back to the due day", () => {
+  const lib = need(doneDay, "done-day");
+  const times = lib.finishTimesFromTransitions([
+    tr(1, "Done", at("2026-11-25"), "In Progress", 1),
+    tr(1, "Planned", at("2026-11-26"), "Done", 2),
+    tr(1, "Done", at("2026-12-02", "16:00"), "Planned", 3), // reopened then re-done: the latest Done
+    tr(2, "Done", at("2026-12-01"), "Planned", 1),
+    tr(2, "In Progress", at("2026-12-02"), "Done", 2), // re-done since by a path that left no row: unknown
+    tr(3, "In Progress", at("2026-12-01"), "Planned", 1), // never Done
+  ]);
+  assert.equal(times.get(id(1)), new Date(at("2026-12-02", "16:00")).toISOString());
+  assert.equal(times.get(id(2)), null);
+  assert.equal(times.has(id(3)), false);
+  assert.equal(lib.doneDayOf({ due_at: endOf("2026-12-04"), finished_at: at("2026-11-30", "09:00") }), "2026-11-30", "the day it was finished");
+  assert.equal(lib.doneDayOf({ due_at: endOf("2026-12-04"), finished_at: null }), "2026-12-04", "unknown: its due day");
+  assert.equal(lib.doneDayOf({ due_at: endOf("2026-12-04") }), "2026-12-04", "no finish field: its due day");
+  assert.equal(lib.doneDayOf({ due_at: null, finished_at: at("2026-12-01", "23:30") }), "2026-12-01", "ET day (23:30 ET is 04:30 UTC the next day)");
+  assert.equal(lib.doneDayOf({ due_at: null, finished_at: null }), null);
+});
+
+// Week 49 and its neighbours, by finish time.
+const FIN = {
+  tasks: [
+    rawTask(101, "Due Wed, finished Mon", "2026-12-02", { status: "Done" }),
+    rawTask(102, "Due Week 48, finished Tue 1 Dec", "2026-11-27", { status: "Done" }),
+    rawTask(103, "Due Thu, finished Week 50", "2026-12-03", { status: "Done" }),
+    rawTask(104, "Reopened and re-done", "2026-11-20", { status: "Done" }),
+    rawTask(105, "Reopened, still open", "2026-12-01", { status: "Planned" }),
+    rawTask(106, "Done before the log (no row)", "2026-11-30", { status: "Done" }),
+    rawTask(107, "Re-done with no row", "2026-12-04", { status: "Done" }),
+    rawTask(108, "No due date, finished Fri", null, { status: "Done", tags: ["personal"] }),
+    rawTask(109, "Someone else's finished", "2026-12-01", { status: "Done", user_id: OTHER_USER }),
+  ],
+  task_status_transitions: [
+    tr(101, "Done", at("2026-11-30", "10:00"), "In Progress"),
+    tr(102, "Done", at("2026-12-01", "15:00"), "Planned"),
+    tr(103, "Done", at("2026-12-07", "09:00"), "Planned"),
+    tr(104, "Done", at("2026-11-21"), "Planned", 1),
+    tr(104, "In Progress", at("2026-11-24"), "Done", 2),
+    tr(104, "Done", at("2026-12-03", "11:00"), "In Progress", 3),
+    tr(105, "Done", at("2026-12-01", "10:00"), "Planned", 1),
+    tr(105, "Planned", at("2026-12-01", "12:00"), "Done", 2),
+    tr(107, "Done", at("2026-12-01", "10:00"), "Planned", 1),
+    tr(107, "Planned", at("2026-12-02", "10:00"), "Done", 2),
+    tr(108, "Done", at("2026-12-04", "17:00"), "Planned"),
+    { ...tr(109, "Done", at("2026-12-01"), "Planned"), user_id: OTHER_USER },
+  ],
+};
+const bounds = (weekStart) => need(historyQueries, "week-history-queries").weekBoundsOf(weekStart);
+async function doneOf(weekStart, scope = "all", tables = FIN) {
+  const q = need(await load("src/lib/today/queries.ts"), "queries");
+  const fake = fakeClient(tables);
+  const { start, end } = bounds(weekStart);
+  return { rows: await q.queryWeekDoneTasks(fake.client, USER, start, end, scope), calls: fake.calls };
+}
+const placedDays = (rows) => Object.fromEntries(rows.map((task) => [task.title, need(doneDay, "done-day").doneDayOf(task)]));
+
+await test("done read: lines sit on the day finished (incl. cross-week, reopen + re-done), else the due day; reopened-and-open is no line", async () => {
+  const { rows } = await doneOf(WEEK49);
+  assert.deepEqual(placedDays(rows), {
+    "Due Wed, finished Mon": "2026-11-30",
+    "Due Week 48, finished Tue 1 Dec": "2026-12-01",
+    "Reopened and re-done": "2026-12-03",
+    "Done before the log (no row)": "2026-11-30",
+    "Re-done with no row": "2026-12-04",
+    "No due date, finished Fri": "2026-12-04",
+  });
+  const byTitle = new Map(rows.map((task) => [task.title, task]));
+  assert.equal(byTitle.get("Done before the log (no row)").finished_at, null, "fallback: finished_at null");
+  assert.equal(byTitle.get("Re-done with no row").finished_at, null, "left Done after its last Done row: due day");
+  assert.equal(byTitle.get("Due Wed, finished Mon").finished_at, new Date(at("2026-11-30", "10:00")).toISOString());
+  assert.ok(!byTitle.has("Due Thu, finished Week 50"), "finished in Week 50: not a Week 49 line, though due in it");
+  assert.ok(!byTitle.has("Reopened, still open"), "reopened and not done again: not a done line");
+  assert.ok(!byTitle.has("Someone else's finished"));
+});
+
+await test("done read: a task finished in another week than its due week shows in the week it was finished, and only there", async () => {
+  const w48 = (await doneOf("2026-11-23")).rows.map((task) => task.title);
+  assert.ok(!w48.includes("Due Week 48, finished Tue 1 Dec"), "not in its due week");
+  assert.ok(w48.includes("Done before the log (no row)") === false, "due Mon 30 Nov: Week 49");
+  const w50 = (await doneOf("2026-12-07")).rows;
+  assert.deepEqual(placedDays(w50), { "Due Thu, finished Week 50": "2026-12-07" }, "the current week uses the same rule");
+});
+
+await test("done read: Work / Personal / All, and every read (tasks and status rows) filtered by user", async () => {
+  assert.deepEqual(Object.keys(placedDays((await doneOf(WEEK49, "personal")).rows)), ["No due date, finished Fri"]);
+  assert.ok(!Object.keys(placedDays((await doneOf(WEEK49, "work")).rows)).includes("No due date, finished Fri"));
+  const { calls } = await doneOf(WEEK49);
+  assert.ok(calls.some((c) => c.table === "task_status_transitions"), "status rows read");
+  for (const call of calls) assert.ok(call.filters.some(([op, col, val]) => op === "eq" && col === "user_id" && val === USER), `${call.table} filtered by user`);
+  const inWeek = calls.find((c) => c.table === "task_status_transitions" && c.filters.some(([op, col]) => op === "gte" && col === "transitioned_at"));
+  assert.ok(inWeek.filters.some(([op, col, val]) => op === "eq" && col === "to_status" && val === "Done"));
+  assert.equal(inWeek.filters.find(([op, col]) => op === "gte" && col === "transitioned_at")[2], "2026-11-30T05:00:00.000Z");
+  assert.equal(inWeek.filters.find(([op, col]) => op === "lte" && col === "transitioned_at")[2], "2026-12-07T04:59:59.999Z");
+});
+
+await test("day list: a done task is in the list of the day it was finished, not its due day", () => {
+  const lib = need(todayDay, "today-day");
+  const task = rawTask(110, "Due Fri, finished Tue", "2026-12-04", { status: "Done", finished_at: at("2026-12-01", "14:00") });
+  assert.deepEqual(lib.groupDayList({ board: [], overdue: [], done: [task], day: "2026-12-01" }).done.map((t) => t.title), ["Due Fri, finished Tue"]);
+  assert.deepEqual(lib.groupDayList({ board: [], overdue: [], done: [task], day: "2026-12-04" }).done, []);
+  const old = rawTask(111, "No finish time", "2026-12-04", { status: "Done" });
+  assert.deepEqual(lib.groupDayList({ board: [], overdue: [], done: [old], day: "2026-12-04" }).done.map((t) => t.title), ["No finish time"]);
+});
+
+const SNAPSHOT_FINISHED = "scripts/fixtures/today-current-week-finished.snapshot.html";
+await test("rendered: the current week puts done lines on the day finished (Tue for a task due Fri; Wed for one due last week); the rest is unchanged", async () => {
+  const day = (n, title, date, extra) => rawTask(n, title, date, extra);
+  const extra = [
+    day(59, "Finished early", "2026-11-06", { status: "Done", finished_at: at("2026-11-03", "10:00") }),
+    day(60, "Due last week, finished Wed", "2026-10-29", { status: "Done", finished_at: at("2026-11-04", "09:00") }),
+  ];
+  const html = await renderCurrentWeek(extra);
+  if (process.env.UPDATE_SNAPSHOT === "1") fs.writeFileSync(path.join(root, SNAPSHOT_FINISHED), html);
+  // A day: from its header ("Open Tuesday 3 Nov as a list") to the next day's header.
+  const column = (name) => {
+    const at0 = html.indexOf(`aria-label="Open ${name} as a list`);
+    assert.ok(at0 >= 0, `column ${name}`);
+    const next = html.indexOf('aria-label="Open ', at0 + 10);
+    return html.slice(at0, next === -1 ? undefined : next);
+  };
+  assert.match(column("Tuesday 3 Nov"), /Finished early/, "on Tue, the day finished");
+  assert.doesNotMatch(column("Friday 6 Nov"), /Finished early/, "not on Fri, its due day");
+  assert.match(column("Wednesday 4 Nov"), /Due last week, finished Wed/);
+  assert.equal(html, read(SNAPSHOT_FINISHED), "the deliberate snapshot (see the fix-round-1 handoff for the diff against 043c985)");
+});
+
+await test("wiring: the board and the day list place done lines with doneDayOf; Done on a card stamps finished_at now (today's line at once)", () => {
+  const src = read("src/components/today/sections/WeekBoard.tsx");
+  const loop = src.slice(src.indexOf("for (const task of weekDone) {"), src.indexOf("for (const task of weekDone) {") + 300);
+  assert.match(loop, /const date = doneDayOf\(task\);/);
+  assert.match(src, /setDone\(\(prev\) => \(prev\.some\(\(item\) => item\.id === taskId\) \? prev : \[\.\.\.prev, \{ \.\.\.task, status: "Done", finished_at: new Date\(\)\.toISOString\(\) \}\]\)\);/);
+  assert.match(read("src/lib/today/today-day.ts"), /doneDayOf\(task\) === input\.day/);
+  assert.match(read("src/components/today/sections/WeekBoardSection.tsx"), /queryWeekDoneTasks\(supabase, userId, week\.start, week\.end, mode\)/, "the current week uses the one shared read");
+});
+
+// Moves: the 080 log.
+const mv = (n, task, oldDate, newDate, when, extra = {}) => ({
+  id: `dm${String(n).padStart(3, "0")}`, user_id: USER, task_id: id(task), old_due_at: oldDate ? endOf(oldDate) : null, new_due_at: newDate ? endOf(newDate) : null, moved_at: when, source: "authenticated", ...extra,
+});
+const MOVES = {
+  tasks: [
+    rawTask(201, "Plain edit Mon to Thu", "2026-12-03"),
+    rawTask(202, "Bulk A", "2026-12-08"),
+    rawTask(203, "Bulk B", "2026-12-08", { tags: ["personal"] }),
+    rawTask(204, "Bulk C", "2026-12-08"),
+    rawTask(205, "Chain Mon, Tue, Thu", "2026-12-03"),
+    rawTask(206, "Cascade, logged twice", "2026-12-09"),
+    rawTask(207, "Moved and moved back", "2026-12-02"),
+    rawTask(208, "Time only, same day", "2026-12-01"),
+    rawTask(209, "Someone else's move", "2026-12-10", { user_id: OTHER_USER }),
+  ],
+  task_due_moves: [
+    mv(1, 201, "2026-11-30", "2026-12-03", at("2026-11-30", "09:00")),
+    mv(2, 202, "2026-12-01", "2026-12-08", at("2026-12-01", "17:00")),
+    mv(3, 203, "2026-12-01", "2026-12-08", at("2026-12-01", "17:00")),
+    mv(4, 204, "2026-12-02", "2026-12-08", at("2026-12-01", "17:00")),
+    mv(5, 205, "2026-11-30", "2026-12-01", at("2026-11-29")),
+    mv(6, 205, "2026-12-01", "2026-12-03", at("2026-11-30")),
+    mv(7, 206, "2026-12-03", "2026-12-09", at("2026-12-02", "10:00")),
+    mv(8, 207, "2026-12-02", "2026-12-04", at("2026-12-01")),
+    mv(9, 207, "2026-12-04", "2026-12-02", at("2026-12-01", "15:00")),
+    { ...mv(10, 208, null, null, at("2026-12-01")), old_due_at: new Date(at("2026-12-01", "09:00")).toISOString(), new_due_at: endOf("2026-12-01") },
+    mv(11, 209, "2026-12-01", "2026-12-10", at("2026-12-01"), { user_id: OTHER_USER }),
+    mv(12, 201, null, "2026-11-30", at("2026-11-20")), // a first date given to an undated task: not a move
+  ],
+  task_date_cascades: [
+    { id: "c61", user_id: USER, root_task_id: id(206), root_old_due_at: endOf("2026-12-03"), root_new_due_at: endOf("2026-12-09"), created_at: at("2026-12-02", "10:00") },
+  ],
+  task_date_cascade_moves: [],
+  task_unblocks: [],
+  brief_items: [],
+};
+async function movedOf(scope = "all", tables = MOVES) {
+  const fake = fakeClient(tables);
+  const result = await need(historyQueries, "week-history-queries").queryWeekHistory(fake.client, USER, WEEK49, scope);
+  return { result, calls: fake.calls, lines: result.moved.map((m) => [m.task.title, m.from_date, m.to_date, m.source]) };
+}
+
+await test("moved (080 log): a plain edit shows on the day it was moved from, saying where it is due now", async () => {
+  const { lines, result } = await movedOf();
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(lines.filter(([title]) => title === "Plain edit Mon to Thu"), [["Plain edit Mon to Thu", "2026-11-30", "2026-12-03", "due_move"]]);
+});
+
+await test("moved (080 log): a bulk due set shows every task it moved (scope applies)", async () => {
+  const all = (await movedOf()).lines.filter(([title]) => title.startsWith("Bulk"));
+  assert.deepEqual(all, [["Bulk A", "2026-12-01", "2026-12-08", "due_move"], ["Bulk B", "2026-12-01", "2026-12-08", "due_move"], ["Bulk C", "2026-12-02", "2026-12-08", "due_move"]]);
+  assert.deepEqual((await movedOf("work")).lines.filter(([title]) => title.startsWith("Bulk")).map(([title]) => title), ["Bulk A", "Bulk C"]);
+  assert.deepEqual((await movedOf("personal")).lines.map(([title]) => title), ["Bulk B"]);
+});
+
+await test("moved (080 log): a chain starts at its real first day; moved back and same-day time edits are not drawn; another user's never", async () => {
+  const { lines } = await movedOf();
+  const titles = lines.map(([title]) => title);
+  assert.deepEqual(lines.filter(([title]) => title.startsWith("Chain")), [["Chain Mon, Tue, Thu", "2026-11-30", "2026-12-03", "due_move"]], "once, on Mon (not Tue), to Thu");
+  for (const gone of ["Moved and moved back", "Time only, same day", "Someone else's move"]) assert.ok(!titles.includes(gone), gone);
+});
+
+await test("moved: a cascade move logged by both the cascade log and 080 is one record (dedupe on read keeps the move log's)", async () => {
+  const lib = need(history, "week-history");
+  const cascade = { task_id: id(206), old_due_at: endOf("2026-12-03"), new_due_at: endOf("2026-12-09"), at: at("2026-12-02", "10:00"), source: "cascade_root" };
+  const logged = { ...cascade, at: new Date(Date.parse(at("2026-12-02", "10:00")) - 3000).toISOString(), source: "due_move" };
+  const brief = { task_id: id(206), old_due_at: endOf("2026-12-09").replace(".999Z", ".999+00:00"), new_due_at: endOf("2026-12-10"), at: at("2026-12-02", "16:00"), source: "brief" };
+  const briefLogged = { ...brief, old_due_at: endOf("2026-12-09"), source: "due_move" };
+  const older = { ...cascade, at: at("2026-11-20") }; // same pair weeks earlier (before 080): a different move, kept
+  const kept = lib.dedupeDueChanges([cascade, logged, brief, briefLogged, older]);
+  assert.deepEqual(kept.map((r) => [r.source, r.at]), [["due_move", logged.at], ["due_move", briefLogged.at], ["cascade_root", older.at]]);
+  const { lines } = await movedOf();
+  assert.deepEqual(lines.filter(([title]) => title.startsWith("Cascade")), [["Cascade, logged twice", "2026-12-03", "2026-12-09", "due_move"]]);
+});
+
+await test("moved: before 080 is applied (no task_due_moves table) the older records still read and nothing fails", async () => {
+  const fake = fakeClient(W49);
+  const client = {
+    from: (table) =>
+      table === "task_due_moves"
+        ? { select: () => { const err = { code: "PGRST205", message: "Could not find the table 'public.task_due_moves' in the schema cache" }; const q = { eq: () => q, gt: () => q, gte: () => q, lte: () => q, in: () => q, not: () => q, order: () => q, limit: () => Promise.resolve({ data: null, error: err }) }; return q; } }
+        : fake.client.from(table),
+  };
+  const result = await need(historyQueries, "week-history-queries").queryWeekHistory(client, USER, WEEK49, "all");
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(result.moved.map((m) => m.task.title), ["Review the OnCore build", "Dependent step", "Garage shelves"]);
+});
+
+await test("moved: the move log is read by user, by old due in the week (candidates) and by task (their whole history)", async () => {
+  const { calls } = await movedOf();
+  const reads = calls.filter((c) => c.table === "task_due_moves");
+  for (const call of reads) {
+    assert.ok(call.filters.some(([op, col, val]) => op === "eq" && col === "user_id" && val === USER));
+    assert.ok(call.filters.some(([op, col]) => op === "notnull" && col === "old_due_at"));
+  }
+  const byWeek = reads.filter((c) => c.filters.some(([op, col]) => op === "gte" && col === "old_due_at"));
+  const byTask = reads.filter((c) => c.filters.some(([op, col]) => op === "in" && col === "task_id"));
+  assert.ok(byWeek.length >= 1 && byTask.length >= 1 && byWeek.length + byTask.length === reads.length, "week candidates, then the candidates' rows (keyset pages)");
+  assert.equal(byWeek[0].filters.find(([op, col]) => op === "gte" && col === "old_due_at")[2], "2026-11-30T05:00:00.000Z");
+  assert.equal(byWeek[0].filters.find(([op, col]) => op === "lte" && col === "old_due_at")[2], "2026-12-07T04:59:59.999Z");
+});
+
+await test("migration 080: one AFTER UPDATE OF due_at trigger, only on a real change, guarded, owner-only and append-only, with its rollback", () => {
+  const sql = read("supabase/migrations/080_task_due_moves.sql");
+  assert.match(sql, /CREATE TRIGGER trg_tasks_due_moves\s+AFTER UPDATE OF due_at ON tasks\s+FOR EACH ROW\s+WHEN \(OLD\.due_at IS DISTINCT FROM NEW\.due_at\)/);
+  assert.doesNotMatch(sql, /AFTER INSERT|BEFORE INSERT|INSERT OR UPDATE/, "never on inserts");
+  assert.match(sql, /EXCEPTION WHEN OTHERS THEN\s+RAISE WARNING/, "a failed insert never fails the update");
+  assert.match(sql, /SECURITY DEFINER\s+SET search_path = public, pg_temp/);
+  assert.match(sql, /FOR SELECT USING \(\(SELECT auth\.uid\(\)\) = user_id\)/);
+  assert.match(sql, /FOR INSERT WITH CHECK \(false\)/);
+  assert.match(sql, /FOR UPDATE USING \(false\) WITH CHECK \(false\)/);
+  assert.match(sql, /FOR DELETE USING \(false\)/);
+  assert.match(sql, /GRANT SELECT ON task_due_moves TO authenticated, service_role;/);
+  assert.match(sql, /ON task_due_moves\(task_id, moved_at\)/);
+  assert.match(sql, /ON task_due_moves\(user_id, moved_at\)/);
+  const down = read("supabase/rollbacks/080_task_due_moves.down.sql");
+  for (const drop of ["DROP TRIGGER IF EXISTS trg_tasks_due_moves ON tasks;", "DROP FUNCTION IF EXISTS task_due_moves_record();", "DROP TABLE IF EXISTS task_due_moves;"]) assert.ok(down.includes(drop), drop);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

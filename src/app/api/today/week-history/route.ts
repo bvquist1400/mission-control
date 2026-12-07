@@ -8,8 +8,9 @@ import { queryWeekHistory } from '@/lib/today/week-history-queries';
  * GET /api/today/week-history?week_start=YYYY-MM-DD&scope=work|personal|all
  *
  * Today's board for a week other than the current one (Brent 12/7): that
- * week's Done and Missed tasks (by ET due day) and the tasks moved off its
- * days (from the date-change records). The board's open tasks for the week
+ * week's Done tasks (by the ET day finished, else the due day), Missed tasks
+ * (by ET due day) and the tasks moved off its days (from the 080 move log and
+ * the older date-change records). The board's open tasks for the week
  * still come from `/api/tasks?view=weekly_board`. `week_start` may be any day
  * of the week (taken to its Monday); scope defaults to all, like `/api/tasks`.
  * Read-only; not on the actions or FamCal key allowlists.
