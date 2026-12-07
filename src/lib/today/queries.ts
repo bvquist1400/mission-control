@@ -262,76 +262,83 @@ export async function queryWeekDoneTasks(
 ): Promise<TaskWithImplementation[]> {
   const startIso = weekStart.toISOString();
   const endIso = weekEnd.toISOString();
-  // 1. Done tasks due in the week (placed here unless they were finished in another week).
-  const { data, error } = await supabase
-    .from('tasks')
-    .select(TASK_WITH_RELATIONS_SELECT)
-    .eq('user_id', userId)
-    .eq('status', 'Done')
-    .gte('due_at', startIso)
-    .lte('due_at', endIso)
-    .order('due_at', { ascending: true })
-    .order('id', { ascending: true })
-    .limit(scope === 'all' ? limit : 1000);
+  // Every candidate is read before any is placed, and the caller's `limit`
+  // applies last, after placement and the scope (fix round 3, Codex P2): a
+  // cap on the due-day read would cut by due date, before anyone knew which
+  // of those tasks were finished in another week, and could drop a task whose
+  // line falls back to its due day (one with no Done row) behind them.
+  // Two rounds of reads, the parts of each in parallel:
+  //   1. the Done tasks due in the week, and the Done rows of the week (whatever the task's due day);
+  //   2. every status row of all those tasks (when each was last finished), and the tasks finished
+  //      in the week but due elsewhere (or undated).
+  const [dueInWeek, finishedInWeek] = await Promise.all([
+    fetchAllPages<Record<string, unknown> & { id: string }>((afterId, pageSize) => {
+      let query = supabase
+        .from('tasks')
+        .select(TASK_WITH_RELATIONS_SELECT)
+        .eq('user_id', userId)
+        .eq('status', 'Done')
+        .gte('due_at', startIso)
+        .lte('due_at', endIso);
+      if (afterId) query = query.gt('id', afterId);
+      return query.order('id', { ascending: true }).limit(pageSize) as unknown as PromiseLike<{
+        data: Array<Record<string, unknown> & { id: string }> | null;
+        error: unknown;
+      }>;
+    }).then((rows) => normalizeTaskWithRelationsList(rows)),
+    fetchAllPages<{ id: string; task_id: string }>((afterId, pageSize) => {
+      let query = supabase
+        .from('task_status_transitions')
+        .select('id, task_id')
+        .eq('user_id', userId)
+        .eq('to_status', 'Done')
+        .gte('transitioned_at', startIso)
+        .lte('transitioned_at', endIso);
+      if (afterId) query = query.gt('id', afterId);
+      return query.order('id', { ascending: true }).limit(pageSize) as unknown as PromiseLike<{
+        data: Array<{ id: string; task_id: string }> | null;
+        error: unknown;
+      }>;
+    }),
+  ]);
 
-  if (error) {
-    throw error;
-  }
-  const dueInWeek = normalizeTaskWithRelationsList((data || []) as Array<Record<string, unknown>>);
-
-  // 2. Tasks moved into Done during the week (whatever their due day).
-  const finishedInWeek = await fetchAllPages<{ id: string; task_id: string }>((afterId, pageSize) => {
-    let query = supabase
-      .from('task_status_transitions')
-      .select('id, task_id')
-      .eq('user_id', userId)
-      .eq('to_status', 'Done')
-      .gte('transitioned_at', startIso)
-      .lte('transitioned_at', endIso);
-    if (afterId) query = query.gt('id', afterId);
-    return query.order('id', { ascending: true }).limit(pageSize) as unknown as PromiseLike<{
-      data: Array<{ id: string; task_id: string }> | null;
-      error: unknown;
-    }>;
-  });
-
-  // 3. Every status row of those tasks decides when each was last finished.
   const dueIds = new Set(dueInWeek.map((task) => task.id));
   const extraIds = [...new Set(finishedInWeek.map((row) => row.task_id))].filter((id) => !dueIds.has(id));
   const allIds = [...dueIds, ...extraIds];
-  const transitions: StatusTransitionRow[] = [];
-  for (let index = 0; index < allIds.length; index += DONE_ID_CHUNK) {
-    const ids = allIds.slice(index, index + DONE_ID_CHUNK);
-    const rows = await fetchAllPages<StatusTransitionRow & { id: string }>((afterId, pageSize) => {
-      let query = supabase
-        .from('task_status_transitions')
-        .select('id, task_id, from_status, to_status, transitioned_at')
-        .eq('user_id', userId)
-        .in('task_id', ids);
-      if (afterId) query = query.gt('id', afterId);
-      return query.order('id', { ascending: true }).limit(pageSize) as unknown as PromiseLike<{
-        data: Array<StatusTransitionRow & { id: string }> | null;
-        error: unknown;
-      }>;
-    });
-    transitions.push(...rows);
-  }
-  const finishTimes = finishTimesFromTransitions(transitions);
-
-  // 4. The tasks finished in the week but due elsewhere (or undated), still Done now.
-  const extraTasks: TaskWithImplementation[] = [];
-  for (let index = 0; index < extraIds.length; index += DONE_ID_CHUNK) {
-    const { data: rows, error: extraError } = await supabase
-      .from('tasks')
-      .select(TASK_WITH_RELATIONS_SELECT)
-      .eq('user_id', userId)
-      .eq('status', 'Done')
-      .in('id', extraIds.slice(index, index + DONE_ID_CHUNK));
-    if (extraError) {
-      throw extraError;
-    }
-    extraTasks.push(...normalizeTaskWithRelationsList((rows || []) as Array<Record<string, unknown>>));
-  }
+  const [transitionGroups, extraGroups] = await Promise.all([
+    Promise.all(
+      chunked(allIds, DONE_ID_CHUNK).map((ids) =>
+        fetchAllPages<StatusTransitionRow & { id: string }>((afterId, pageSize) => {
+          let query = supabase
+            .from('task_status_transitions')
+            .select('id, task_id, from_status, to_status, transitioned_at')
+            .eq('user_id', userId)
+            .in('task_id', ids);
+          if (afterId) query = query.gt('id', afterId);
+          return query.order('id', { ascending: true }).limit(pageSize) as unknown as PromiseLike<{
+            data: Array<StatusTransitionRow & { id: string }> | null;
+            error: unknown;
+          }>;
+        })
+      )
+    ),
+    Promise.all(
+      chunked(extraIds, DONE_ID_CHUNK).map(async (ids) => {
+        const { data: rows, error: extraError } = await supabase
+          .from('tasks')
+          .select(TASK_WITH_RELATIONS_SELECT)
+          .eq('user_id', userId)
+          .eq('status', 'Done')
+          .in('id', ids);
+        if (extraError) {
+          throw extraError;
+        }
+        return normalizeTaskWithRelationsList((rows || []) as Array<Record<string, unknown>>);
+      })
+    ),
+  ]);
+  const finishTimes = finishTimesFromTransitions(transitionGroups.flat());
+  const extraTasks = extraGroups.flat();
 
   const startMs = weekStart.getTime();
   const endMs = weekEnd.getTime();
@@ -347,6 +354,12 @@ export async function queryWeekDoneTasks(
   return filterTasksByScope(placed, scope).slice(0, limit);
 }
 
+function chunked<T>(items: ReadonlyArray<T>, size: number): T[][] {
+  const out: T[][] = [];
+  for (let index = 0; index < items.length; index += size) out.push(items.slice(index, index + size));
+  return out;
+}
+
 const DONE_ID_CHUNK = 100;
 
 /** The done read's order: by due time (undated last), then id, as before. */
@@ -360,8 +373,8 @@ function compareDoneLines(a: TaskWithImplementation, b: TaskWithImplementation):
 /**
  * Missed tasks due in [weekStart, weekEnd] (recurring occurrences that were
  * never done, 053): the week-history read of a week other than the current
- * one (`src/lib/today/week-history-queries.ts`). Same shape, order and scope
- * rule as `queryWeekDoneTasks`.
+ * one (`src/lib/today/week-history-queries.ts`). Same shape, order, scope
+ * rule and limit (applied last) as `queryWeekDoneTasks`.
  */
 export async function queryWeekMissedTasks(
   supabase: SupabaseClient,
@@ -371,25 +384,25 @@ export async function queryWeekMissedTasks(
   scope: TaskScope = 'all',
   limit = 200
 ): Promise<TaskWithImplementation[]> {
-  const { data, error } = await supabase
-    .from('tasks')
-    .select(TASK_WITH_RELATIONS_SELECT)
-    .eq('user_id', userId)
-    .eq('status', 'Missed')
-    .gte('due_at', weekStart.toISOString())
-    .lte('due_at', weekEnd.toISOString())
-    .order('due_at', { ascending: true })
-    .order('id', { ascending: true })
-    .limit(scope === 'all' ? limit : 1000);
+  // Every Missed task of the week is read, then the scope, then `limit` (fix
+  // round 3, as the done read: no cap before the scope filter can hide the
+  // week's in-scope tasks behind out-of-scope ones).
+  const rows = await fetchAllPages<Record<string, unknown> & { id: string }>((afterId, pageSize) => {
+    let query = supabase
+      .from('tasks')
+      .select(TASK_WITH_RELATIONS_SELECT)
+      .eq('user_id', userId)
+      .eq('status', 'Missed')
+      .gte('due_at', weekStart.toISOString())
+      .lte('due_at', weekEnd.toISOString());
+    if (afterId) query = query.gt('id', afterId);
+    return query.order('id', { ascending: true }).limit(pageSize) as unknown as PromiseLike<{
+      data: Array<Record<string, unknown> & { id: string }> | null;
+      error: unknown;
+    }>;
+  });
 
-  if (error) {
-    throw error;
-  }
-
-  return filterTasksByScope(
-    normalizeTaskWithRelationsList((data || []) as Array<Record<string, unknown>>),
-    scope
-  ).slice(0, limit);
+  return filterTasksByScope(normalizeTaskWithRelationsList(rows).sort(compareDoneLines), scope).slice(0, limit);
 }
 
 /**

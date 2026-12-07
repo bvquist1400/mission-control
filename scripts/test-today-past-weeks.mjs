@@ -43,7 +43,14 @@
 //      week shows in each week it passed through (Opus repro: Fri 27 Nov →
 //      Mon 30 Nov → Mon 7 Dec shows in Week 48 AND Week 49); several moves
 //      inside one week = one line; moved back = not drawn. 080: moved_at is
-//      clock_timestamp() and the trigger function runs with lock_timeout 1s.
+//      clock_timestamp().
+//   9. Fix round 3 (Codex first review): the log write never waits (NOWAIT on
+//      the log, lock_timeout 50ms otherwise) and keeps one row per task per
+//      transaction (Codex's Mon 30 Nov → Fri 27 Nov → Thu 3 Dec in one save is
+//      one line on Mon, none in Week 48); the done and missed reads read every
+//      candidate before placement and apply the limit last (Codex: 200 tasks
+//      finished in Week 48 no longer hide a fallback line), in two rounds of
+//      parallel reads.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -327,7 +334,7 @@ await test("week history: every read is filtered by user; Done/Missed by status 
   assert.ok(calls.length >= 8, "done, missed, three logs, brief, the candidates' logs and tasks");
   for (const call of calls) assert.ok(call.filters.some(([op, col, val]) => op === "eq" && col === "user_id" && val === USER), `${call.table} filtered by user`);
   const statusReads = calls.filter((c) => c.table === "tasks" && c.filters.some(([op, col]) => op === "eq" && col === "status"));
-  assert.deepEqual(statusReads.map((c) => c.filters.find(([, col]) => col === "status")[2]).sort(), ["Done", "Missed"]);
+  assert.deepEqual([...new Set(statusReads.map((c) => c.filters.find(([, col]) => col === "status")[2]))].sort(), ["Done", "Missed"], "each read paged to its empty page (fr3)");
   for (const call of statusReads) {
     assert.deepEqual(call.filters.find(([op, col]) => op === "gte" && col === "due_at")[2], "2026-11-30T05:00:00.000Z", "Mon 00:00 ET");
     assert.deepEqual(call.filters.find(([op, col]) => op === "lte" && col === "due_at")[2], "2026-12-07T04:59:59.999Z", "Sun 23:59:59.999 ET");
@@ -888,13 +895,161 @@ await test("fr2 two moves in one transaction: records apart only in microseconds
   assert.deepEqual(lib.movedInWeek(on, new Map([[id(330), endOf("2026-12-04")]]), WEEK49).map((p) => [p.from_date, p.to_date]), [["2026-12-02", "2026-12-04"]]);
 });
 
-await test("fr2 migration 080: moved_at defaults to clock_timestamp() (also on a log an earlier draft made); the trigger function runs with lock_timeout 1s, guard kept", () => {
+await test("fr2 migration 080: moved_at defaults to clock_timestamp() (also on a log an earlier draft made); the trigger function sets its own lock_timeout, guard kept", () => {
   const sql = read("supabase/migrations/080_task_due_moves.sql");
   assert.match(sql, /moved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp\(\),/);
   assert.doesNotMatch(sql, /DEFAULT now\(\)/);
   assert.match(sql, /ALTER TABLE task_due_moves ALTER COLUMN moved_at SET DEFAULT clock_timestamp\(\);/);
-  assert.match(sql, /CREATE OR REPLACE FUNCTION task_due_moves_record\(\)\s+RETURNS trigger\s+LANGUAGE plpgsql\s+SECURITY DEFINER\s+SET search_path = public, pg_temp\s+SET lock_timeout = '1s'\s+AS \$\$/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION task_due_moves_record\(\)\s+RETURNS trigger\s+LANGUAGE plpgsql\s+SECURITY DEFINER\s+SET search_path = public, pg_temp\s+SET lock_timeout = '\w+'\s+AS \$\$/);
   assert.match(sql, /EXCEPTION WHEN OTHERS THEN\s+RAISE WARNING 'task_due_moves: due-date move of task % not recorded \(SQLSTATE %\)'/);
+});
+
+// ── 9. Fix round 3 (Codex first review of f6e59ae: F1 P1, F2 P2, F3 P2) ──
+
+await test("fr3 F1 migration 080: the log write never waits: ROW EXCLUSIVE NOWAIT on the log first, lock_timeout 50ms for any other lock, all inside the guard", () => {
+  const sql = read("supabase/migrations/080_task_due_moves.sql");
+  assert.match(sql, /SECURITY DEFINER\s+SET search_path = public, pg_temp\s+SET lock_timeout = '50ms'\s+AS \$\$/, "50 ms, far under any statement_timeout (a cancel can't be caught)");
+  const fn = sql.slice(sql.indexOf("CREATE OR REPLACE FUNCTION task_due_moves_record()"), sql.indexOf("COMMENT ON FUNCTION task_due_moves_record()"));
+  const guard = fn.slice(fn.lastIndexOf("  BEGIN\n"));
+  assert.match(guard, /^  BEGIN\n(?:\s*--[^\n]*\n)*\s*LOCK TABLE task_due_moves IN ROW EXCLUSIVE MODE NOWAIT;/, "the NOWAIT lock is the guard's first statement");
+  assert.ok(guard.indexOf("NOWAIT") < guard.indexOf("UPDATE task_due_moves") && guard.indexOf("UPDATE task_due_moves") < guard.indexOf("INSERT INTO task_due_moves"), "before any write to the log");
+  assert.match(guard, /EXCEPTION WHEN OTHERS THEN\s+RAISE WARNING 'task_due_moves: due-date move of task % not recorded \(SQLSTATE %\)', NEW\.id, SQLSTATE;\s+END;\s+RETURN NULL;/);
+  assert.doesNotMatch(fn, /lock_timeout = '1s'/);
+});
+
+await test("fr3 F3 migration 080: one row per task per transaction (xact_id): a later move in the same transaction carries the row on; back to where it began deletes it", () => {
+  const sql = read("supabase/migrations/080_task_due_moves.sql");
+  assert.match(sql, /xact_id BIGINT NOT NULL DEFAULT \(pg_current_xact_id\(\)::text::bigint\)\n\);/, "the column, in CREATE TABLE");
+  assert.match(sql, /ALTER TABLE task_due_moves ADD COLUMN IF NOT EXISTS xact_id BIGINT NOT NULL DEFAULT \(pg_current_xact_id\(\)::text::bigint\);/, "and on a log an earlier draft made");
+  assert.match(sql, /UPDATE task_due_moves SET new_due_at = NEW\.due_at\s+WHERE task_id = NEW\.id AND xact_id = v_xact\s+RETURNING id, old_due_at INTO v_row, v_first_old;/);
+  assert.match(sql, /IF v_row IS NULL THEN\s+INSERT INTO task_due_moves \(user_id, task_id, old_due_at, new_due_at, source, xact_id\)\s+VALUES \(NEW\.user_id, NEW\.id, OLD\.due_at, NEW\.due_at, v_source, v_xact\);\s+ELSIF v_first_old IS NOT DISTINCT FROM NEW\.due_at THEN\s+DELETE FROM task_due_moves WHERE id = v_row;\s+END IF;/);
+  const types = read("src/types/supabase.generated.ts");
+  const block = types.slice(types.indexOf("      task_due_moves: {"), types.indexOf("        Relationships:", types.indexOf("      task_due_moves: {")));
+  assert.equal((block.match(/xact_id\??: number/g) || []).length, 3, "Row, Insert, Update");
+});
+
+await test("fr3 F3 (Codex case): Mon 30 Nov → Fri 27 Nov → Thu 3 Dec in ONE transaction is one log row (Mon 30 Nov → Thu 3 Dec): one Moved line on Mon 30 Nov 'to Thu 3 Dec', nothing in Week 48", async () => {
+  // The row 080 now writes for that transaction (the DB suite proves the trigger writes exactly this).
+  const tables = { ...MOVES, tasks: [rawTask(401, "Back then forward", "2026-12-03")], task_due_moves: [mv(401, 401, "2026-11-30", "2026-12-03", "2026-12-01T17:00:00.123401+00:00")], task_date_cascades: [] };
+  assert.deepEqual(await linesFor(tables, WEEK49), [["Back then forward", "2026-11-30", "2026-12-03"]]);
+  assert.deepEqual(await linesFor(tables, WEEK48), [], "Fri 27 Nov was its date only inside that one save");
+  // Made as two separate saves, it really was due Fri 27 Nov in between, so Week 48 shows it too (once per week, Brent 12/7).
+  const lib = need(history, "week-history");
+  const two = [rec(402, "2026-11-30", "2026-11-27", at("2026-12-01", "09:00"), "due_move"), rec(402, "2026-11-27", "2026-12-03", at("2026-12-01", "10:00"), "due_move")];
+  const now = new Map([[id(402), endOf("2026-12-03")]]);
+  assert.deepEqual(lib.movedInWeek(two, now, WEEK49).map((p) => [p.from_date, p.to_date]), [["2026-11-30", "2026-12-03"]]);
+  assert.deepEqual(lib.movedInWeek(two, now, WEEK48).map((p) => [p.from_date, p.to_date]), [["2026-11-27", "2026-12-03"]]);
+});
+
+// F2: every candidate is read before placement; the limit applies after finish-week placement and the scope.
+const doneN = (n, title, due, extra = {}) => rawTask(n, title, due, { status: "Done", ...extra });
+async function doneRows(tables, weekStart, scope = "all", limit) {
+  const q = need(await load("src/lib/today/queries.ts"), "queries");
+  const { start, end } = bounds(weekStart);
+  return q.queryWeekDoneTasks(fakeClient(tables).client, USER, start, end, scope, ...(limit === undefined ? [] : [limit]));
+}
+
+await test("fr3 F2 (Codex repro): 200 Done tasks due Mon 30 Nov but finished in Week 48, then one due Fri 4 Dec with no Done row: Week 49 shows the Friday task (was [])", async () => {
+  const tasks = [];
+  const rows = [];
+  for (let n = 0; n < 200; n += 1) {
+    tasks.push(doneN(1000 + n, `Finished early ${n}`, "2026-11-30"));
+    rows.push(tr(1000 + n, "Done", at("2026-11-27", "10:00"), "Planned"));
+  }
+  tasks.push(doneN(1300, "Due Fri, no Done row", "2026-12-04"));
+  const tables = { tasks, task_status_transitions: rows };
+  assert.deepEqual((await doneRows(tables, WEEK49)).map((t) => t.title), ["Due Fri, no Done row"]);
+  const w48 = await doneRows(tables, WEEK48);
+  assert.equal(w48.length, 200, "the 200 are Week 48 lines (finished there)");
+  assert.ok(w48.every((t) => t.title.startsWith("Finished early")));
+});
+
+await test("fr3 F2: a caller's limit applies after placement (limit 1: the fallback line, not the task finished elsewhere) and after the scope (Work past 1000 Personal tasks)", async () => {
+  const small = { tasks: [doneN(1401, "Due Mon, finished Week 48", "2026-11-30"), doneN(1402, "Due Fri, no row", "2026-12-04")], task_status_transitions: [tr(1401, "Done", at("2026-11-26"), "Planned")] };
+  assert.deepEqual((await doneRows(small, WEEK49, "all", 1)).map((t) => t.title), ["Due Fri, no row"]);
+  const tasks = [];
+  for (let n = 0; n < 1000; n += 1) tasks.push(doneN(2000 + n, `Home ${n}`, "2026-11-30", { tags: ["personal"] }));
+  tasks.push(doneN(3500, "Work task Fri", "2026-12-04"));
+  const big = { tasks, task_status_transitions: [] };
+  assert.deepEqual((await doneRows(big, WEEK49, "work")).map((t) => t.title), ["Work task Fri"], "was [] behind the 1000 Personal tasks");
+  const personal = await doneRows(big, WEEK49, "personal");
+  assert.equal(personal.length, 200, "Personal: the default limit of 200, after the scope");
+  assert.equal(personal[0].title, "Home 0");
+  const all = await doneRows(big, WEEK49, "all", 1001);
+  assert.equal(all.length, 1001);
+  assert.equal(all[1000].title, "Work task Fri", "in board order: due time, then id");
+});
+
+await test("fr3 F2 sweep: the Missed read takes its limit after the scope too (Work past 1000 Personal Missed tasks); order is due time, then id", async () => {
+  const q = need(await load("src/lib/today/queries.ts"), "queries");
+  const tasks = [];
+  for (let n = 0; n < 1000; n += 1) tasks.push(rawTask(4000 + n, `Home missed ${n}`, "2026-12-01", { status: "Missed", tags: ["personal"] }));
+  tasks.push(rawTask(5500, "Work missed Thu", "2026-12-03", { status: "Missed" }));
+  tasks.push(rawTask(3999, "Work missed Wed", "2026-12-02", { status: "Missed" }));
+  const { start, end } = bounds(WEEK49);
+  const client = fakeClient({ tasks }).client;
+  assert.deepEqual((await q.queryWeekMissedTasks(client, USER, start, end, "work")).map((t) => t.title), ["Work missed Wed", "Work missed Thu"]);
+  const all = await q.queryWeekMissedTasks(client, USER, start, end, "all");
+  assert.equal(all.length, 200);
+  assert.equal(all[0].title, "Home missed 0");
+});
+
+/** A fake whose requests resolve in rounds: every request made before the event loop turns is one round (what can run in parallel). */
+function roundsClient(tables) {
+  const fake = fakeClient(tables);
+  let round = 0;
+  let pending = [];
+  const flush = () => {
+    round += 1;
+    const batch = pending;
+    pending = [];
+    for (const run of batch) run(round);
+  };
+  return {
+    calls: fake.calls,
+    rounds: () => round,
+    client: {
+      from(table) {
+        const builder = fake.client.from(table);
+        const call = fake.calls[fake.calls.length - 1];
+        const original = builder.then;
+        builder.then = (resolve, reject) => {
+          if (pending.length === 0) setImmediate(flush);
+          pending.push((n) => {
+            call.round = n;
+            original.call(builder, resolve, reject);
+          });
+        };
+        return builder;
+      },
+    },
+  };
+}
+
+await test("fr3 F2 round trips: the done read is two rounds of parallel reads (each paged to its empty page): 4 in a row for a normal week, was 6", async () => {
+  const q = need(await load("src/lib/today/queries.ts"), "queries");
+  const fake = roundsClient(FIN);
+  const { start, end } = bounds(WEEK49);
+  const rows = await q.queryWeekDoneTasks(fake.client, USER, start, end, "all");
+  assert.equal(rows.length, 6);
+  assert.ok(fake.rounds() <= 4, `sequential rounds: ${fake.rounds()}`);
+  const round = (table, pred) => fake.calls.filter((c) => c.table === table && pred(c)).map((c) => c.round);
+  const dueRounds = round("tasks", (c) => c.filters.some(([op, col]) => op === "gte" && col === "due_at"));
+  const finishedRounds = round("task_status_transitions", (c) => c.filters.some(([op, col]) => op === "gte" && col === "transitioned_at"));
+  assert.equal(dueRounds[0], 1, "the due-in-week read starts in round 1");
+  assert.equal(finishedRounds[0], 1, "with the week's Done rows, in parallel");
+});
+
+await test("fr3 F2: a normal week's done lines are unchanged (FIN: same tasks, same order as before this round)", async () => {
+  const { rows } = await doneOf(WEEK49);
+  assert.deepEqual(rows.map((t) => t.title), [
+    "Reopened and re-done",
+    "Due Week 48, finished Tue 1 Dec",
+    "Done before the log (no row)",
+    "Due Wed, finished Mon",
+    "Re-done with no row",
+    "No due date, finished Fri",
+  ]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

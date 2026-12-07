@@ -3406,6 +3406,7 @@ export type Database = {
           source: string
           task_id: string
           user_id: string
+          xact_id: number
         }
         ComputedFields: never
         Insert: {
@@ -3416,6 +3417,7 @@ export type Database = {
           source?: string
           task_id: string
           user_id: string
+          xact_id?: number
         }
         Update: {
           id?: string
@@ -3425,6 +3427,7 @@ export type Database = {
           source?: string
           task_id?: string
           user_id?: string
+          xact_id?: number
         }
         Relationships: [
           {
