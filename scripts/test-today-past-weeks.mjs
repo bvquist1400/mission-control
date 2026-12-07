@@ -1,0 +1,529 @@
+#!/usr/bin/env node
+// Today: past (and any non-current) weeks show the whole story (Brent 12/7:
+// Week 49 said "nothing done" on every day though 32 tasks were Done that
+// week). Offline (no database, network or browser).
+// Run: npm run test:today-past-weeks
+//
+// What it pins:
+//   1. Moved (pure, src/lib/today/week-history.ts): a task due on a day of the
+//      week and moved since shows once, on its EARLIEST recorded due day, with
+//      where it is due now; moved back = not shown; several moves = once; a
+//      move whose first record is in another week stays out; a deleted or
+//      out-of-scope task stays out; the brief's prior_due snapshot reads.
+//   2. The week-history read (src/lib/today/week-history-queries.ts) over an
+//      in-memory fake of the PostgREST builder, a Week 49 fixture: Done and
+//      Missed by due day, Moved from the cascade log, the unblock record and
+//      the brief, every read filtered by user, and Work / Personal / All
+//      applied to all three.
+//   3. The board's pieces: done lines for another week merge its history with
+//      the board's own done list (no task open and done at once), Missed by
+//      day, Moved by original day; late copies still land on a past week's
+//      days; the current week takes nothing from history.
+//   4. The route: GET /api/today/week-history (400 on a bad week_start, the
+//      FamCal and actions keys refused, the filters it sends).
+//   5. Rendered: the Missed / Moved lines (faded, open the task only, named
+//      for a screen reader), and the whole current-week board rendered
+//      byte-for-byte as origin/main 5d7b223 renders it
+//      (scripts/fixtures/today-current-week.snapshot.html).
+//   6. Wiring: WeekBoard fetches the history for other weeks only, re-reads
+//      after a refresh, draws the copies after the late copies on weekdays and
+//      the weekend, and the day list uses the same done lines.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { registerHooks } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+
+const root = path.resolve(process.env.TODAY_PAST_WEEKS_TEST_ROOT || process.cwd());
+const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.startsWith("file:") && url.endsWith(".css")) return { format: "module", source: "", shortCircuit: true };
+    if (url.startsWith("file:") && url.endsWith(".tsx")) {
+      const source = fs.readFileSync(fileURLToPath(url), "utf8");
+      const output = ts.transpileModule(source, {
+        compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, verbatimModuleSyntax: false },
+        fileName: fileURLToPath(url),
+      });
+      return { format: "module", source: output.outputText, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const LEGACY_KEY = "test-legacy-key-pppppppppppppppp";
+const ACTIONS_KEY = "test-actions-key-qqqqqqqqqqqqqqqq";
+const FAMCAL_KEY = "test-famcal-key-rrrrrrrrrrrrrrrr";
+const USER = "00000000-0000-4000-8000-000000000001";
+process.env.NEXT_PUBLIC_SUPABASE_URL = "http://127.0.0.1:1";
+process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "test-anon";
+process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role";
+process.env.MISSION_CONTROL_API_KEY = LEGACY_KEY;
+process.env.MISSION_CONTROL_ACTIONS_API_KEY = ACTIONS_KEY;
+process.env.MISSION_CONTROL_FAMCAL_API_KEY = FAMCAL_KEY;
+process.env.MISSION_CONTROL_USER_ID = USER;
+process.env.DEPLOYMENT_ROLE = "main";
+
+let passed = 0;
+let failed = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`ok   ${name}`);
+  } catch (error) {
+    failed += 1;
+    console.log(`FAIL ${name}\n     ${String(error?.stack ?? error?.message ?? error).split("\n").slice(0, 8).join("\n     ")}`);
+  }
+}
+async function load(rel) {
+  try {
+    return await import(pathToFileURL(path.join(root, rel)).href);
+  } catch (error) {
+    console.log(`(${rel} did not load: ${String(error?.message ?? error).split("\n")[0]})`);
+    return null;
+  }
+}
+function need(mod, name) {
+  assert.ok(mod, `${name} exists and loads`);
+  return mod;
+}
+
+const history = await load("src/lib/today/week-history.ts");
+const historyQueries = await load("src/lib/today/week-history-queries.ts");
+const board = await load("src/lib/today/today-board.ts");
+const cards = await load("src/components/today/cards/BoardTaskCard.tsx");
+const { createElement: h } = await import("react");
+const { renderToStaticMarkup } = await import("react-dom/server");
+
+// Week 49: Mon 30 Nov – Sun 6 Dec 2026 (EST, UTC-5). "Now" is Mon 7 Dec 2026, 10 AM ET (Week 50).
+const WEEK49 = "2026-11-30";
+const NOW = new Date("2026-12-07T15:00:00.000Z");
+const endOf = (date) => need(board, "today-board").dueAtForBoardDay(date);
+const at = (date, time = "12:00") => new Date(`${date}T${time}:00-05:00`).toISOString();
+const id = (n) => `e0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const OTHER_USER = "00000000-0000-4000-8000-000000000999";
+const PERSONAL_PROJECT = { id: "p-home", name: "Home", tags: ["personal"], implementation_id: null };
+
+const rawTask = (n, title, dueDate, extra = {}) => ({
+  id: id(n), user_id: USER, title, description: null, implementation_id: null, project_id: null, section_id: null, sprint_id: null,
+  status: "Planned", task_type: "Task", priority_score: 50, base_priority: 50, estimated_minutes: 30, actual_minutes: null,
+  recurrence: null, recurring_template_id: null, is_recurring_template: false, latest_instance_id: null, last_generated_at: null,
+  estimate_source: "default", start_at: null, due_at: dueDate ? endOf(dueDate) : null, needs_review: false, blocker: false, waiting_on: null,
+  blocked_reason: null, follow_up_at: null, stakeholder_mentions: [], tags: [], source_type: "Manual", source_url: null,
+  external_source_system: null, external_source_id: null, inbox_item_id: null, pinned_excerpt: null, pinned: false,
+  owner: "brent", owner_label: null, status_line: null, unit_count: null, work_type: null, is_sample: false,
+  due_change_id: null, parent_task_id: null, source_checklist_item_id: null, unblocked_at: null,
+  created_at: "2026-10-01T12:00:00.000Z", updated_at: "2026-10-01T12:00:00.000Z",
+  implementation: null, project: null, sprint: null, checklist_rows: [], step_tasks: [],
+  ...extra,
+});
+
+// ── 1. Moved: the pure rule ───────────────────────────────────────────────
+
+const rec = (task, oldDate, newDate, when, source = "cascade_root") => ({
+  task_id: id(task), old_due_at: oldDate ? endOf(oldDate) : null, new_due_at: newDate ? endOf(newDate) : null, at: when, source,
+});
+
+await test("moved: a task moved several times shows once, on its earliest due day, saying where it is due now", () => {
+  const lib = need(history, "week-history");
+  const records = [
+    rec(1, "2026-12-02", "2026-12-04", at("2026-12-01"), "brief"), // Wed → Fri, the second move
+    rec(1, "2026-11-30", "2026-12-02", at("2026-11-29"), "cascade_root"), // Mon → Wed, the first move
+  ];
+  const placed = lib.movedInWeek(records, new Map([[id(1), endOf("2026-12-11")]]), WEEK49);
+  assert.deepEqual(placed.map((p) => [p.task_id, p.from_date, p.to_date, p.source]), [[id(1), "2026-11-30", "2026-12-11", "cascade_root"]]);
+});
+
+await test("moved: moved back to its original day = not shown; a first record in another week = not shown in this one", () => {
+  const lib = need(history, "week-history");
+  const back = [rec(2, "2026-12-01", "2026-12-03", at("2026-11-30"), "cascade_move")];
+  assert.deepEqual(lib.movedInWeek(back, new Map([[id(2), endOf("2026-12-01")]]), WEEK49), [], "moved Tue → Thu, then put back on Tue");
+  const earlier = [rec(3, "2026-11-27", "2026-12-01", at("2026-11-26")), rec(3, "2026-12-01", "2026-12-14", at("2026-12-01"))];
+  assert.deepEqual(lib.movedInWeek(earlier, new Map([[id(3), endOf("2026-12-14")]]), WEEK49), [], "its original day is Fri 27 Nov (Week 48)");
+  assert.equal(lib.movedInWeek(earlier, new Map([[id(3), endOf("2026-12-14")]]), "2026-11-23")[0]?.from_date, "2026-11-27", "…where Week 48 shows it");
+});
+
+await test("moved: a task not in the current-due map (deleted, or out of the scope) and records without an old date are skipped; no date now = to_date null", () => {
+  const lib = need(history, "week-history");
+  const records = [rec(4, "2026-12-03", "2026-12-08", at("2026-12-02")), rec(5, null, "2026-12-08", at("2026-12-02")), rec(6, "2026-12-04", "2026-12-10", at("2026-12-03"))];
+  const placed = lib.movedInWeek(records, new Map([[id(5), endOf("2026-12-08")], [id(6), null]]), WEEK49);
+  assert.deepEqual(placed.map((p) => [p.task_id, p.from_date, p.to_date]), [[id(6), "2026-12-04", null]]);
+});
+
+await test("moved: the brief's prior_due snapshot (064) reads as records timed by acted_at; junk entries are dropped", () => {
+  const lib = need(history, "week-history");
+  const records = lib.briefPriorDueRecords({
+    prior_due: [{ id: id(7), due_at: endOf("2026-12-01"), applied_due_at: endOf("2026-12-02") }, { id: id(8), due_at: null }, "junk", { due_at: endOf("2026-12-01") }],
+    acted_at: at("2026-12-01", "16:30"),
+    updated_at: at("2026-12-01", "17:00"),
+  });
+  assert.deepEqual(records, [{ task_id: id(7), old_due_at: endOf("2026-12-01"), new_due_at: endOf("2026-12-02"), at: at("2026-12-01", "16:30"), source: "brief" }]);
+  assert.deepEqual(lib.briefPriorDueRecords({ prior_due: null, acted_at: null, updated_at: null }), []);
+});
+
+await test("week_start: any real day is taken to its Monday; anything else is null", () => {
+  const lib = need(history, "week-history");
+  assert.equal(lib.parseWeekStartParam("2026-12-03"), WEEK49);
+  assert.equal(lib.parseWeekStartParam("2026-12-06"), WEEK49, "a Sunday belongs to the week before it");
+  assert.equal(lib.parseWeekStartParam(WEEK49), WEEK49);
+  for (const bad of ["2026-02-30", "2026-12-3", "", null, "1999-12-27", ["2026-12-01", "2026-12-02"]]) assert.equal(lib.parseWeekStartParam(bad), null, String(bad));
+});
+
+// ── 2. The week-history read over a fake PostgREST builder ────────────────
+
+/** A small in-memory stand-in for the supabase-js query builder (the filters these reads use). */
+function fakeClient(tables) {
+  const calls = [];
+  const cmp = (a, b) => {
+    const ta = typeof a === "string" && /T\d\d:/.test(a) ? Date.parse(a) : NaN;
+    const tb = typeof b === "string" && /T\d\d:/.test(b) ? Date.parse(b) : NaN;
+    if (Number.isFinite(ta) && Number.isFinite(tb)) return ta - tb;
+    return a < b ? -1 : a > b ? 1 : 0;
+  };
+  function builder(table) {
+    const filters = [];
+    const orders = [];
+    let max = Infinity;
+    const call = { table, filters };
+    calls.push(call);
+    const api = {
+      select() { return api; },
+      eq(col, val) { filters.push(["eq", col, val]); return api; },
+      gt(col, val) { filters.push(["gt", col, val]); return api; },
+      gte(col, val) { filters.push(["gte", col, val]); return api; },
+      lte(col, val) { filters.push(["lte", col, val]); return api; },
+      in(col, vals) { filters.push(["in", col, vals]); return api; },
+      not(col, op, val) { assert.equal(op, "is"); assert.equal(val, null); filters.push(["notnull", col]); return api; },
+      order(col, opts) { orders.push([col, opts?.ascending !== false]); return api; },
+      limit(n) { max = n; return api; },
+      then(resolve, reject) {
+        try {
+          let rows = (tables[table] ?? []).filter((row) => filters.every(([op, col, val]) => {
+            const v = row[col];
+            if (op === "eq") return v === val;
+            if (op === "gt") return v != null && cmp(v, val) > 0;
+            if (op === "gte") return v != null && cmp(v, val) >= 0;
+            if (op === "lte") return v != null && cmp(v, val) <= 0;
+            if (op === "in") return val.includes(v);
+            if (op === "notnull") return v !== null && v !== undefined;
+            return false;
+          }));
+          for (const [col, asc] of [...orders].reverse()) rows = [...rows].sort((a, b) => (asc ? 1 : -1) * cmp(a[col], b[col]));
+          resolve({ data: rows.slice(0, max), error: null });
+        } catch (error) {
+          reject(error);
+        }
+      },
+    };
+    return api;
+  }
+  return { client: { from: (table) => builder(table) }, calls };
+}
+
+// Week 49, Brent's kinds of day: done, late, missed, moved (work and personal).
+const W49 = {
+  tasks: [
+    rawTask(1, "Send the Q4 export", "2026-11-30", { status: "Done" }),
+    rawTask(2, "Book the dentist", "2026-12-02", { status: "Done", tags: ["personal"] }),
+    rawTask(3, "Done before the week", "2026-11-27", { status: "Done" }),
+    rawTask(4, "Daily standup notes", "2026-12-01", { status: "Missed", recurring_template_id: id(90) }),
+    rawTask(5, "Water the plants", "2026-12-03", { status: "Missed", tags: ["personal"] }),
+    rawTask(6, "Review the OnCore build", "2026-12-11"), // moved Mon 30 Nov → Wed 2 Dec (cascade) → Fri 11 Dec (brief)
+    rawTask(7, "Draft the budget", "2026-12-01"), // moved Tue → Thu, then put back on Tue
+    rawTask(8, "Garage shelves", "2026-12-07", { project_id: PERSONAL_PROJECT.id, project: PERSONAL_PROJECT }), // unblock moved Fri 4 Dec → Mon 7 Dec
+    rawTask(9, "Moved from Week 48", "2026-12-14"), // Fri 27 Nov → Tue 1 Dec → Mon 14 Dec
+    rawTask(10, "Chase the vendor", "2026-12-03"), // still open: a late copy, not history
+    rawTask(11, "Dependent step", "2026-12-09"), // a cascade target: Thu 3 Dec → Wed 9 Dec
+    rawTask(12, "Someone else's", "2026-12-01", { status: "Done", user_id: OTHER_USER }),
+  ],
+  task_date_cascades: [
+    { id: "c1", user_id: USER, root_task_id: id(6), root_old_due_at: endOf("2026-11-30"), root_new_due_at: endOf("2026-12-02"), created_at: at("2026-11-29") },
+    { id: "c2", user_id: USER, root_task_id: id(9), root_old_due_at: endOf("2026-11-27"), root_new_due_at: endOf("2026-12-01"), created_at: at("2026-11-26") },
+    { id: "c3", user_id: USER, root_task_id: id(9), root_old_due_at: endOf("2026-12-01"), root_new_due_at: endOf("2026-12-14"), created_at: at("2026-12-01") },
+    { id: "c4", user_id: USER, root_task_id: id(9), root_old_due_at: null, root_new_due_at: endOf("2026-12-01"), created_at: at("2026-11-20") },
+    { id: "c9", user_id: OTHER_USER, root_task_id: id(12), root_old_due_at: endOf("2026-12-01"), root_new_due_at: endOf("2026-12-05"), created_at: at("2026-11-30") },
+  ],
+  task_date_cascade_moves: [
+    { id: "m1", user_id: USER, task_id: id(7), old_due_at: endOf("2026-12-01"), new_due_at: endOf("2026-12-03"), created_at: at("2026-11-30") },
+    { id: "m2", user_id: USER, task_id: id(11), old_due_at: endOf("2026-12-03"), new_due_at: endOf("2026-12-09"), created_at: at("2026-12-02") },
+  ],
+  task_unblocks: [
+    { id: "u1", user_id: USER, task_id: id(8), prior_due_at: endOf("2026-12-04"), new_due_at: endOf("2026-12-07"), due_changed: true, unblocked_at: at("2026-12-07", "09:00") },
+    { id: "u2", user_id: USER, task_id: id(10), prior_due_at: endOf("2026-12-03"), new_due_at: endOf("2026-12-03"), due_changed: false, unblocked_at: at("2026-12-03") },
+  ],
+  brief_items: [
+    { id: "b1", user_id: USER, prior_due: [{ id: id(6), due_at: endOf("2026-12-02"), applied_due_at: endOf("2026-12-11") }], acted_at: at("2026-12-02", "16:30"), updated_at: at("2026-12-02", "16:30") },
+    { id: "b2", user_id: USER, prior_due: null, acted_at: null, updated_at: at("2026-12-02") },
+  ],
+};
+
+async function readWeek(scope) {
+  const q = need(historyQueries, "week-history-queries");
+  const fake = fakeClient(W49);
+  const result = await q.queryWeekHistory(fake.client, USER, WEEK49, scope);
+  return { result, calls: fake.calls };
+}
+const titles = (rows) => rows.map((row) => row.title).sort();
+
+await test("week history (All): Done and Missed by due day in the week, Moved once on its original day, nothing of another user's", async () => {
+  const { result } = await readWeek("all");
+  assert.equal(result.week_start, WEEK49);
+  assert.equal(result.week_end, "2026-12-06");
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(titles(result.done), ["Book the dentist", "Send the Q4 export"], "Done due 30 Nov – 6 Dec only (not 27 Nov, not another user's)");
+  assert.deepEqual(titles(result.missed), ["Daily standup notes", "Water the plants"]);
+  assert.deepEqual(
+    result.moved.map((m) => [m.task.title, m.from_date, m.to_date]),
+    [
+      ["Review the OnCore build", "2026-11-30", "2026-12-11"],
+      ["Dependent step", "2026-12-03", "2026-12-09"],
+      ["Garage shelves", "2026-12-04", "2026-12-07"],
+    ],
+    "OnCore once on Mon (not again on Wed); Draft the budget (moved back) and Week 48's task left out"
+  );
+});
+
+await test("week history: Work / Personal / All applies to Done, Missed and Moved", async () => {
+  const work = (await readWeek("work")).result;
+  assert.deepEqual(titles(work.done), ["Send the Q4 export"]);
+  assert.deepEqual(titles(work.missed), ["Daily standup notes"]);
+  assert.deepEqual(titles(work.moved.map((m) => m.task)), ["Dependent step", "Review the OnCore build"]);
+  const personal = (await readWeek("personal")).result;
+  assert.deepEqual(titles(personal.done), ["Book the dentist"]);
+  assert.deepEqual(titles(personal.missed), ["Water the plants"]);
+  assert.deepEqual(titles(personal.moved.map((m) => m.task)), ["Garage shelves"], "personal by its project's tag");
+});
+
+await test("week history: every read is filtered by user; Done/Missed by status and the ET week's bounds", async () => {
+  const { calls } = await readWeek("all");
+  assert.ok(calls.length >= 8, "done, missed, three logs, brief, the candidates' logs and tasks");
+  for (const call of calls) assert.ok(call.filters.some(([op, col, val]) => op === "eq" && col === "user_id" && val === USER), `${call.table} filtered by user`);
+  const statusReads = calls.filter((c) => c.table === "tasks" && c.filters.some(([op, col]) => op === "eq" && col === "status"));
+  assert.deepEqual(statusReads.map((c) => c.filters.find(([, col]) => col === "status")[2]).sort(), ["Done", "Missed"]);
+  for (const call of statusReads) {
+    assert.deepEqual(call.filters.find(([op, col]) => op === "gte" && col === "due_at")[2], "2026-11-30T05:00:00.000Z", "Mon 00:00 ET");
+    assert.deepEqual(call.filters.find(([op, col]) => op === "lte" && col === "due_at")[2], "2026-12-07T04:59:59.999Z", "Sun 23:59:59.999 ET");
+  }
+});
+
+await test("week history: a part that fails comes back in `failed`, the others still load", async () => {
+  const q = need(historyQueries, "week-history-queries");
+  const fake = fakeClient(W49);
+  const client = { from: (table) => (table === "task_unblocks" ? { select: () => { throw new Error("down"); } } : fake.client.from(table)) };
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    const result = await q.queryWeekHistory(client, USER, WEEK49, "all");
+    assert.deepEqual(result.failed, ["moved"]);
+    assert.equal(result.moved.length, 0);
+    assert.equal(result.done.length, 2);
+  } finally {
+    console.error = errors;
+  }
+});
+
+// ── 3. The board's pieces ─────────────────────────────────────────────────
+
+await test("board: another week's done lines = the board's own done list + its history, each once, none that is open again", async () => {
+  const lib = need(history, "week-history");
+  const { result } = await readWeek("all");
+  const justTicked = rawTask(20, "Ticked Done just now", "2026-12-03", { status: "Done" });
+  const reopened = result.done.find((t) => t.title === "Book the dentist");
+  const days = lib.weekHistoryDays({ weekStart: WEEK49, boardDone: [justTicked, result.done[0]], history: result, openIds: new Set([reopened.id]) });
+  assert.deepEqual(titles(days.done), ["Send the Q4 export", "Ticked Done just now"], "the reopened task isn't a done line; the first done task once");
+  assert.deepEqual(days.missedByDate.get("2026-12-01").map((t) => t.title), ["Daily standup notes"]);
+  assert.deepEqual(days.missedByDate.get("2026-12-03").map((t) => t.title), ["Water the plants"]);
+  assert.deepEqual(days.movedByDate.get("2026-11-30").map((m) => m.to_date), ["2026-12-11"]);
+  assert.deepEqual(days.movedByDate.get("2026-12-02"), [], "not again on Wed");
+});
+
+await test("board: the current week takes nothing from history (its done list is the streamed one, untouched)", () => {
+  const lib = need(history, "week-history");
+  const boardDone = [rawTask(21, "Done this week", "2026-12-08", { status: "Done" })];
+  const days = lib.weekHistoryDays({ weekStart: "2026-12-07", boardDone, history: null, openIds: new Set() });
+  assert.equal(days.done, boardDone, "the same array");
+  assert.ok([...days.missedByDate.values()].every((list) => list.length === 0));
+  assert.ok([...days.movedByDate.values()].every((list) => list.length === 0));
+});
+
+await test("board: late copies still land on a past week's days (an open task due Thu 3 Dec is Overdue, with its copy on Thu)", () => {
+  const lib = need(board, "today-board");
+  const open = [rawTask(10, "Chase the vendor", "2026-12-03"), rawTask(30, "Due today", "2026-12-07")];
+  const split = lib.splitTodayBoard({ tasks: open, waiting: [], todayDate: "2026-12-07", now: NOW });
+  const copies = lib.lateCopiesByDay(split.overdue, WEEK49);
+  assert.deepEqual(copies.get("2026-12-03").map((t) => t.title), ["Chase the vendor"]);
+});
+
+await test("labels: Missed and Moved say what happened and when, for a screen reader", () => {
+  const lib = need(history, "week-history");
+  assert.equal(lib.missedCopyLabel("Water the plants ", "2026-12-03"), "Water the plants: missed, was due Thu 3 Dec.");
+  assert.equal(lib.movedToText("2026-12-11"), "to Fri 11 Dec");
+  assert.equal(lib.movedToText(null), "no date now");
+  assert.equal(lib.movedCopyLabel("Review", "2026-11-30", "2026-12-11"), "Review: moved to Fri 11 Dec (was due Mon 30 Nov).");
+  assert.equal(lib.movedCopyLabel("Review", "2026-11-30", null), "Review: moved, no due date now (was due Mon 30 Nov).");
+});
+
+// ── 4. The route ──────────────────────────────────────────────────────────
+
+const restUrls = [];
+globalThis.fetch = async (input) => {
+  const url = typeof input === "string" ? input : input.url;
+  restUrls.push(decodeURIComponent(url));
+  return new Response("[]", { status: 200, headers: { "content-type": "application/json", "content-range": "0-0/0" } });
+};
+const routeMod = await load("src/app/api/today/week-history/route.ts");
+const { NextRequest } = await import("next/server");
+const get = (query, key = LEGACY_KEY) =>
+  need(routeMod, "week-history route").GET(new NextRequest(`http://localhost/api/today/week-history${query}`, { headers: { "X-Mission-Control-Key": key } }));
+
+await test("route: a bad or missing week_start is a 400 before any read", async () => {
+  for (const query of ["", "?week_start=2026-13-01", "?week_start=soon", "?week_start=2026-12-01&week_start=2026-12-02"]) {
+    restUrls.length = 0;
+    const response = await get(query);
+    assert.equal(response.status, 400, query);
+    assert.equal(restUrls.filter((url) => url.includes("/rest/v1/")).length, 0, `${query}: no table read (the key check reads the user first)`);
+  }
+});
+
+await test("route: the FamCal and actions keys are refused (personal-task routes / their allowlist only)", async () => {
+  assert.equal((await get("?week_start=2026-12-01", FAMCAL_KEY)).status, 403);
+  assert.equal((await get("?week_start=2026-12-01", ACTIONS_KEY)).status, 403);
+});
+
+await test("route: 200 with done / missed / moved; the reads carry the user, the Monday-based ET week and the statuses", async () => {
+  restUrls.length = 0;
+  const response = await get("?week_start=2026-12-03&scope=work");
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(Object.keys(body).sort(), ["done", "failed", "missed", "moved", "week_end", "week_start"]);
+  assert.equal(body.week_start, WEEK49);
+  const taskReads = restUrls.filter((url) => url.includes("/rest/v1/tasks?"));
+  assert.ok(taskReads.some((url) => url.includes("status=eq.Done") && url.includes("due_at=gte.2026-11-30T05:00:00.000Z") && url.includes("due_at=lte.2026-12-07T04:59:59.999Z")));
+  assert.ok(taskReads.some((url) => url.includes("status=eq.Missed")));
+  for (const table of ["task_date_cascades", "task_date_cascade_moves", "task_unblocks", "brief_items"]) {
+    assert.ok(restUrls.some((url) => url.includes(`/rest/v1/${table}?`)), `${table} read`);
+  }
+  for (const url of restUrls.filter((u) => u.includes("/rest/v1/"))) assert.ok(url.includes(`user_id=eq.${USER}`), `filtered by user: ${url.slice(0, 120)}`);
+});
+
+// ── 5. Rendered ───────────────────────────────────────────────────────────
+
+const cardData = (extra = {}) => ({
+  id: id(40), title: "Water the plants", tags: [], estimatedMinutes: 30, dueAt: endOf("2026-12-03"), dueState: "Overdue", status: "Missed",
+  blocker: false, pinned: false, syncedToday: false, implementationName: null, squareInput: null, dependencyBlocked: false, updatedAt: null,
+  unblockedAt: null, range: null, priorityScore: 50, projectName: null, waitingOn: null, followUpAt: null, isPersonal: false, needsReview: false,
+  owner: "brent", ownerLabel: null, statusLine: null, ...extra,
+});
+
+await test("rendered: a Missed line and a Moved line are faded copies that only open the task (no Done, no Move to…, not draggable)", () => {
+  const { HistoryCopy } = need(cards, "BoardTaskCard");
+  assert.ok(HistoryCopy, "HistoryCopy is exported");
+  const missed = renderToStaticMarkup(h(HistoryCopy, { task: cardData(), kind: "missed", label: "Water the plants: missed, was due Thu 3 Dec.", onOpen: () => {} }));
+  assert.match(missed, /^<button type="button" class="tb-lc" data-copy="missed" data-task-open="e0000000-0000-4000-8000-000000000040"/);
+  assert.match(missed, /aria-label="Water the plants: missed, was due Thu 3 Dec\."/);
+  assert.match(missed, />Missed</);
+  const moved = renderToStaticMarkup(h(HistoryCopy, { task: cardData({ title: "Review" }), kind: "moved", label: "Review: moved to Fri 11 Dec (was due Mon 30 Nov).", detail: "to Fri 11 Dec", onOpen: () => {} }));
+  assert.match(moved, /data-copy="moved"/);
+  assert.match(moved, />Moved</);
+  assert.match(moved, /class="tb-lc-to" aria-hidden="true">to Fri 11 Dec</);
+  for (const html of [missed, moved]) {
+    assert.doesNotMatch(html, /Done|Move to|draggable/, "no actions");
+  }
+});
+
+// The whole board for the CURRENT week, as Today renders it (Thu 5 Nov 2026, 3 PM ET), compared with the
+// markup origin/main 5d7b223 renders for the same fixture (UPDATE_SNAPSHOT=1 rewrites it, only on purpose).
+const SNAPSHOT = "scripts/fixtures/today-current-week.snapshot.html";
+async function renderCurrentWeek() {
+  const NOW_S4 = new Date("2026-11-05T20:00:00.000Z");
+  const WeekBoardMod = need(await load("src/components/today/sections/WeekBoard.tsx"), "WeekBoard");
+  const { TaskPanelProvider } = need(await load("src/components/tasks/panel/TaskPanelProvider.tsx"), "TaskPanelProvider");
+  const { DateCascadeProvider } = need(await load("src/components/tasks/DateCascadeProvider.tsx"), "DateCascadeProvider");
+  const { ToastProvider } = need(await load("src/components/ui/Toast.tsx"), "Toast");
+  const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime.js");
+  const { SearchParamsContext, PathnameContext } = await import("next/dist/shared/lib/hooks-client-context.shared-runtime.js");
+  const noop = () => {};
+  const router = { push: noop, replace: noop, refresh: noop, back: noop, forward: noop, prefetch: noop };
+  const day = (n, title, date, extra) => rawTask(n, title, date, extra);
+  const props = {
+    weekBoardTasks: [
+      day(50, "Open today A", "2026-11-05"),
+      day(51, "Open Friday", "2026-11-06", { tags: ["personal"] }),
+      day(52, "Open Sunday", "2026-11-08"),
+      day(53, "Late from Monday", "2026-11-02"),
+      day(54, "Late from last week", "2026-10-28"),
+      day(55, "Range this week", "2026-11-06", { start_at: endOf("2026-11-03") }),
+    ],
+    waitingTasks: [day(56, "Waiting on Joe", "2026-11-04", { status: "Blocked/Waiting", waiting_on: "Joe" })],
+    doneTasks: [day(57, "Done Monday", "2026-11-02", { status: "Done" }), day(58, "Done today", "2026-11-05", { status: "Done" })],
+    needsReviewCount: 2, syncedTaskIds: [], updatedAt: NOW_S4.toISOString(), hasError: false, mode: "work", meetings: [], meetingsFailed: false,
+  };
+  const RealDate = globalThis.Date;
+  class FixedDate extends RealDate {
+    constructor(...args) {
+      super(...(args.length === 0 ? [NOW_S4.getTime()] : args));
+    }
+    static now() {
+      return NOW_S4.getTime();
+    }
+  }
+  globalThis.Date = FixedDate;
+  try {
+    return renderToStaticMarkup(
+      h(AppRouterContext.Provider, { value: router },
+        h(PathnameContext.Provider, { value: "/" },
+          h(SearchParamsContext.Provider, { value: new URLSearchParams("") },
+            h(ToastProvider, null, h(DateCascadeProvider, null, h(TaskPanelProvider, { widths: { today: 500, tasks: 660, other: 560 } }, h(WeekBoardMod.WeekBoard, props))))
+          )
+        )
+      )
+    );
+  } finally {
+    globalThis.Date = RealDate;
+  }
+}
+
+await test("rendered: the current week's whole board is byte-for-byte what origin/main renders (done, late, lane, weekend, rail)", async () => {
+  const html = await renderCurrentWeek();
+  if (process.env.UPDATE_SNAPSHOT === "1") fs.writeFileSync(path.join(root, SNAPSHOT), html);
+  assert.ok(html.includes("Late from Monday") && html.includes("Done today") && html.includes("Range this week"), "the fixture drew");
+  assert.doesNotMatch(html, /data-copy=|data-history/, "no missed / moved lines on the current week");
+  assert.equal(html, read(SNAPSHOT), "same markup as origin/main 5d7b223");
+});
+
+// ── 6. Wiring ─────────────────────────────────────────────────────────────
+
+await test("wiring: WeekBoard reads the history for other weeks only, by week and scope, again after a refresh", () => {
+  const src = read("src/components/today/sections/WeekBoard.tsx");
+  const effect = src.slice(src.indexOf("fetch(`/api/today/week-history?"), src.indexOf("fetch(`/api/today/week-history?") + 1600);
+  assert.ok(src.includes("fetch(`/api/today/week-history?"), "the board fetches the history");
+  const before = src.slice(0, src.indexOf("fetch(`/api/today/week-history?"));
+  assert.match(before.slice(before.lastIndexOf("useEffect(")), /if \(isCurrentWeek\) return;/, "not for the current week");
+  assert.match(before.slice(before.lastIndexOf("useEffect(")), /new URLSearchParams\(\{ week_start: selectedWeekStart, scope: mode \}\)/);
+  assert.match(effect, /\}, \[historyVersion, isCurrentWeek, mode, selectedWeekEnd, selectedWeekStart\]\);/, "re-reads after a refresh (historyVersion)");
+  assert.match(src, /setSeen\(\{ weekBoardTasks, waitingTasks, doneTasks \}\);\s*setHistoryVersion\(/, "fresh props bump the version");
+  assert.match(src, /const shownHistory = isCurrentWeek \? null : weekHistory\[historyKey\] \?\? null;/);
+});
+
+await test("wiring: done lines, the day list and the day tabs use the same week's done list; copies follow the late copies (weekdays and weekend)", () => {
+  const src = read("src/components/today/sections/WeekBoard.tsx");
+  assert.match(src, /for \(const task of weekDone\) \{/, "done lines by day from weekDone");
+  assert.match(src, /groupDayList\(\{ board: split\.board, overdue: split\.overdue, done: weekDone, day \}\)/);
+  assert.match(src, /\{renderLateCopies\(column\.date\)\}\s*\{renderHistoryCopies\(column\.date\)\}/, "weekday: after the late copies, outside .tb-full");
+  assert.match(src, /\{renderLateCopies\(date\)\}\s*\{renderHistoryCopies\(date\)\}/, "weekend: after the late copies");
+  const render = src.slice(src.indexOf("const renderHistoryCopies"), src.indexOf("const weekendItems"));
+  assert.doesNotMatch(render, /onDone|move=|draggable|canDrag/, "copies only open the task");
+});
+
+await test("css: missed / moved lines keep the late copy's look (dashed, faded) with their own tag colour; 12 px floor", () => {
+  const css = read("src/components/today/today-board.css");
+  assert.match(css, /\.tb-lc\[data-copy="missed"\] \.tb-lc-tag \{\s*color: var\(--tb-behind\);/);
+  assert.match(css, /\.tb-lc\[data-copy="moved"\] \.tb-lc-tag \{\s*color: var\(--ink-3\);/);
+  assert.match(css, /\.tb-lc-to \{\s*font: 400 12px/);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed > 0) process.exitCode = 1;

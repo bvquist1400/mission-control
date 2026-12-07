@@ -323,6 +323,47 @@ export function LateCopy({ task, label, onOpen }: { task: WeekBoardTaskData; lab
   );
 }
 
+/**
+ * A week other than the current one (Brent 12/7): a faded line on a day for a
+ * task that was Missed there, or one due there and moved since ("Moved · to
+ * Wed 2 Dec"). Like the late copy it only opens the task: no Done, no Move
+ * to…, not draggable, never counted.
+ */
+export function HistoryCopy({
+  task,
+  kind,
+  label,
+  detail,
+  onOpen,
+}: {
+  task: WeekBoardTaskData;
+  kind: "missed" | "moved";
+  label: string;
+  detail?: string;
+  onOpen: () => void;
+}) {
+  return (
+    <button type="button" className="tb-lc" data-copy={kind} data-task-open={task.id} onClick={onOpen} aria-label={label} title={label}>
+      <span className="tb-lc-tag" aria-hidden="true">
+        {kind === "missed" ? "Missed" : "Moved"}
+      </span>
+      <span className="tb-lc-body">
+        <span className="tb-lc-t">{task.title}</span>
+        {detail ? (
+          <span className="tb-lc-to" aria-hidden="true">
+            {detail}
+          </span>
+        ) : null}
+      </span>
+      {task.squareInput ? (
+        <span className="tb-sq-end">
+          <ProjectSquare {...task.squareInput} editable={false} />
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
 export function DoneRow({ task, onOpen }: { task: WeekBoardTaskData; onOpen: () => void }) {
   return (
     <button type="button" className="tb-dn" data-task-open={task.id} onClick={onOpen} aria-label={`${task.title} (done)`}>

@@ -1,0 +1,212 @@
+import { etDate } from '@/lib/task-range';
+import { addDateOnlyDays } from '@/lib/today/week-board';
+import { stripDateLabel } from '@/lib/today/today-board';
+import { mondayOf, parseDayParam } from '@/lib/today/today-day';
+
+/**
+ * Today: a week other than the current one (Brent 12/7, Week 49 showed
+ * "nothing done" on every day). The current week's board streams its Done
+ * tasks from the server; any other week now loads the same story on demand
+ * from `GET /api/today/week-history`:
+ *
+ *   1. Done: Done tasks due that week, drawn as the current week's done lines,
+ *      on the same day the current week uses: the task's DUE day (ET), not the
+ *      day it was finished (see `queryWeekDoneTasks`).
+ *   2. Late: the faded late copies keep working (they come from the open tasks
+ *      the board already loads; nothing new here).
+ *   3. Missed: Missed tasks (recurring occurrences that were never done) due
+ *      that week, a faded "Missed" line on their due day.
+ *   4. Moved: tasks that were due on a day of that week and whose due date was
+ *      moved since, a faded "Moved" line on that day saying where the task is
+ *      due now. Read from the date-change records Baseline already keeps (no
+ *      new table): the cascade log (the edited task and every task it moved),
+ *      the brief's Tomorrow / Move (`brief_items.prior_due`) and the unblock
+ *      record's due change (`task_unblocks`). A task appears once, on the
+ *      EARLIEST due day those records show for it. Plain due-date edits that
+ *      moved nothing else leave no record, so they can't show (see the build
+ *      handoff for the exact list).
+ *
+ * The current week is unchanged: it shows none of this extra data. Everything
+ * here is pure and browser-safe; the reads are in `week-history-queries.ts`.
+ */
+
+/** Where a date-change record comes from. */
+export type DueChangeSource = 'cascade_root' | 'cascade_move' | 'brief' | 'unblock';
+
+/** One recorded due-date change of a task: it was due `old_due_at` until `at`. */
+export interface DueChangeRecord {
+  task_id: string;
+  old_due_at: string | null;
+  new_due_at: string | null;
+  /** When the change was made (the record's own time). */
+  at: string;
+  source: DueChangeSource;
+}
+
+/** A moved task's place on the board: due `from_date` before, `to_date` (ET) now (null = no date now). */
+export interface MovedPlacement {
+  task_id: string;
+  from_date: string;
+  to_date: string | null;
+  moved_at: string;
+  source: DueChangeSource;
+}
+
+const SOURCE_ORDER: Record<DueChangeSource, number> = { cascade_root: 0, cascade_move: 1, brief: 2, unblock: 3 };
+
+/** The seven ET dates of the week starting `weekStart` (Mon–Sun). */
+export function weekDatesOf(weekStart: string): string[] {
+  return Array.from({ length: 7 }, (_, index) => addDateOnlyDays(weekStart, index));
+}
+
+/** `?week_start=` for the week-history read: a real date (2000–2099), taken to its Monday. Anything else: null. */
+export function parseWeekStartParam(raw: string | string[] | null | undefined): string | null {
+  const day = parseDayParam(raw);
+  return day ? mondayOf(day) : null;
+}
+
+/** The records' earliest change per task (by the record's time; same time: the earlier old due, then the source). */
+export function earliestChangeByTask(records: ReadonlyArray<DueChangeRecord>): Map<string, DueChangeRecord> {
+  const byTask = new Map<string, DueChangeRecord>();
+  for (const record of records) {
+    if (!record.task_id || !record.old_due_at || !etDate(record.old_due_at)) continue;
+    const atMs = Date.parse(record.at);
+    if (!Number.isFinite(atMs)) continue;
+    const current = byTask.get(record.task_id);
+    if (!current || compareRecords(record, current) < 0) byTask.set(record.task_id, record);
+  }
+  return byTask;
+}
+
+function compareRecords(a: DueChangeRecord, b: DueChangeRecord): number {
+  const at = Date.parse(a.at) - Date.parse(b.at);
+  if (at !== 0) return at;
+  const due = Date.parse(a.old_due_at as string) - Date.parse(b.old_due_at as string);
+  if (due !== 0) return due;
+  return SOURCE_ORDER[a.source] - SOURCE_ORDER[b.source];
+}
+
+/**
+ * The moved tasks to draw in the week starting `weekStart` (Brent 12/7: "Show
+ * the latest move only; a task moved several times appears once on its
+ * original day"). A task's original day is the old due date of its EARLIEST
+ * record; it is drawn there when that day is in the week and the task is due
+ * on another day now (`currentDueById`: its due_at as it is now, null = no
+ * date). A task moved back to its original day, or one not in
+ * `currentDueById` (deleted, or out of the scope), is not drawn. Sorted by
+ * day, then by when it moved.
+ */
+export function movedInWeek(
+  records: ReadonlyArray<DueChangeRecord>,
+  currentDueById: ReadonlyMap<string, string | null>,
+  weekStart: string
+): MovedPlacement[] {
+  const days = new Set(weekDatesOf(weekStart));
+  const placed: MovedPlacement[] = [];
+  for (const [taskId, first] of earliestChangeByTask(records)) {
+    if (!currentDueById.has(taskId)) continue;
+    const from = etDate(first.old_due_at);
+    if (!from || !days.has(from)) continue;
+    const to = etDate(currentDueById.get(taskId) ?? null);
+    if (to === from) continue;
+    placed.push({ task_id: taskId, from_date: from, to_date: to, moved_at: first.at, source: first.source });
+  }
+  return placed.sort((a, b) => (a.from_date === b.from_date ? Date.parse(a.moved_at) - Date.parse(b.moved_at) : a.from_date < b.from_date ? -1 : 1));
+}
+
+/** The task ids of records whose old due date falls in the week (the candidates `movedInWeek` may draw). */
+export function candidateTaskIds(records: ReadonlyArray<DueChangeRecord>, weekStart: string): string[] {
+  const days = new Set(weekDatesOf(weekStart));
+  const ids = new Set<string>();
+  for (const record of records) {
+    const from = etDate(record.old_due_at);
+    if (record.task_id && from && days.has(from)) ids.add(record.task_id);
+  }
+  return [...ids];
+}
+
+/** A brief item's `prior_due` (064: [{ id, due_at, applied_due_at }]) as records, timed by when the item was acted on. */
+export function briefPriorDueRecords(item: { prior_due: unknown; acted_at: string | null; updated_at: string | null }): DueChangeRecord[] {
+  if (!Array.isArray(item.prior_due)) return [];
+  const at = item.acted_at ?? item.updated_at;
+  if (!at) return [];
+  const records: DueChangeRecord[] = [];
+  for (const entry of item.prior_due) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { id, due_at, applied_due_at } = entry as { id?: unknown; due_at?: unknown; applied_due_at?: unknown };
+    if (typeof id !== 'string' || typeof due_at !== 'string') continue;
+    records.push({ task_id: id, old_due_at: due_at, new_due_at: typeof applied_due_at === 'string' ? applied_due_at : null, at, source: 'brief' });
+  }
+  return records;
+}
+
+/** Tasks by their ET due day within the week (other days dropped). */
+export function byDueDay<T extends { due_at: string | null }>(tasks: ReadonlyArray<T>, weekStart: string): Map<string, T[]> {
+  const byDay = new Map<string, T[]>(weekDatesOf(weekStart).map((date) => [date, []]));
+  for (const task of tasks) {
+    const date = etDate(task.due_at);
+    if (date && byDay.has(date)) byDay.get(date)!.push(task);
+  }
+  return byDay;
+}
+
+/**
+ * The done lines of a week that isn't the current one: the board's own done
+ * list (what it streamed plus anything just ticked Done here) and the
+ * week-history read's Done tasks, each task once (the board's copy wins). A
+ * task the board now holds as open (`openIds`: reopened since the read) is
+ * left out, so it is never drawn open and done at once.
+ */
+export function mergeWeekDone<T extends { id: string }>(boardDone: ReadonlyArray<T>, historyDone: ReadonlyArray<T>, openIds: ReadonlySet<string>): T[] {
+  const seen = new Set<string>();
+  const merged: T[] = [];
+  for (const task of [...boardDone, ...historyDone]) {
+    if (seen.has(task.id) || openIds.has(task.id)) continue;
+    seen.add(task.id);
+    merged.push(task);
+  }
+  return merged;
+}
+
+/**
+ * What the board draws from a week's history: the done lines (see
+ * `mergeWeekDone`), the Missed tasks by due day and the moved tasks by their
+ * original day. With no history (the current week) the done lines are the
+ * board's own, untouched, and there are no missed or moved lines. A task the
+ * board now holds as open gets no done or missed line.
+ */
+export function weekHistoryDays<T extends { id: string; due_at: string | null }, M extends { task_id: string; from_date: string }>(input: {
+  weekStart: string;
+  boardDone: ReadonlyArray<T>;
+  history: { done: ReadonlyArray<T>; missed: ReadonlyArray<T>; moved: ReadonlyArray<M> } | null;
+  openIds: ReadonlySet<string>;
+}): { done: ReadonlyArray<T>; missedByDate: Map<string, T[]>; movedByDate: Map<string, M[]> } {
+  const { weekStart, boardDone, history, openIds } = input;
+  const movedByDate = new Map<string, M[]>(weekDatesOf(weekStart).map((date) => [date, []]));
+  if (!history) return { done: boardDone, missedByDate: byDueDay<T>([], weekStart), movedByDate };
+  for (const item of history.moved) movedByDate.get(item.from_date)?.push(item);
+  return {
+    done: mergeWeekDone(boardDone, history.done, openIds),
+    missedByDate: byDueDay(history.missed.filter((task) => !openIds.has(task.id)), weekStart),
+    movedByDate,
+  };
+}
+
+/** The history copies shown per day before "+ n more" (missed and moved each). */
+export const HISTORY_COPY_LIMIT = 3;
+
+/** A Missed copy's accessible name: "Water the plants: missed, was due Mon 30 Nov." */
+export function missedCopyLabel(title: string, dueDate: string | null): string {
+  return `${title.trim()}: missed${dueDate ? `, was due ${stripDateLabel(dueDate)}` : ''}.`;
+}
+
+/** The words after "Moved": "to Wed 2 Dec", or "no date now" for a task with no due date. */
+export function movedToText(toDate: string | null): string {
+  return toDate ? `to ${stripDateLabel(toDate)}` : 'no date now';
+}
+
+/** A Moved copy's accessible name: "Send the export: moved to Wed 2 Dec (was due Mon 30 Nov)." */
+export function movedCopyLabel(title: string, fromDate: string, toDate: string | null): string {
+  const to = toDate ? `moved to ${stripDateLabel(toDate)}` : 'moved, no due date now';
+  return `${title.trim()}: ${to} (was due ${stripDateLabel(fromDate)}).`;
+}

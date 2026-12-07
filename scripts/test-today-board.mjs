@@ -574,13 +574,15 @@ await test("wiring: copies render on past days and the weekend (outside the fold
   assert.match(src, /const handleOpenTask = \(taskId: string\) => \{\s*const raw = rawById\.get\(taskId\);\s*if \(raw\) openTask\(raw\);/);
   assert.match(src, /className="tb-lc-more"\s+onClick=\{\(\) => goToDay\(date, null\)\}/, "'+ n more late' opens that day as a list");
   // In the column, after .tb-full (so a folded past day still shows them).
-  assert.match(src, /<div className="tb-full"[\s\S]*?\n {18}<\/div>\n {18}\{\/\* Outside \.tb-full[^\n]*\n {18}\{renderLateCopies\(column\.date\)\}\n {16}<\/div>/);
+  // (Today past weeks, 12/7: another week's missed / moved lines follow them, also outside .tb-full.)
+  assert.match(src, /<div className="tb-full"[\s\S]*?\n {18}<\/div>\n {18}\{\/\* Outside \.tb-full[^\n]*\n {18}\{renderLateCopies\(column\.date\)\}\n {18}\{renderHistoryCopies\(column\.date\)\}\n {16}<\/div>/);
   assert.match(src, /\{renderLateCopies\(date\)\}/, "the weekend strip too");
   assert.equal((src.match(/const renderLateCopies = /g) ?? []).length, 1, "defined once");
   assert.equal((src.match(/\{renderLateCopies\(/g) ?? []).length, 2, "used in the columns and the weekend, nowhere else");
   // Counts: the header and the day tabs read the board only.
   assert.match(src, /weekDates\.slice\(0, 5\)\.map\(\(date\) => singlesByDate\.get\(date\)\?\.length \?\? 0\)/);
-  assert.match(src, /const dayRowsFor = \(day: string\) => groupDayList\(\{ board: split\.board, overdue: split\.overdue, done, day \}\);/);
+  // (Today past weeks, 12/7: `weekDone` is the streamed done list on the current week, plus the history read on another.)
+  assert.match(src, /const dayRowsFor = \(day: string\) => groupDayList\(\{ board: split\.board, overdue: split\.overdue, done: weekDone, day \}\);/);
   const columnsCall = src.slice(src.indexOf("const columns = dayColumns("), src.indexOf("const hiddenDoneCount"));
   assert.doesNotMatch(columnsCall, /late/i, "dayColumns gets no late copies");
   assert.match(src, /renderCard\(data, "overdue", "overdue", \{ text: overdueLabel\(data\.dueAt, todayDate\), late: true \}\)/, "the real card is still in the Overdue rail");

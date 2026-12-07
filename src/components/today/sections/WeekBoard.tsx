@@ -79,9 +79,12 @@ import {
   type DayGroupKind,
 } from "@/lib/today/today-day";
 import { DayList, type DayRowModel } from "@/components/today/sections/DayList";
+import { HISTORY_COPY_LIMIT, missedCopyLabel, movedCopyLabel, movedToText, weekHistoryDays } from "@/lib/today/week-history";
+import type { WeekHistory } from "@/lib/today/week-history-queries";
 import {
   boardStepsId,
   DoneRow,
+  HistoryCopy,
   LaneBar,
   LateCopy,
   WeeklyTaskCard,
@@ -260,6 +263,12 @@ export function WeekBoard({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [weekOffset, setWeekOffset] = useState(0);
   const [loadedWeek, setLoadedWeek] = useState<string | null>(null);
+  // Another week's Done, Missed and Moved tasks (Brent 12/7), by "<week start>|<scope>"; this week's done tasks stream in props.
+  const [weekHistory, setWeekHistory] = useState<Record<string, WeekHistory>>({});
+  // Bumped when the server streams fresh props (a save refreshed the page), so a shown other week re-reads its history.
+  const [historyVersion, setHistoryVersion] = useState(0);
+  // Days whose missed / moved lines are all shown (past HISTORY_COPY_LIMIT).
+  const [historyExpanded, setHistoryExpanded] = useState<Set<string>>(() => new Set());
   // Done tasks from earlier days start hidden on every visit (Brent 11/6: "Always start hidden"; never remembered).
   const [showDone, setShowDone] = useState(false);
   // Phone: "← Week" from today's list shows the week until the next visit.
@@ -305,6 +314,7 @@ export function WeekBoard({
     if (seen.waitingTasks !== waitingTasks) setWaiting(waitingTasks);
     if (seen.doneTasks !== doneTasks) setDone(doneTasks);
     setSeen({ weekBoardTasks, waitingTasks, doneTasks });
+    setHistoryVersion((version) => version + 1);
   }
 
   useEffect(() => {
@@ -353,7 +363,10 @@ export function WeekBoard({
   const selectedWeekStart = viewDay ? mondayOf(viewDay) : addDateOnlyDays(currentWeekRange.start, weekOffset * 7);
   const selectedWeekEnd = addDateOnlyDays(selectedWeekStart, 6);
   const isCurrentWeek = selectedWeekStart === currentWeekRange.start;
-  const weekLoading = !isCurrentWeek && loadedWeek !== selectedWeekStart;
+  const historyKey = `${selectedWeekStart}|${mode}`;
+  // Another week (Brent 12/7): its Done, Missed and Moved tasks. The current week has none of this (its done tasks stream in props).
+  const shownHistory = isCurrentWeek ? null : weekHistory[historyKey] ?? null;
+  const weekLoading = !isCurrentWeek && (loadedWeek !== selectedWeekStart || !shownHistory);
 
   const toData = useCallback(
     (task: TaskWithImplementation): WeekBoardTaskData => {
@@ -369,7 +382,27 @@ export function WeekBoard({
   const split = splitTodayBoard({ tasks, waiting, todayDate, now });
   const dataById = new Map<string, WeekBoardTaskData>();
   for (const task of [...split.board, ...split.overdue]) dataById.set(task.id, toData(task));
-  const rawById = new Map([...tasks, ...waiting, ...done].map((task) => [task.id, task]));
+  const historyTasks = useMemo(
+    () => (shownHistory ? [...shownHistory.done, ...shownHistory.missed, ...shownHistory.moved.map((item) => item.task)] : []),
+    [shownHistory]
+  );
+  // The board's own rows win over another week's history rows (they are newer).
+  const rawById = new Map([...historyTasks, ...tasks, ...waiting, ...done].map((task) => [task.id, task]));
+  useEffect(() => {
+    if (historyTasks.length > 0) registerTasks(historyTasks);
+  }, [historyTasks, registerTasks]);
+  // A week's done lines: this week's are the streamed ones (unchanged); another week's add its history read,
+  // minus any task the board now holds open (reopened since).
+  const {
+    done: weekDone,
+    missedByDate,
+    movedByDate,
+  } = weekHistoryDays({
+    weekStart: selectedWeekStart,
+    boardDone: done,
+    history: shownHistory,
+    openIds: new Set([...tasks, ...waiting].map((task) => task.id)),
+  });
 
   const placement = placeWeekTasks(split.board, selectedWeekStart, (task) => isDueAtInWeekStarting(task.due_at, selectedWeekStart, TIME_ZONE));
   const laneCards = placement.lane.flatMap((item) => {
@@ -386,7 +419,7 @@ export function WeekBoard({
   }
   for (const list of singlesByDate.values()) list.sort(compareDueThenPriority);
   const doneByDate = new Map<string, WeekBoardTaskData[]>(weekDates.map((date) => [date, []]));
-  for (const task of done) {
+  for (const task of weekDone) {
     const date = etDate(task.due_at);
     if (date && doneByDate.has(date)) doneByDate.get(date)!.push(toData(task));
   }
@@ -479,6 +512,33 @@ export function WeekBoard({
       });
     return () => controller.abort();
   }, [isCurrentWeek, mode, selectedWeekEnd, selectedWeekStart]);
+
+  // Another week's Done, Missed and Moved tasks load on demand too (Brent 12/7: Week 49 said "nothing done"),
+  // and again after a save refreshes the page (historyVersion); the last read stays shown meanwhile.
+  useEffect(() => {
+    if (isCurrentWeek) return;
+    const controller = new AbortController();
+    const key = `${selectedWeekStart}|${mode}`;
+    const query = new URLSearchParams({ week_start: selectedWeekStart, scope: mode });
+    fetch(`/api/today/week-history?${query.toString()}`, { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Failed to load the selected week's done, missed and moved tasks");
+        return response.json() as Promise<WeekHistory>;
+      })
+      .then((history) => {
+        setWeekHistory((current) => ({ ...current, [key]: history }));
+        if (history.failed.length > 0) setError(`Part of the selected week didn't load (${history.failed.join(", ")} tasks).`);
+      })
+      .catch((loadError: unknown) => {
+        if ((loadError as { name?: string }).name === "AbortError") return;
+        // Keep the last read if there is one; otherwise an empty one, so the week stops saying "Loading…".
+        setWeekHistory((current) =>
+          current[key] ? current : { ...current, [key]: { week_start: selectedWeekStart, week_end: selectedWeekEnd, done: [], missed: [], moved: [], failed: ["done", "missed", "moved"] } }
+        );
+        setError(loadError instanceof Error ? loadError.message : "Failed to load the selected week");
+      });
+    return () => controller.abort();
+  }, [historyVersion, isCurrentWeek, mode, selectedWeekEnd, selectedWeekStart]);
 
   useEffect(() => {
     if (!createDueDate || implementations.length > 0) return;
@@ -827,6 +887,57 @@ export function WeekBoard({
     );
   };
 
+  // Another week's missed and moved lines on a day (Brent 12/7): faded like the late copies, after them,
+  // never counted; the first few of each, then "+ n more" shows the rest here.
+  const renderHistoryCopies = (date: string) => {
+    const missed = missedByDate.get(date) ?? [];
+    const moved = movedByDate.get(date) ?? [];
+    if (missed.length === 0 && moved.length === 0) return null;
+    const all = historyExpanded.has(date);
+    const missedShown = all ? missed : missed.slice(0, HISTORY_COPY_LIMIT);
+    const movedShown = all ? moved : moved.slice(0, HISTORY_COPY_LIMIT);
+    const hidden = missed.length - missedShown.length + (moved.length - movedShown.length);
+    return (
+      <div className="tb-late" data-history="">
+        {missedShown.map((task) => {
+          const data = toData(task);
+          return (
+            <HistoryCopy
+              key={`missed-${task.id}`}
+              task={data}
+              kind="missed"
+              label={missedCopyLabel(data.title, etDate(task.due_at))}
+              onOpen={() => handleOpenTask(task.id)}
+            />
+          );
+        })}
+        {movedShown.map((item) => {
+          const data = toData(item.task);
+          return (
+            <HistoryCopy
+              key={`moved-${item.task_id}`}
+              task={data}
+              kind="moved"
+              label={movedCopyLabel(data.title, item.from_date, item.to_date)}
+              detail={movedToText(item.to_date)}
+              onOpen={() => handleOpenTask(item.task_id)}
+            />
+          );
+        })}
+        {hidden > 0 ? (
+          <button
+            type="button"
+            className="tb-lc-more"
+            onClick={() => setHistoryExpanded((current) => new Set(current).add(date))}
+            aria-label={`Show ${hidden} more missed or moved on ${longDayName(date)}`}
+          >
+            + {hidden} more
+          </button>
+        ) : null}
+      </div>
+    );
+  };
+
   const weekendItems = (date: string) => {
     const singles = singlesByDate.get(date) ?? [];
     const ranges = weekendRanges.filter((task) => {
@@ -876,6 +987,7 @@ export function WeekBoard({
           </button>
         ))}
         {renderLateCopies(date)}
+        {renderHistoryCopies(date)}
         {doneShown.map((data) => (
           <button key={`done-${data.id}`} type="button" className="tb-wk-it" data-task-open={data.id} onClick={() => handleOpenTask(data.id)} aria-label={`${data.title} (done)`}>
             <span className="tb-ck" aria-hidden="true">
@@ -1028,7 +1140,7 @@ export function WeekBoard({
   );
 
   // ── The day list's rows ─────────────────────────────────────────────────
-  const dayRowsFor = (day: string) => groupDayList({ board: split.board, overdue: split.overdue, done, day });
+  const dayRowsFor = (day: string) => groupDayList({ board: split.board, overdue: split.overdue, done: weekDone, day });
   const dayView = viewDay
     ? (() => {
         const groups = dayRowsFor(viewDay);
@@ -1262,6 +1374,7 @@ export function WeekBoard({
                   </div>
                   {/* Outside .tb-full, so a folded earlier day still shows them. */}
                   {renderLateCopies(column.date)}
+                  {renderHistoryCopies(column.date)}
                 </div>
               </div>
             );

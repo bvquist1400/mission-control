@@ -274,6 +274,41 @@ export async function queryWeekDoneTasks(
 }
 
 /**
+ * Missed tasks due in [weekStart, weekEnd] (recurring occurrences that were
+ * never done, 053): the week-history read of a week other than the current
+ * one (`src/lib/today/week-history-queries.ts`). Same shape, order and scope
+ * rule as `queryWeekDoneTasks`.
+ */
+export async function queryWeekMissedTasks(
+  supabase: SupabaseClient,
+  userId: string,
+  weekStart: Date,
+  weekEnd: Date,
+  scope: TaskScope = 'all',
+  limit = 200
+): Promise<TaskWithImplementation[]> {
+  const { data, error } = await supabase
+    .from('tasks')
+    .select(TASK_WITH_RELATIONS_SELECT)
+    .eq('user_id', userId)
+    .eq('status', 'Missed')
+    .gte('due_at', weekStart.toISOString())
+    .lte('due_at', weekEnd.toISOString())
+    .order('due_at', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(scope === 'all' ? limit : 1000);
+
+  if (error) {
+    throw error;
+  }
+
+  return filterTasksByScope(
+    normalizeTaskWithRelationsList((data || []) as Array<Record<string, unknown>>),
+    scope
+  ).slice(0, limit);
+}
+
+/**
  * Blocked/Waiting tasks enriched with unresolved-dependency summaries.
  * Mirrors the `view=waiting_summary` branch.
  */

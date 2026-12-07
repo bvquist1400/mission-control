@@ -843,6 +843,32 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
+/* Another week's missed / moved lines (Brent 12/7): the late copy's look, their own tag colour. */
+.tb-lc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tb-lc-to {
+  font: 400 12px/1.2 var(--font-mono);
+  color: var(--ink-3);
+}
+.tb-lc[data-copy="missed"] {
+  border-left-color: var(--tb-behind);
+}
+.tb-lc[data-copy="missed"] .tb-lc-tag {
+  color: var(--tb-behind);
+}
+.tb-lc[data-copy="moved"] {
+  border-left-color: var(--rule);
+}
+.tb-lc[data-copy="moved"] .tb-lc-tag {
+  color: var(--ink-3);
+}
+.tb-lc[data-copy]:hover {
+  border-left-color: var(--ink-3);
+}
 .tb-lc .tb-sq-end {
   margin-left: auto;
   flex: none;
