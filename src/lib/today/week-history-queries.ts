@@ -10,6 +10,7 @@ import {
   candidateTaskIds,
   dedupeDueChanges,
   movedInWeek,
+  recordsBeforeInstall,
   type DueChangeRecord,
   type MovedPlacement,
 } from '@/lib/today/week-history';
@@ -79,7 +80,7 @@ async function readAll(
 
 const text = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
-/** 080's move log not there yet (the app deployed before the migration): read as no rows, the older records still count. */
+/** 080's move log (or its install marker) not there yet (the app deployed before the migration): read as no rows, the older records still count. */
 function isMissingMoveLog(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const code = String((error as { code?: unknown }).code ?? '');
@@ -96,6 +97,20 @@ async function readMoveLog(supabase: SupabaseClient, userId: string, apply: (que
     if (isMissingMoveLog(error)) return [];
     throw error;
   }
+}
+
+/**
+ * When 080 started recording (`task_due_moves_install`, one row, not per
+ * user): moves from then on are read from the log only. Null when 080 isn't
+ * applied yet (every older record then counts, as before).
+ */
+async function readMoveLogInstall(supabase: SupabaseClient): Promise<string | null> {
+  const { data, error } = await (supabase.from('task_due_moves_install').select('installed_at') as unknown as PageQuery).limit(1);
+  if (error) {
+    if (isMissingMoveLog(error)) return null;
+    throw error;
+  }
+  return text(data?.[0]?.installed_at);
 }
 
 /** The move log (080), the cascade log (061/062: the edited task and each task it moved) and the unblock record (067) whose old due is within the week's bounds. */
@@ -154,7 +169,14 @@ export async function queryWeekMovedTasks(
   scope: TaskScope = 'all'
 ): Promise<MovedTask[]> {
   const { start, end } = weekBoundsOf(weekStart);
-  const [weekLog, brief] = await Promise.all([readLogRecords(supabase, userId, { start, end }), readBriefRecords(supabase, userId)]);
+  const [allWeekLog, allBrief, installedAt] = await Promise.all([
+    readLogRecords(supabase, userId, { start, end }),
+    readBriefRecords(supabase, userId),
+    readMoveLogInstall(supabase),
+  ]);
+  // From 080's install on, the move log is the only source (recordsBeforeInstall).
+  const weekLog = recordsBeforeInstall(allWeekLog, installedAt);
+  const brief = recordsBeforeInstall(allBrief, installedAt);
   const candidates = candidateTaskIds([...weekLog, ...brief], weekStart);
   if (candidates.length === 0) return [];
   const tasks = await readTasks(supabase, userId, candidates, scope);

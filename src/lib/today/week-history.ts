@@ -22,11 +22,14 @@ import { mondayOf, parseDayParam } from '@/lib/today/today-day';
  *      due now. Read from the due-date move log (`task_due_moves`, migration
  *      080: a trigger records EVERY due-date change, whatever path made it,
  *      from the day 080 is applied; Brent 12/7, "Yes, record moves") and, for
- *      moves made before it, the records Baseline already kept: the cascade
- *      log (the edited task and every task it moved), the brief's Tomorrow /
- *      Move (`brief_items.prior_due`) and the unblock record's due change
- *      (`task_unblocks`). An older record that the move log also holds is
- *      dropped (`dedupeDueChanges`). A task appears once PER WEEK it was moved
+ *      moves made BEFORE it only, the records Baseline already kept: the
+ *      cascade log (the edited task and every task it moved), the brief's
+ *      Tomorrow / Move (`brief_items.prior_due`) and the unblock record's due
+ *      change (`task_unblocks`). From 080's install time on the log is the
+ *      one source (`recordsBeforeInstall`), so an edit plus an unblock or a
+ *      cascade in one save can't draw a date the log collapsed away; an
+ *      older record that the move log also holds (a save made as 080 went
+ *      in) is dropped (`dedupeDueChanges`). A task appears once PER WEEK it was moved
  *      out of (Brent 12/7, "Yes, once per week"): on the day its earliest move
  *      out of that week left, so a task rolled forward week to week shows in
  *      every week it passed through.
@@ -75,8 +78,10 @@ const sameInstant = (a: string | null, b: string | null): boolean => {
  * task, same old and new due instant, timed within DUPLICATE_WINDOW_MS. The
  * trigger logs every due change, so after 080 a cascade, brief or unblock
  * move is recorded twice; the move log's row is kept (it is the one every
- * path writes). Duplicates could not change a placement (same old due), but
- * this keeps one record per move.
+ * path writes). Since fix round 4 the older records made after 080's install
+ * are dropped first (`recordsBeforeInstall`); this still catches a save that
+ * was under way as 080 went in (its older record timed by the transaction's
+ * start, just before the install time, its log row just after).
  */
 export function dedupeDueChanges(records: ReadonlyArray<DueChangeRecord>): DueChangeRecord[] {
   const logged = new Map<string, DueChangeRecord[]>();
@@ -97,6 +102,26 @@ export function dedupeDueChanges(records: ReadonlyArray<DueChangeRecord>): DueCh
         Math.abs(Date.parse(row.at) - atMs) <= DUPLICATE_WINDOW_MS
     );
   });
+}
+
+/**
+ * Fix round 4 (Brent 12/7, "yes start the fix round"): once 080 is in, its
+ * log is the only source of moves. `installedAt` is when 080 started
+ * recording (`task_due_moves_install`, one row for everybody, so it holds for
+ * a user with no log rows yet): an older record (cascade, brief, unblock)
+ * counts only if it was made before then; the log's own rows always count.
+ * The log keeps one row per task per transaction, so a save that edited a
+ * task and then unblocked or cascaded it is one row from where the task was
+ * before the save, while the older record would name the in-between date.
+ * `installedAt` null (080 not applied, or the marker unreadable): every
+ * record counts, as before 080. A record with no readable time is dropped
+ * when there is a cutoff (it can't be placed on either side of it).
+ */
+export function recordsBeforeInstall(records: ReadonlyArray<DueChangeRecord>, installedAt: string | null): DueChangeRecord[] {
+  if (!installedAt) return [...records];
+  const cutoff = recordTimeMicros(installedAt);
+  if (!Number.isFinite(cutoff)) return [...records];
+  return records.filter((record) => record.source === 'due_move' || recordTimeMicros(record.at) < cutoff);
 }
 
 /** The seven ET dates of the week starting `weekStart` (Mon–Sun). */

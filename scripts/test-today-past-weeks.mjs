@@ -51,6 +51,13 @@
 //      candidate before placement and apply the limit last (Codex: 200 tasks
 //      finished in Week 48 no longer hide a fallback line), in two rounds of
 //      parallel reads.
+//  10. Fix round 4 (Brent 12/7, simplify): the log has no key to auth.users
+//      (a held user row is never waited on) and gives up on any other lock
+//      once per transaction (50 ms at most in all); 080 writes an install
+//      marker and from then on the log is the only source of moves, so an
+//      edit plus an unblock or a cascade in one save draws the date before
+//      the save (Codex: Wed 2 Dec, not Mon 30 Nov); moves before 080 still
+//      read from the older records, each once.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -332,7 +339,8 @@ await test("week history: Work / Personal / All applies to Done, Missed and Move
 await test("week history: every read is filtered by user; Done/Missed by status and the ET week's bounds", async () => {
   const { calls } = await readWeek("all");
   assert.ok(calls.length >= 8, "done, missed, three logs, brief, the candidates' logs and tasks");
-  for (const call of calls) assert.ok(call.filters.some(([op, col, val]) => op === "eq" && col === "user_id" && val === USER), `${call.table} filtered by user`);
+  // fr4: the install marker is one row for everybody (when 080 started), no user data.
+  for (const call of calls.filter((c) => c.table !== "task_due_moves_install")) assert.ok(call.filters.some(([op, col, val]) => op === "eq" && col === "user_id" && val === USER), `${call.table} filtered by user`);
   const statusReads = calls.filter((c) => c.table === "tasks" && c.filters.some(([op, col]) => op === "eq" && col === "status"));
   assert.deepEqual([...new Set(statusReads.map((c) => c.filters.find(([, col]) => col === "status")[2]))].sort(), ["Done", "Missed"], "each read paged to its empty page (fr3)");
   for (const call of statusReads) {
@@ -438,7 +446,8 @@ await test("route: 200 with done / missed / moved; the reads carry the user, the
   for (const table of ["task_date_cascades", "task_date_cascade_moves", "task_unblocks", "brief_items"]) {
     assert.ok(restUrls.some((url) => url.includes(`/rest/v1/${table}?`)), `${table} read`);
   }
-  for (const url of restUrls.filter((u) => u.includes("/rest/v1/"))) assert.ok(url.includes(`user_id=eq.${USER}`), `filtered by user: ${url.slice(0, 120)}`);
+  // fr4: the install marker is one row for everybody (when 080 started), no user data.
+  for (const url of restUrls.filter((u) => u.includes("/rest/v1/") && !u.includes("/rest/v1/task_due_moves_install?"))) assert.ok(url.includes(`user_id=eq.${USER}`), `filtered by user: ${url.slice(0, 120)}`);
 });
 
 // ── 5. Rendered ───────────────────────────────────────────────────────────
@@ -654,7 +663,8 @@ await test("done read: Work / Personal / All, and every read (tasks and status r
   assert.ok(!Object.keys(placedDays((await doneOf(WEEK49, "work")).rows)).includes("No due date, finished Fri"));
   const { calls } = await doneOf(WEEK49);
   assert.ok(calls.some((c) => c.table === "task_status_transitions"), "status rows read");
-  for (const call of calls) assert.ok(call.filters.some(([op, col, val]) => op === "eq" && col === "user_id" && val === USER), `${call.table} filtered by user`);
+  // fr4: the install marker is one row for everybody (when 080 started), no user data.
+  for (const call of calls.filter((c) => c.table !== "task_due_moves_install")) assert.ok(call.filters.some(([op, col, val]) => op === "eq" && col === "user_id" && val === USER), `${call.table} filtered by user`);
   const inWeek = calls.find((c) => c.table === "task_status_transitions" && c.filters.some(([op, col]) => op === "gte" && col === "transitioned_at"));
   assert.ok(inWeek.filters.some(([op, col, val]) => op === "eq" && col === "to_status" && val === "Done"));
   assert.equal(inWeek.filters.find(([op, col]) => op === "gte" && col === "transitioned_at")[2], "2026-11-30T05:00:00.000Z");
@@ -781,8 +791,8 @@ await test("moved: before 080 is applied (no task_due_moves table) the older rec
   const fake = fakeClient(W49);
   const client = {
     from: (table) =>
-      table === "task_due_moves"
-        ? { select: () => { const err = { code: "PGRST205", message: "Could not find the table 'public.task_due_moves' in the schema cache" }; const q = { eq: () => q, gt: () => q, gte: () => q, lte: () => q, in: () => q, not: () => q, order: () => q, limit: () => Promise.resolve({ data: null, error: err }) }; return q; } }
+      table === "task_due_moves" || table === "task_due_moves_install"
+        ? { select: () => { const err = { code: "PGRST205", message: `Could not find the table 'public.${table}' in the schema cache` }; const q = { eq: () => q, gt: () => q, gte: () => q, lte: () => q, in: () => q, not: () => q, order: () => q, limit: () => Promise.resolve({ data: null, error: err }) }; return q; } }
         : fake.client.from(table),
   };
   const result = await need(historyQueries, "week-history-queries").queryWeekHistory(client, USER, WEEK49, "all");
@@ -812,7 +822,7 @@ await test("migration 080: one AFTER UPDATE OF due_at trigger, only on a real ch
   const sql = read("supabase/migrations/080_task_due_moves.sql");
   assert.match(sql, /CREATE TRIGGER trg_tasks_due_moves\s+AFTER UPDATE OF due_at ON tasks\s+FOR EACH ROW\s+WHEN \(OLD\.due_at IS DISTINCT FROM NEW\.due_at\)/);
   assert.doesNotMatch(sql, /AFTER INSERT|BEFORE INSERT|INSERT OR UPDATE/, "never on inserts");
-  assert.match(sql, /EXCEPTION WHEN OTHERS THEN\s+RAISE WARNING/, "a failed insert never fails the update");
+  assert.match(sql, /EXCEPTION WHEN OTHERS THEN\s+(?:IF SQLSTATE = '55P03' THEN\s+PERFORM set_config\('task_due_moves\.lock_failed', 'on', true\);\s+END IF;\s+)?RAISE WARNING/, "a failed insert never fails the update");
   assert.match(sql, /SECURITY DEFINER\s+SET search_path = public, pg_temp/);
   assert.match(sql, /FOR SELECT USING \(\(SELECT auth\.uid\(\)\) = user_id\)/);
   assert.match(sql, /FOR INSERT WITH CHECK \(false\)/);
@@ -901,7 +911,7 @@ await test("fr2 migration 080: moved_at defaults to clock_timestamp() (also on a
   assert.doesNotMatch(sql, /DEFAULT now\(\)/);
   assert.match(sql, /ALTER TABLE task_due_moves ALTER COLUMN moved_at SET DEFAULT clock_timestamp\(\);/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION task_due_moves_record\(\)\s+RETURNS trigger\s+LANGUAGE plpgsql\s+SECURITY DEFINER\s+SET search_path = public, pg_temp\s+SET lock_timeout = '\w+'\s+AS \$\$/);
-  assert.match(sql, /EXCEPTION WHEN OTHERS THEN\s+RAISE WARNING 'task_due_moves: due-date move of task % not recorded \(SQLSTATE %\)'/);
+  assert.match(sql, /EXCEPTION WHEN OTHERS THEN\s+(?:IF SQLSTATE = '55P03' THEN\s+PERFORM set_config\('task_due_moves\.lock_failed', 'on', true\);\s+END IF;\s+)?RAISE WARNING 'task_due_moves: due-date move of task % not recorded \(SQLSTATE %\)'/);
 });
 
 // ── 9. Fix round 3 (Codex first review of f6e59ae: F1 P1, F2 P2, F3 P2) ──
@@ -913,7 +923,7 @@ await test("fr3 F1 migration 080: the log write never waits: ROW EXCLUSIVE NOWAI
   const guard = fn.slice(fn.lastIndexOf("  BEGIN\n"));
   assert.match(guard, /^  BEGIN\n(?:\s*--[^\n]*\n)*\s*LOCK TABLE task_due_moves IN ROW EXCLUSIVE MODE NOWAIT;/, "the NOWAIT lock is the guard's first statement");
   assert.ok(guard.indexOf("NOWAIT") < guard.indexOf("UPDATE task_due_moves") && guard.indexOf("UPDATE task_due_moves") < guard.indexOf("INSERT INTO task_due_moves"), "before any write to the log");
-  assert.match(guard, /EXCEPTION WHEN OTHERS THEN\s+RAISE WARNING 'task_due_moves: due-date move of task % not recorded \(SQLSTATE %\)', NEW\.id, SQLSTATE;\s+END;\s+RETURN NULL;/);
+  assert.match(guard, /EXCEPTION WHEN OTHERS THEN\s+(?:IF SQLSTATE = '55P03' THEN\s+PERFORM set_config\('task_due_moves\.lock_failed', 'on', true\);\s+END IF;\s+)?RAISE WARNING 'task_due_moves: due-date move of task % not recorded \(SQLSTATE %\)', NEW\.id, SQLSTATE;\s+END;\s+RETURN NULL;/);
   assert.doesNotMatch(fn, /lock_timeout = '1s'/);
 });
 
@@ -1050,6 +1060,150 @@ await test("fr3 F2: a normal week's done lines are unchanged (FIN: same tasks, s
     "Re-done with no row",
     "No due date, finished Fri",
   ]);
+});
+
+// ── 10. Fix round 4 (Brent 12/7, "yes start the fix round": simplify the move log) ──
+
+const fnOf = (sql) => sql.slice(sql.indexOf("CREATE OR REPLACE FUNCTION task_due_moves_record()"), sql.indexOf("COMMENT ON FUNCTION task_due_moves_record()"));
+
+await test("fr4 1 migration 080: the log waits on nothing outside its table: no foreign key to auth.users (dropped on an earlier draft's copy too), the task key only; NOWAIT on the log kept", () => {
+  const sql = read("supabase/migrations/080_task_due_moves.sql");
+  assert.doesNotMatch(sql.replace(/^\s*--.*$/gm, ""), /REFERENCES auth\.users/, "no key to auth.users (a held user row was waited on, 50 ms per task)");
+  assert.match(sql, /\n  user_id UUID NOT NULL,\n/);
+  assert.match(sql, /task_id UUID NOT NULL REFERENCES tasks\(id\) ON DELETE CASCADE,/, "a deleted task still takes its rows");
+  assert.match(sql, /ALTER TABLE task_due_moves DROP CONSTRAINT IF EXISTS task_due_moves_user_id_fkey;/);
+  const guard = fnOf(sql).slice(fnOf(sql).lastIndexOf("  BEGIN\n"));
+  assert.match(guard, /^  BEGIN\n(?:\s*--[^\n]*\n)*\s*LOCK TABLE task_due_moves IN ROW EXCLUSIVE MODE NOWAIT;/, "NOWAIT on the log is still the guard's first statement");
+  assert.doesNotMatch(fnOf(sql), /auth\.users/, "and no lock taken on the user's row instead");
+});
+
+await test("fr4 1 migration 080: any other lock is given up on once per transaction: after a 55P03 the rest of that transaction's moves are skipped (WARNING, no wait), so a bulk UPDATE waits 50 ms at most in all", () => {
+  const sql = read("supabase/migrations/080_task_due_moves.sql");
+  const fn = fnOf(sql);
+  assert.match(fn, /SET lock_timeout = '50ms'/);
+  assert.match(fn, /IF current_setting\('task_due_moves\.lock_failed', true\) = 'on' THEN\s+RAISE WARNING 'task_due_moves: due-date move of task % not recorded \(SQLSTATE 55P03\)', NEW\.id;\s+RETURN NULL;\s+END IF;/);
+  assert.ok(fn.indexOf("task_due_moves.lock_failed") < fn.indexOf("LOCK TABLE task_due_moves"), "checked before any lock is asked for");
+  assert.match(fn, /EXCEPTION WHEN OTHERS THEN\s+IF SQLSTATE = '55P03' THEN\s+PERFORM set_config\('task_due_moves\.lock_failed', 'on', true\);\s+END IF;\s+RAISE WARNING 'task_due_moves: due-date move of task % not recorded \(SQLSTATE %\)', NEW\.id, SQLSTATE;\s+END;\s+RETURN NULL;/, "set transaction-local, only on a lock give-up");
+});
+
+await test("fr4 1 docs: 080, CLAUDE.md and AGENTS.md say exactly what is guaranteed (no 'never waits' left; the user row and the log are never waited on; 50 ms per transaction otherwise)", () => {
+  const sql = read("supabase/migrations/080_task_due_moves.sql").replace(/\n--\s*/g, " ");
+  assert.doesNotMatch(sql, /It never waits on a lock either|never raises and never waits/);
+  assert.match(sql, /never waits on a lock another session holds on the user's row or on the log/);
+  assert.match(sql, /at most 50 ms in the whole transaction/);
+  for (const doc of ["CLAUDE.md", "AGENTS.md"]) {
+    const text = read(doc);
+    assert.doesNotMatch(text, /never fails or blocks a task update/, doc);
+    assert.match(text, /no foreign key to auth\.users/, doc);
+    assert.match(text, /50 ms in a whole transaction/, doc);
+    assert.match(text, /task_due_moves_install/, doc);
+  }
+});
+
+await test("fr4 2 migration 080: an install marker (task_due_moves_install, one row, clock_timestamp() after the trigger), kept on re-apply, readable by signed-in users, dropped by the rollback; in the generated types", () => {
+  const sql = read("supabase/migrations/080_task_due_moves.sql");
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS task_due_moves_install \(\s+id BOOLEAN PRIMARY KEY DEFAULT true CHECK \(id\),\s+installed_at TIMESTAMPTZ NOT NULL\s+\);/);
+  assert.match(sql, /INSERT INTO task_due_moves_install \(id, installed_at\) VALUES \(true, clock_timestamp\(\)\)\s+ON CONFLICT \(id\) DO NOTHING;/);
+  assert.ok(sql.indexOf("CREATE TRIGGER trg_tasks_due_moves") < sql.indexOf("INSERT INTO task_due_moves_install"), "taken once the trigger is in place");
+  assert.match(sql, /ALTER TABLE task_due_moves_install ENABLE ROW LEVEL SECURITY;/);
+  assert.match(sql, /ON task_due_moves_install FOR SELECT TO authenticated, service_role USING \(true\);/);
+  assert.match(sql, /REVOKE ALL ON task_due_moves_install FROM PUBLIC, anon, authenticated, service_role;\s+GRANT SELECT ON task_due_moves_install TO authenticated, service_role;/);
+  assert.ok(read("supabase/rollbacks/080_task_due_moves.down.sql").includes("DROP TABLE IF EXISTS task_due_moves_install;"));
+  const types = read("src/types/supabase.generated.ts");
+  const block = types.slice(types.indexOf("      task_due_moves_install: {"), types.indexOf("      task_status_transitions: {"));
+  assert.match(block, /Row: \{\s+id: boolean\s+installed_at: string\s+\}/);
+});
+
+const INSTALLED = "2026-12-05T17:00:00.000000+00:00"; // 080 applied Sat 5 Dec, noon ET
+
+await test("fr4 2 (pure): recordsBeforeInstall keeps every log row and only the older records made before the install; no install time = everything (before 080)", () => {
+  const lib = need(history, "week-history");
+  assert.equal(typeof lib.recordsBeforeInstall, "function");
+  const before = rec(501, "2026-11-30", "2026-12-02", "2026-12-05T16:59:59.999999+00:00", "cascade_move");
+  const atInstall = rec(501, "2026-12-02", "2026-12-04", INSTALLED, "unblock");
+  const after = rec(501, "2026-12-02", "2026-12-04", "2026-12-06T12:00:00.000000+00:00", "brief");
+  const logged = rec(501, "2026-12-02", "2026-12-04", "2026-12-06T12:00:00.000100+00:00", "due_move");
+  const oldLogRow = rec(501, "2026-11-30", "2026-12-02", "2026-12-01T12:00:00.000000+00:00", "due_move"); // can't be (no log yet), but a log row is never dropped
+  const junk = { ...rec(501, "2026-11-30", "2026-12-02", "x", "cascade_root"), at: "garbage" };
+  const all = [before, atInstall, after, logged, oldLogRow, junk];
+  assert.deepEqual(lib.recordsBeforeInstall(all, INSTALLED).map((r) => r.source), ["cascade_move", "due_move", "due_move"]);
+  assert.deepEqual(lib.recordsBeforeInstall(all, null), all, "080 not in: every record");
+});
+
+// Codex re-check F3: an edit and an unblock in ONE transaction (Mon 7 Dec, 10:00 ET). W was really due
+// Wed 2 Dec; the save sets it to Mon 30 Nov, then completes its blocker, and 067 moves it to Mon 7 Dec.
+// 080 keeps one row Wed 2 Dec → Mon 7 Dec (clock time, after the start); 067's record says Mon 30 Nov →
+// Mon 7 Dec, timed by the transaction's start (now()), so it sorted first and drew Mon 30 Nov.
+const TX = "2026-12-07T15:00:00.000000+00:00";
+const TX_LOG = "2026-12-07T15:00:00.004321+00:00";
+const SAME_SAVE = {
+  ...MOVES,
+  tasks: [rawTask(510, "Edited then unblocked", "2026-12-07"), rawTask(511, "Edited then cascaded", "2026-12-09"), rawTask(512, "Edited then cascaded (root)", "2026-12-10")],
+  task_due_moves: [
+    mv(510, 510, "2026-12-02", "2026-12-07", TX_LOG),
+    mv(511, 511, "2026-12-04", "2026-12-09", TX_LOG.replace("4321", "5321")),
+    mv(512, 512, "2026-12-03", "2026-12-10", TX_LOG.replace("4321", "6321")),
+  ],
+  task_unblocks: [{ id: "u510", user_id: USER, task_id: id(510), prior_due_at: endOf("2026-11-30"), new_due_at: endOf("2026-12-07"), due_changed: true, unblocked_at: TX }],
+  // Edit + cascade in one transaction: the follower set to Tue 1 Dec by hand, then moved on by the
+  // cascade (its record: Tue 1 Dec → Wed 9 Dec); the root edited to Tue 1 Dec, then cascaded on.
+  task_date_cascade_moves: [{ id: "m511", user_id: USER, task_id: id(511), old_due_at: endOf("2026-12-01"), new_due_at: endOf("2026-12-09"), created_at: TX }],
+  // (The cascade stamps its root record with clock_timestamp(), after the edit; its moves with now(), the start.)
+  task_date_cascades: [{ id: "c512", user_id: USER, root_task_id: id(512), root_old_due_at: endOf("2026-12-01"), root_new_due_at: endOf("2026-12-10"), created_at: TX_LOG.replace("4321", "9321") }],
+  brief_items: [],
+  task_due_moves_install: [{ id: true, installed_at: INSTALLED }],
+};
+
+await test("fr4 2 (Codex case): an edit and an unblock in one transaction: Week 49 draws one line from Wed 2 Dec (the date before the save), not Mon 30 Nov", async () => {
+  const lines = (await linesFor(SAME_SAVE, WEEK49)).filter(([title]) => title === "Edited then unblocked");
+  assert.deepEqual(lines, [["Edited then unblocked", "2026-12-02", "2026-12-07"]]);
+});
+
+await test("fr4 2: an edit and a cascade in one transaction (a follower, and a root): one line each, from the date before the save (Fri 4 Dec, Thu 3 Dec), never the in-between Tue 1 Dec", async () => {
+  const lines = await linesFor(SAME_SAVE, WEEK49);
+  assert.deepEqual(lines.filter(([title]) => title.startsWith("Edited then cascaded")), [
+    ["Edited then cascaded (root)", "2026-12-03", "2026-12-10"],
+    ["Edited then cascaded", "2026-12-04", "2026-12-09"],
+  ]);
+});
+
+await test("fr4 2: a pre-080 cascade move (no log row) is still drawn from the cascade log; a task moved before AND after 080 is drawn once per week; a save under way as 080 went in is drawn once", async () => {
+  const tables = {
+    ...MOVES,
+    tasks: [rawTask(520, "Cascaded before 080", "2026-12-08"), rawTask(521, "Before and after 080", "2026-12-11"), rawTask(522, "Saved as 080 went in", "2026-12-09"), rawTask(523, "Unblocked before 080", "2026-12-07")],
+    task_due_moves: [
+      mv(521, 521, "2026-12-02", "2026-12-11", "2026-12-06T15:00:00.000000+00:00"),
+      mv(522, 522, "2026-12-03", "2026-12-09", "2026-12-05T17:00:00.300000+00:00"),
+    ],
+    task_date_cascade_moves: [
+      { id: "m520", user_id: USER, task_id: id(520), old_due_at: endOf("2026-12-01"), new_due_at: endOf("2026-12-08"), created_at: "2026-12-01T15:00:00.000000+00:00" },
+      { id: "m521", user_id: USER, task_id: id(521), old_due_at: endOf("2026-11-30"), new_due_at: endOf("2026-12-02"), created_at: "2026-11-29T15:00:00.000000+00:00" },
+      // Its transaction started just before 080 committed; its move was logged just after (same edge).
+      { id: "m522", user_id: USER, task_id: id(522), old_due_at: endOf("2026-12-03"), new_due_at: endOf("2026-12-09"), created_at: "2026-12-05T16:59:59.800000+00:00" },
+    ],
+    task_date_cascades: [],
+    task_unblocks: [{ id: "u523", user_id: USER, task_id: id(523), prior_due_at: endOf("2026-12-04"), new_due_at: endOf("2026-12-07"), due_changed: true, unblocked_at: "2026-12-04T20:00:00.000000+00:00" }],
+    brief_items: [],
+    task_due_moves_install: [{ id: true, installed_at: INSTALLED }],
+  };
+  const fake = fakeClient(tables);
+  const result = await need(historyQueries, "week-history-queries").queryWeekHistory(fake.client, USER, WEEK49, "all");
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(result.moved.map((m) => [m.task.title, m.from_date, m.to_date, m.source]), [
+    ["Before and after 080", "2026-11-30", "2026-12-11", "cascade_move"],
+    ["Cascaded before 080", "2026-12-01", "2026-12-08", "cascade_move"],
+    ["Saved as 080 went in", "2026-12-03", "2026-12-09", "due_move"],
+    ["Unblocked before 080", "2026-12-04", "2026-12-07", "unblock"],
+  ]);
+  assert.equal(new Set(result.moved.map((m) => m.task_id)).size, result.moved.length, "no task twice");
+  assert.ok(fake.calls.some((c) => c.table === "task_due_moves_install"), "the install time is read");
+});
+
+await test("fr4 2: with no install marker (080 not applied, or a log made by an earlier draft) every older record still counts, as before", async () => {
+  const { task_due_moves_install, ...noMarker } = SAME_SAVE;
+  assert.ok(task_due_moves_install);
+  const lines = (await linesFor({ ...noMarker, task_due_moves: [] }, WEEK49)).map(([title, from]) => [title, from]).sort();
+  assert.deepEqual(lines, [["Edited then cascaded (root)", "2026-12-01"], ["Edited then cascaded", "2026-12-01"], ["Edited then unblocked", "2026-11-30"]]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

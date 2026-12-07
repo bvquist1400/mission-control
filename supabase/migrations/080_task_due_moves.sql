@@ -32,34 +32,62 @@
 --    So: every writer at once (API PATCH, the board, bulk sets, MCP, FamCal,
 --    the brief's brief_item_transition, the cascade functions and their Undo,
 --    067's unblock move, 077, any SQL); never on INSERT (creating a task is
---    not a move); never when an UPDATE leaves the date as it was. A cascade
---    or brief move is therefore recorded here AND in its own older record:
---    the reader (src/lib/today/week-history.ts, dedupeDueChanges) drops the
---    older copy, so no writer had to change.
---    It never blocks or fails a task update: the log write runs in its own
---    exception block (a failure is a WARNING with the task id and SQLSTATE,
---    no row, and the task update goes on). It never waits on a lock either
---    (fix round 3; Codex P1): it first takes the log's ROW EXCLUSIVE lock
---    with NOWAIT, so a lock held (or queued) on the log, e.g. someone
---    rolling 080 back, fails at once with 55P03, caught as that WARNING; and
---    the function runs with lock_timeout 50ms for any other lock its write
---    could meet (the foreign-key check's row lock on the user or the task,
---    an index), so those give up within 50 ms the same way. A wait that long
---    would otherwise run into the caller's statement_timeout, and a query
---    cancel (57014) can't be caught in PL/pgSQL, so it would fail the task
---    update; 50 ms is far below any statement_timeout Baseline runs with
---    (the API roles' are seconds). SECURITY DEFINER with a fixed
---    search_path, so the API roles need no write rights on the log.
+--    not a move); never when an UPDATE leaves the date as it was. A cascade,
+--    brief or unblock move is therefore recorded here AND in its own older
+--    record; from 080's install on the reader takes the log only (3. below),
+--    so no writer had to change.
+--    What the log write guarantees (fix round 4; Codex / Opus P1): a failure
+--    of the write never fails the task update; it never waits on a lock
+--    another session holds on the user's row or on the log; and any other
+--    lock it might meet (none is known) costs at most 50 ms in the whole
+--    transaction, so only a statement already within 50 ms of its own
+--    statement_timeout could still be cancelled by it.
+--      * A failed write is a WARNING naming the task and the SQLSTATE, no
+--        row, and the task update goes on (its own exception block).
+--      * Nothing outside the log is locked: the log has no foreign key to
+--        auth.users (fix round 4), so a session holding the user's row (a
+--        sign-in, an admin edit) is never waited on; user_id is copied from
+--        the task, like the cascade log's and the unblock record's, and none
+--        of them points at auth.users either (nor does tasks.user_id: the
+--        log's rows go with their task). The one outside reference, the
+--        task_id foreign key, checks the task row the UPDATE itself already
+--        holds, so it can't wait on another session.
+--      * The log itself is locked ROW EXCLUSIVE with NOWAIT first: a lock
+--        held or queued on it (DDL, someone rolling 080 back) fails at once
+--        with 55P03, caught as that WARNING. Ordinary traffic (readers, other
+--        task updates, a task delete cascading into the log, autovacuum)
+--        never conflicts with ROW EXCLUSIVE.
+--      * Backstop for anything unforeseen (an index lock, say): the function
+--        runs with lock_timeout 50ms, and after one such give-up (55P03) the
+--        rest of that transaction's moves are not attempted (WARNING each,
+--        no row; a transaction-local flag), so a bulk UPDATE of any size
+--        waits at most 50 ms in all, never 50 ms per task. A wait as long as
+--        the caller's statement_timeout would cancel the whole update (a
+--        cancel, 57014, is not caught by WHEN OTHERS).
+--    SECURITY DEFINER with a fixed search_path, so the API roles need no
+--    write rights on the log.
 --    Source (informational only): 'database' when another trigger or
 --    database function made the change from inside a trigger (e.g. 067's
 --    unblock move), else the request's JWT role ('authenticated' = a signed-in
 --    session or MCP over OAuth, 'service_role' = a machine key), else 'sql'.
 --
+-- 3. task_due_moves_install (fix round 4): one row, when this migration was
+--    applied (clock_timestamp() after the trigger is in place). From then on
+--    the log is the ONLY source of moves the app reads: the older records
+--    (cascade log, brief prior_due, unblock record) count only for moves made
+--    before it (src/lib/today/week-history.ts, recordsBeforeInstall), so the
+--    two can never disagree about one save (an edit and an unblock, or an
+--    edit and a cascade, in one transaction are one log row). One row for
+--    everybody, so it works for a user with no log rows yet. Re-applying 080
+--    keeps the first time (the log keeps its rows); the rollback drops it.
+--    Readable by signed-in users and the service role; nobody writes it.
+--
 -- No backfill: moves before 080 are known only from the older records, which
--- the app keeps reading. No real data here.
+-- the app keeps reading for that time. No real data here.
 --
 -- Rollback: supabase/rollbacks/080_task_due_moves.down.sql (drops the trigger,
--- the function and the log; the app reads a missing log as empty, so the app
+-- the function, the log and its install marker; the app reads a missing log
+-- as empty and a missing marker as "every older record counts", so the app
 -- may stay).
 
 BEGIN;
@@ -68,7 +96,7 @@ SET LOCAL lock_timeout = '10s';
 
 CREATE TABLE IF NOT EXISTS task_due_moves (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL,
   task_id UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   old_due_at TIMESTAMPTZ,
   new_due_at TIMESTAMPTZ,
@@ -78,9 +106,11 @@ CREATE TABLE IF NOT EXISTS task_due_moves (
 );
 
 -- A copy of the log made by an earlier draft of this file (now(), no
--- xact_id) gets the clock default and the column too; no-op otherwise.
+-- xact_id, a foreign key to auth.users) gets the clock default and the
+-- column and loses the key too; no-op otherwise.
 ALTER TABLE task_due_moves ALTER COLUMN moved_at SET DEFAULT clock_timestamp();
 ALTER TABLE task_due_moves ADD COLUMN IF NOT EXISTS xact_id BIGINT NOT NULL DEFAULT (pg_current_xact_id()::text::bigint);
+ALTER TABLE task_due_moves DROP CONSTRAINT IF EXISTS task_due_moves_user_id_fkey;
 
 COMMENT ON TABLE task_due_moves IS
   '080: one row per change of tasks.due_at per transaction (old/new, when, source, transaction), written only by trg_tasks_due_moves; append-only to everyone else, owner SELECT.';
@@ -131,6 +161,13 @@ BEGIN
     v_source := 'sql';
   END;
 
+  -- A lock already given up on in this transaction (55P03 below): don't try
+  -- again, so a bulk UPDATE waits 50 ms at most in all, not per task.
+  IF current_setting('task_due_moves.lock_failed', true) = 'on' THEN
+    RAISE WARNING 'task_due_moves: due-date move of task % not recorded (SQLSTATE 55P03)', NEW.id;
+    RETURN NULL;
+  END IF;
+
   BEGIN
     -- Never wait for the log: a lock held or queued on it fails here at once (55P03).
     LOCK TABLE task_due_moves IN ROW EXCLUSIVE MODE NOWAIT;
@@ -147,6 +184,9 @@ BEGIN
       DELETE FROM task_due_moves WHERE id = v_row;
     END IF;
   EXCEPTION WHEN OTHERS THEN
+    IF SQLSTATE = '55P03' THEN
+      PERFORM set_config('task_due_moves.lock_failed', 'on', true);
+    END IF;
     RAISE WARNING 'task_due_moves: due-date move of task % not recorded (SQLSTATE %)', NEW.id, SQLSTATE;
   END;
 
@@ -155,7 +195,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION task_due_moves_record() IS
-  '080: logs a tasks.due_at change into task_due_moves, one row per task per transaction; never raises and never waits (a failed write, a lock on the log, or any other lock wait over 50ms is a WARNING and the update goes on).';
+  '080: logs a tasks.due_at change into task_due_moves, one row per task per transaction; never raises; never waits on the user row (no key to auth.users) or the log (NOWAIT), and at most 50 ms per transaction for anything else (then a WARNING, no row, and the update goes on).';
 
 REVOKE ALL ON FUNCTION task_due_moves_record() FROM PUBLIC, anon, authenticated, service_role;
 
@@ -165,5 +205,24 @@ CREATE TRIGGER trg_tasks_due_moves
   FOR EACH ROW
   WHEN (OLD.due_at IS DISTINCT FROM NEW.due_at)
   EXECUTE FUNCTION task_due_moves_record();
+
+-- When 080 went in (see 3. above): taken now, after the trigger is in place,
+-- so every move from this moment on is in the log.
+CREATE TABLE IF NOT EXISTS task_due_moves_install (
+  id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
+  installed_at TIMESTAMPTZ NOT NULL
+);
+INSERT INTO task_due_moves_install (id, installed_at) VALUES (true, clock_timestamp())
+  ON CONFLICT (id) DO NOTHING;
+
+COMMENT ON TABLE task_due_moves_install IS
+  '080: one row, when task_due_moves started recording; moves from then on are read from the log only, older records only for moves before it.';
+
+ALTER TABLE task_due_moves_install ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Signed-in users can read when the move log started" ON task_due_moves_install;
+CREATE POLICY "Signed-in users can read when the move log started"
+  ON task_due_moves_install FOR SELECT TO authenticated, service_role USING (true);
+REVOKE ALL ON task_due_moves_install FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON task_due_moves_install TO authenticated, service_role;
 
 COMMIT;

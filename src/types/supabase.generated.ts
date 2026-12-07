@@ -3439,6 +3439,22 @@ export type Database = {
           },
         ]
       }
+      task_due_moves_install: {
+        Row: {
+          id: boolean
+          installed_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          id?: boolean
+          installed_at: string
+        }
+        Update: {
+          id?: boolean
+          installed_at?: string
+        }
+        Relationships: []
+      }
       task_status_transitions: {
         Row: {
           created_at: string
