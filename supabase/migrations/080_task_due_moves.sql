@@ -36,12 +36,14 @@
 --    brief or unblock move is therefore recorded here AND in its own older
 --    record; from 080's install on the reader takes the log only (3. below),
 --    so no writer had to change.
---    What the log write guarantees (fix round 4; Codex / Opus P1): a failure
---    of the write never fails the task update; it never waits on a lock
---    another session holds on the user's row or on the log; and any other
---    lock it might meet (none is known) costs at most 50 ms in the whole
---    transaction, so only a statement already within 50 ms of its own
---    statement_timeout could still be cancelled by it.
+--    What the log write guarantees (fix round 4; Codex / Opus P1; wording
+--    12/8, Codex F4 / Opus P3-1): a failure of the write never fails the
+--    task update; it never waits on a lock another session holds on the
+--    user's row or on the log; and any other lock it might meet (none is
+--    known) is given up after 50 ms, then the rest of the transaction's
+--    moves are skipped (the exact bound is in the backstop below), so only
+--    a statement already within 50 ms of its own statement_timeout at such
+--    a wait could be cancelled by it.
 --      * A failed write is a WARNING naming the task and the SQLSTATE, no
 --        row, and the task update goes on (its own exception block).
 --      * Nothing outside the log is locked: the log has no foreign key to
@@ -58,12 +60,16 @@
 --        task updates, a task delete cascading into the log, autovacuum)
 --        never conflicts with ROW EXCLUSIVE.
 --      * Backstop for anything unforeseen (an index lock, say): the function
---        runs with lock_timeout 50ms, and after one such give-up (55P03) the
---        rest of that transaction's moves are not attempted (WARNING each,
---        no row; a transaction-local flag), so a bulk UPDATE of any size
---        waits at most 50 ms in all, never 50 ms per task. A wait as long as
---        the caller's statement_timeout would cancel the whole update (a
---        cancel, 57014, is not caught by WHEN OTHERS).
+--        runs with lock_timeout 50ms, so any one wait is given up after
+--        50 ms, and after such a give-up (55P03) the rest of that
+--        transaction's moves are not attempted (WARNING each, no row; a
+--        transaction-local flag), so a bulk UPDATE gives up once, never once
+--        per task. Not bounded by it: a ROLLBACK TO a savepoint made before
+--        the give-up also undoes the flag, so each such rollback allows one
+--        more 50 ms wait in the same transaction; and a wait shorter than
+--        50 ms that then gets its lock is not counted at all. A wait as
+--        long as the caller's statement_timeout would cancel the whole
+--        update (a cancel, 57014, is not caught by WHEN OTHERS).
 --    SECURITY DEFINER with a fixed search_path, so the API roles need no
 --    write rights on the log.
 --    Source (informational only): 'database' when another trigger or
@@ -162,7 +168,8 @@ BEGIN
   END;
 
   -- A lock already given up on in this transaction (55P03 below): don't try
-  -- again, so a bulk UPDATE waits 50 ms at most in all, not per task.
+  -- again, so a bulk UPDATE gives up once, not once per task (a ROLLBACK TO
+  -- a savepoint made before the give-up clears the flag).
   IF current_setting('task_due_moves.lock_failed', true) = 'on' THEN
     RAISE WARNING 'task_due_moves: due-date move of task % not recorded (SQLSTATE 55P03)', NEW.id;
     RETURN NULL;
@@ -195,7 +202,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION task_due_moves_record() IS
-  '080: logs a tasks.due_at change into task_due_moves, one row per task per transaction; never raises; never waits on the user row (no key to auth.users) or the log (NOWAIT), and at most 50 ms per transaction for anything else (then a WARNING, no row, and the update goes on).';
+  '080: logs a tasks.due_at change into task_due_moves, one row per task per transaction; never raises; never waits on the user row (no key to auth.users) or the log (NOWAIT); any other lock is given up after 50 ms, and later moves in the same transaction are then skipped (a ROLLBACK TO a savepoint made before it clears that, allowing one more 50 ms wait); a skipped or failed write is a WARNING, no row, and the update goes on.';
 
 REVOKE ALL ON FUNCTION task_due_moves_record() FROM PUBLIC, anon, authenticated, service_role;
 

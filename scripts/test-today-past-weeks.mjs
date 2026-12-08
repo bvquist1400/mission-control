@@ -1090,12 +1090,25 @@ await test("fr4 1 docs: 080, CLAUDE.md and AGENTS.md say exactly what is guarant
   const sql = read("supabase/migrations/080_task_due_moves.sql").replace(/\n--\s*/g, " ");
   assert.doesNotMatch(sql, /It never waits on a lock either|never raises and never waits/);
   assert.match(sql, /never waits on a lock another session holds on the user's row or on the log/);
-  assert.match(sql, /at most 50 ms in the whole transaction/);
+  // Ship-kit wording (Codex F4 / Opus P3-1, 12/8): the flag is undone by a
+  // ROLLBACK TO a savepoint made before the give-up, so "50 ms per whole
+  // transaction" overstated it. Say what holds: each wait is given up after
+  // 50 ms, a bulk UPDATE gives up once (not once per task), and each such
+  // rolled-back savepoint allows one more give-up.
+  const overstated = /at most 50 ms in the whole transaction|50 ms in a whole transaction|50 ms at most in all|at most 50 ms per transaction|waits 50 ms at most/;
+  const raw = read("supabase/migrations/080_task_due_moves.sql");
+  assert.doesNotMatch(sql, overstated, "080 header and function comments");
+  assert.match(sql, /a bulk UPDATE gives up once, never once per task/);
+  assert.match(sql, /ROLLBACK TO a savepoint made before the give-up also undoes the flag, so each such rollback allows one more 50 ms wait/);
+  const fnComment = raw.match(/COMMENT ON FUNCTION task_due_moves_record\(\) IS\s+'([^']*)'/)[1];
+  assert.doesNotMatch(fnComment, overstated, "the function's stored COMMENT");
+  assert.match(fnComment, /a ROLLBACK TO a savepoint made before it clears that, allowing one more/);
   for (const doc of ["CLAUDE.md", "AGENTS.md"]) {
     const text = read(doc);
     assert.doesNotMatch(text, /never fails or blocks a task update/, doc);
     assert.match(text, /no foreign key to auth\.users/, doc);
-    assert.match(text, /50 ms in a whole transaction/, doc);
+    assert.doesNotMatch(text, overstated, doc);
+    assert.match(text, /a bulk UPDATE gives up once, never once per task; a ROLLBACK TO a savepoint made before the give-up clears the flag, so each such rollback allows one more 50 ms wait/, doc);
     assert.match(text, /task_due_moves_install/, doc);
   }
 });
