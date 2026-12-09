@@ -33,10 +33,13 @@ export const WORK_DIGEST_MAX_ITEMS = 20;
 export const WORK_DIGEST_MAX_WAITING = 10;
 /** The filer refuses a file of 10,000 characters or more; the note adds one line. Anything far over that was hand-edited. */
 export const WORK_DIGEST_MAX_BODY_CHARS = 12_000;
-/** The filer refuses a `what` line over 25 words. */
-export const WORK_DIGEST_MAX_WHAT_WORDS = 25;
 
 const MAX_TOPIC_CHARS = 120;
+/**
+ * A `what` line longer than this is trimmed, never refused: there is no word
+ * limit (Brent 12/9: one long item must not blank the digest). The privacy
+ * scan still runs on every line.
+ */
 const MAX_WHAT_CHARS = 300;
 const MAX_NAME_CHARS = 60;
 const MAX_COUNT = 1000;
@@ -321,7 +324,6 @@ function readItem(block: RawBlock): WorkDigestItem | string {
   if (status !== "open" && status !== "settled") return `${id} status must be open or settled`;
 
   const what = cap(field("what"), MAX_WHAT_CHARS);
-  if (what.split(/\s+/).filter(Boolean).length > WORK_DIGEST_MAX_WHAT_WORDS) return `${id} what is over ${WORK_DIGEST_MAX_WHAT_WORDS} words`;
 
   const dueRaw = field("due");
   let due: string | null = null;

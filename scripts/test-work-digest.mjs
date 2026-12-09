@@ -178,6 +178,22 @@ function edit(from, to) {
   return filed(AM_FIXTURE.replace(from, to));
 }
 
+await test("a long what line is read, not refused (no word limit); past 300 characters it is trimmed", () => {
+  need(wd, "parseWorkDigestNote");
+  const longer = `${W3_LINE} Then he will move every other record over next week once it checks out.`;
+  assert.ok(longer.split(/\s+/).length > 25);
+  const parsed = wd.parseWorkDigestNote(edit(W3_LINE, longer));
+  assert.equal(parsed.ok, true, parsed.reason);
+  assert.equal(parsed.value.items[2].what, longer);
+  assert.equal(parsed.value.items.length, 3);
+  const huge = `${W3_LINE} ${"and then some more steps ".repeat(20)}`.trim();
+  const capped = wd.parseWorkDigestNote(edit(W3_LINE, huge));
+  assert.equal(capped.ok, true, capped.reason);
+  assert.ok(capped.value.items[2].what.length <= 300);
+  assert.ok(huge.startsWith(capped.value.items[2].what));
+  assert.equal(wd.WORK_DIGEST_MAX_WHAT_WORDS, undefined);
+});
+
 await test("hand-edited bad notes are unreadable, each with a reason that names the block, not its text", () => {
   need(wd, "parseWorkDigestNote");
   const cases = [
@@ -194,7 +210,6 @@ await test("hand-edited bad notes are unreadable, each with a reason that names 
     [edit("# Work digest\n", "Work digest\n"), /first line/],
     [edit("edition: am", "edition: noon"), /edition must be am or pm/],
     [edit("window: 2026-10-28T15:00:00-04:00 to", "window: yesterday to"), /window must be/],
-    [edit(W3_LINE, `${W3_LINE} Then he will move every other record over next week once it checks out.`), /W3 what is over 25 words/],
     // The filer's privacy scan, repeated on read.
     [edit("asked Saif to check", "asked saif@example.org to check"), /email address/],
     [edit("asked Saif to check", "asked Saif (856-555-0142) to check"), /phone number/],
