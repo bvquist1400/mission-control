@@ -293,13 +293,14 @@ const oauthCall = (name, args) => rpc((request) => mcp.handleMcpUpstreamRequest(
 const toolData = (reply) => JSON.parse(reply.result.content[0].text).data;
 const NEW_TOOLS = ["craft_gear_edit", "get_craft_gear", "ravelry_get_pattern", "ravelry_get_project", "ravelry_get_stash", "ravelry_list_favorites", "ravelry_list_needles", "ravelry_list_projects", "ravelry_list_queue", "ravelry_list_stash", "ravelry_search_patterns"];
 
-await test("MCP: the eleven new tools are listed, read-only Ravelry tools say so, no vendor name, and the contract snapshot has them (103 tools)", async () => {
+await test("MCP: the eleven new tools are listed, read-only Ravelry tools say so, no vendor name, and the contract snapshot has them (same tool list as tools/list)", async () => {
   const list = await rpc(mcp.POST, { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
   const tools = list.result.tools;
   for (const name of NEW_TOOLS) assert.ok(tools.some((t) => t.name === name), name);
   for (const t of tools.filter((t) => t.name.startsWith("ravelry_"))) { assert.match(t.description, /Read only\./, t.name); assert.doesNotMatch(t.description, /Claude|Anthropic|ChatGPT|OpenAI/); }
   const snap = JSON.parse(readFileSync(new URL("./fixtures/mcp-tools.snapshot.json", import.meta.url), "utf8"));
-  assert.equal(snap.length, 103);
+  // The whole surface is pinned by test:mcp-contract; here the snapshot must name exactly the listed tools (no fixed count to bump per new tool).
+  assert.deepEqual(snap.map((t) => t.name).sort(), tools.map((t) => t.name).sort());
   for (const name of NEW_TOOLS) assert.ok(snap.some((t) => t.name === name), `snapshot: ${name}`);
 });
 await test("MCP: on the legacy key path every Ravelry tool is refused before any call (not set up); bad input is refused by the schema", async () => {
