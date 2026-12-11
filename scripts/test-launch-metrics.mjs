@@ -1752,6 +1752,567 @@ await test("refresh: a network error ends in a message, not a silent failure", (
   }
 }
 
+// ─── get_launch_metrics MCP tool (Brent 12/10): read-only, counts only ─────
+// Synthetic fixture only (no real number, id or name). The ratings lookup is a
+// fake fetch; nothing leaves the machine. The real MCP route runs with the
+// Supabase client swapped for a fake that records every call.
+
+{
+  const mcpSummary = await import("../src/lib/launch-metrics/mcp-summary.ts").catch(() => null);
+  const pageData = await import("../src/lib/launch-metrics/page-data.ts");
+  const OWNER = "00000000-0000-4000-8000-0000000000a1";
+  const OTHER = "00000000-0000-4000-8000-0000000000b2";
+  const RUN_ID = "00000000-0000-4000-8000-0000000000d4";
+  const APP_ID = "1234567890";
+  const NOW = new Date("2026-11-12T15:00:00Z"); // Thursday; New York 10:00
+  const needSummary = () => assert.ok(mcpSummary, "src/lib/launch-metrics/mcp-summary.ts is missing");
+
+  const day = (date, source, metric, value, dimension = "") => ({ metric_date: date, source, metric, dimension, value });
+  const datesBetween = (from, to) => {
+    const out = [];
+    for (let d = from; d <= to; d = new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)) out.push(d);
+    return out;
+  };
+  function launchFixtureDaily() {
+    const rows = [];
+    // App database (New York days): sign-ups every day from Mon 10-19, except Wed 11-04.
+    for (const date of datesBetween("2026-10-19", "2026-11-12")) {
+      if (date === "2026-11-04") continue;
+      const n = Number(date.slice(8));
+      rows.push(day(date, "app_db", "signups_real", n % 5), day(date, "app_db", "signups_apple", n % 3), day(date, "app_db", "signups_email", (n % 5) - (n % 3) > 0 ? (n % 5) - (n % 3) : 0));
+    }
+    // A Sunday late-evening sign-up stays on its New York Sunday (11-01), so in the week of 10-26.
+    rows.push(day("2026-11-01", "app_db", "signups_unconfirmed", 1));
+    for (const [metric, value] of Object.entries({
+      total_real_users: 40, total_real_apple: 25, total_real_email: 15, total_real_unconfirmed: 3, total_family_accounts: 2, total_deleted_accounts: 1,
+      total_real_households: 30, total_plus_paid: 4, total_plus_trial: 6, total_plus_comp: 2, total_active_households_7d: 12, total_still_using_households: 8,
+      total_still_using_eligible: 20, total_shared_households_30d: 3, total_multi_member_households: 5, total_shopping_households_7d: 9,
+      total_second_day_households: 7, total_second_day_eligible: 18,
+    })) rows.push(day("2026-11-12", "app_db", metric, value));
+    rows.push(day("2026-11-11", "app_db", "total_real_users", 38));
+    // Website (UTC days) from 10-26; a referrer row is free text and must never come out.
+    for (const date of datesBetween("2026-10-26", "2026-11-12")) {
+      const n = Number(date.slice(8));
+      rows.push(day(date, "web", "visitors", 10 + n), day(date, "web", "pageviews", 20 + n), day(date, "web", "app_store_taps", n % 4));
+    }
+    rows.push(day("2026-11-08", "web", "pageviews", 99, "referrer:synthetic-referrer.example"));
+    // Search Console (Pacific days), lags to 11-09.
+    for (const date of datesBetween("2026-10-21", "2026-11-09")) {
+      const n = Number(date.slice(8));
+      rows.push(day(date, "search_console", "clicks", n % 3), day(date, "search_console", "impressions", 30 + n), day(date, "search_console", "position", 7.5));
+    }
+    // Apple report days: engagement to 11-09, downloads to 11-08.
+    for (const date of datesBetween("2026-10-21", "2026-11-09")) {
+      const n = Number(date.slice(8));
+      rows.push(
+        day(date, "apple", "impressions", 100 + n), day(date, "apple", "impressions_unique", 80 + n),
+        day(date, "apple", "product_page_views", 20 + n), day(date, "apple", "product_page_views_unique", 15 + (n % 7))
+      );
+      if (date <= "2026-11-08") rows.push(day(date, "apple", "first_downloads", n % 6), day(date, "apple", "redownloads", n % 2));
+      rows.push(day(date, "apple", "first_downloads", 1, "source_type:App Store search"));
+    }
+    return rows.sort((a, b) => a.metric_date.localeCompare(b.metric_date) || a.source.localeCompare(b.source) || a.metric.localeCompare(b.metric) || a.dimension.localeCompare(b.dimension));
+  }
+
+  const TABLES = () => ({
+    launch_metric_daily: launchFixtureDaily(),
+    launch_source_snapshots: [{ payload: { since: "2026-11-01", until: "2026-11-09", top_queries: [{ label: "synthetic secret search", clicks: 2, impressions: 9, position: 3 }], top_pages: [{ label: "https://synthetic.example/page", clicks: 1, impressions: 4, position: 2 }] } }],
+    launch_metric_runs: [
+      { id: RUN_ID, trigger: "cron", kind: "light", started_at: "2026-11-12T14:15:00Z", finished_at: "2026-11-12T14:15:20Z", status: "ok", sources: { app_db: "ok", web: "ok", search_console: "skipped", apple: "skipped" } },
+      { id: "00000000-0000-4000-8000-0000000000d5", trigger: "manual", kind: "full", started_at: "2026-11-12T11:30:00Z", finished_at: "2026-11-12T11:31:00Z", status: "ok", sources: { app_db: "ok", web: "ok", search_console: "ok", apple: "ok" } },
+    ],
+    launch_reddit_posts: [{ id: "00000000-0000-4000-8000-0000000000e6", user_id: OWNER, label: "Synthetic reddit title", subreddit: "r/synthetic", posted_at: "2026-10-26T14:40:00Z", views: 5, upvotes: 1, comments: 0, stats_as_of: null }],
+    launch_milestones: [{ id: "00000000-0000-4000-8000-0000000000f7", user_id: OWNER, label: "Synthetic milestone", kind: "Other", happened_at: "2026-10-26T14:40:00Z" }],
+    launch_app_store_manual_reads: [{ id: "00000000-0000-4000-8000-000000000108", user_id: OWNER, read_on: "2026-10-30", contact_email: "synthetic-person@example.test" }],
+  });
+
+  /** A Supabase client that answers SELECTs from the fixture and records every call, writes included. */
+  function recordingSupabase() {
+    const tables = TABLES();
+    const log = { queries: [], writes: [], rpcs: [] };
+    const client = {
+      auth: {
+        getUser: async () => ({ data: { user: { id: OWNER, email: "synthetic-person@example.test" } }, error: null }),
+        admin: { getUserById: async (id) => ({ data: { user: { id } }, error: null }) },
+      },
+      rpc: (name) => { log.rpcs.push(name); return Promise.resolve({ data: null, error: null }); },
+      from(table) {
+        const q = { table, calls: [], filters: [] };
+        log.queries.push(q);
+        let range = null;
+        let limit = null;
+        const result = () => {
+          let rows = tables[table] ?? [];
+          for (const [op, key, value] of q.filters) {
+            rows = rows.filter((row) => (op === "eq" ? (key in row ? row[key] === value : key === "user_id" ? value === OWNER : true) : String(row[key]) >= value));
+          }
+          if (range) rows = rows.slice(range[0], range[1] + 1);
+          if (limit !== null) rows = rows.slice(0, limit);
+          return { data: rows.map((row) => { const { user_id, ...rest } = row; return table === "launch_metric_daily" ? rest : { ...rest, ...(user_id ? { user_id } : {}) }; }), error: null };
+        };
+        const builder = new Proxy({}, {
+          get(_target, prop) {
+            if (prop === "then") return (resolve, reject) => Promise.resolve(result()).then(resolve, reject);
+            return (...args) => {
+              q.calls.push(prop);
+              if (["insert", "update", "upsert", "delete"].includes(prop)) log.writes.push({ table, op: prop });
+              if (prop === "eq") q.filters.push(["eq", args[0], args[1]]);
+              if (prop === "gte") q.filters.push(["gte", args[0], args[1]]);
+              if (prop === "range") range = args;
+              if (prop === "limit") limit = args[0];
+              if (prop === "single" || prop === "maybeSingle") return Promise.resolve({ data: result().data[0] ?? null, error: null });
+              return builder;
+            };
+          },
+        });
+        return builder;
+      },
+    };
+    return { client, log };
+  }
+
+  function ratingsFetch(reply) {
+    const calls = [];
+    const fn = async (url, init = {}) => {
+      calls.push({ url: String(url), init });
+      return reply(String(url), init);
+    };
+    fn.calls = calls;
+    return fn;
+  }
+  const okRatings = () => ratingsFetch(() => jsonResponse({ resultCount: 1, results: [{ trackId: 1234567890, sellerName: "Synthetic Seller", averageUserRating: 4.66667, userRatingCount: 12 }] }, 200, { "content-type": "text/javascript; charset=utf-8" }));
+
+  const UUID_SHAPE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+  const EMAIL_SHAPE = /[^\s@]+@[^\s@]+\.[^\s@]+/;
+  /** Walk every key and value: no uuid, email, id-ish/user/token/secret key, app id or free text from the fixture. */
+  function assertNoLeaks(value, path = "$") {
+    if (Array.isArray(value)) return value.forEach((item, i) => assertNoLeaks(item, `${path}[${i}]`));
+    if (value && typeof value === "object") {
+      for (const [key, inner] of Object.entries(value)) {
+        const k = key.toLowerCase();
+        assert.ok(!k.includes("id") && !k.startsWith("user") && !k.includes("token") && !k.includes("secret"), `key ${path}.${key}`);
+        assertNoLeaks(inner, `${path}.${key}`);
+      }
+      return;
+    }
+    if (typeof value === "string") {
+      assert.doesNotMatch(value, UUID_SHAPE, `uuid at ${path}`);
+      assert.doesNotMatch(value, EMAIL_SHAPE, `email at ${path}`);
+      for (const banned of [APP_ID, "synthetic secret search", "synthetic.example", "synthetic-referrer", "Synthetic reddit", "Synthetic milestone", "Synthetic Seller", "r/synthetic"]) {
+        assert.ok(!value.includes(banned), `${banned} at ${path}`);
+      }
+    }
+    if (typeof value === "number") assert.notEqual(String(value), APP_ID, `app id at ${path}`);
+  }
+
+  const deps = (overrides = {}) => {
+    const db = recordingSupabase();
+    return { db, deps: { supabase: db.client, userId: OWNER, tokenExpires: "2026-12-01", appId: APP_ID, fetchImpl: okRatings(), now: NOW, ...overrides } };
+  };
+
+  await test("launch mcp: weekly rows run Monday to Sunday, newest first, from each row's metric_date", () => {
+    needSummary();
+    const rows = mcpSummary.weeklyRows(launchFixtureDaily(), NOW, 8);
+    // Release (Wed 10-21) is in the week of Mon 10-19; nothing older is listed even when 8 are asked for.
+    assert.deepEqual(rows.map((r) => [r.week_start, r.week_end]), [["2026-11-09", "2026-11-15"], ["2026-11-02", "2026-11-08"], ["2026-10-26", "2026-11-01"], ["2026-10-19", "2026-10-25"]]);
+    const [current, lastWeek, twoBack] = rows;
+    // Monday 11-02 belongs to its own week, Sunday 11-01 to the week before.
+    const expectSum = (from, to, source, metric) => launchFixtureDaily().filter((r) => r.source === source && r.metric === metric && r.dimension === "" && r.metric_date >= from && r.metric_date <= to).reduce((s, r) => s + r.value, 0);
+    assert.equal(lastWeek.app.signups_real, expectSum("2026-11-02", "2026-11-08", "app_db", "signups_real"));
+    assert.equal(twoBack.app.signups_real, expectSum("2026-10-26", "2026-11-01", "app_db", "signups_real"));
+    assert.equal(twoBack.web.pageviews, expectSum("2026-10-26", "2026-11-01", "web", "pageviews"));
+    // The referrer row (a dimension) is not in the day totals.
+    assert.equal(lastWeek.web.pageviews, expectSum("2026-11-02", "2026-11-08", "web", "pageviews"));
+    assert.equal(lastWeek.apple.impressions_unique, expectSum("2026-11-02", "2026-11-08", "apple", "impressions_unique"));
+    assert.equal(lastWeek.apple.first_downloads, expectSum("2026-11-02", "2026-11-08", "apple", "first_downloads"));
+    assert.equal(lastWeek.search_console.clicks, expectSum("2026-11-02", "2026-11-08", "search_console", "clicks"));
+    assert.deepEqual(Object.keys(current.apple), ["impressions", "impressions_unique", "product_page_views", "product_page_views_unique", "first_downloads", "redownloads"]);
+    assert.deepEqual(Object.keys(current.app), ["signups_real", "signups_apple", "signups_email"]);
+    assert.deepEqual(Object.keys(current.search_console), ["clicks", "impressions"]);
+    assert.deepEqual(Object.keys(current.web), ["visitors", "pageviews", "app_store_taps"]);
+    assert.deepEqual(current.day_basis, mcpSummary.LAUNCH_DAY_BASIS);
+    assert.match(current.day_basis.app_db, /New York/);
+    assert.match(current.day_basis.web, /UTC/);
+    assert.match(current.day_basis.search_console, /Pacific/);
+    assert.match(current.day_basis.apple, /Apple's report day/);
+  });
+
+  await test("launch mcp: a Sunday-night row stays in its week (the stored day decides, not the UTC instant)", () => {
+    needSummary();
+    const daily = [day("2026-11-01", "app_db", "signups_real", 5), day("2026-11-02", "app_db", "signups_real", 7)];
+    const rows = mcpSummary.weeklyRows(daily, NOW, 4);
+    const week = (start) => rows.find((r) => r.week_start === start);
+    assert.equal(week("2026-10-26").app.signups_real, 5);
+    assert.equal(week("2026-11-02").app.signups_real, 7);
+    // Sunday 23:30 New York is Monday 04:30 UTC: still the Sunday's week once now is past it.
+    const sundayNight = mcpSummary.weeklyRows(daily, new Date("2026-11-02T04:30:00Z"), 2);
+    assert.equal(sundayNight.find((r) => r.week_start === "2026-10-26").current, true, "New York is still on Sunday");
+    assert.equal(sundayNight.find((r) => r.week_start === "2026-10-26").app.signups_real, 5);
+  });
+
+  await test("launch mcp: the current week is partial; missing days make a past week partial; a full past week is not", () => {
+    needSummary();
+    const rows = mcpSummary.weeklyRows(launchFixtureDaily(), NOW, 4);
+    assert.equal(rows[0].current, true);
+    assert.equal(rows[0].partial, true);
+    assert.equal(rows.filter((r) => r.current).length, 1);
+    // Week of 11-02: app_db has no 11-04 → 6 days → partial.
+    assert.equal(rows[1].current, false);
+    assert.equal(rows[1].days_covered.app_db, 6);
+    assert.equal(rows[1].partial, true);
+    // Missing numbers are null, not 0: no website row before 10-26.
+    assert.equal(rows[3].days_covered.web, 0);
+    assert.equal(rows[3].web.visitors, null);
+    // A finished week with all seven days for every source is not partial.
+    const full = [];
+    for (const date of datesBetween("2026-10-26", "2026-11-01")) {
+      for (const [source, metrics] of Object.entries(mcpSummary.WEEKLY_METRICS)) for (const metric of metrics) full.push(day(date, source, metric, 1));
+    }
+    const fullRows = mcpSummary.weeklyRows(full, NOW, 4);
+    const fullWeek = fullRows.find((r) => r.week_start === "2026-10-26");
+    assert.deepEqual(fullWeek.days_covered, { apple: 7, app_db: 7, search_console: 7, web: 7 });
+    assert.equal(fullWeek.partial, false);
+    assert.equal(fullWeek.apple.redownloads, 7);
+    // Drop one Apple download day → partial again.
+    const gap = full.filter((r) => !(r.source === "apple" && r.metric_date === "2026-10-29"));
+    assert.equal(mcpSummary.weeklyRows(gap, NOW, 4).find((r) => r.week_start === "2026-10-26").partial, true);
+    // A week whose Sunday is not over on the Pacific clock yet is partial even with 7 stored days.
+    const lateSunday = mcpSummary.weeklyRows(full, new Date("2026-11-02T06:00:00Z"), 2); // Sun 23:00 Pacific
+    assert.equal(lateSunday.find((r) => r.week_start === "2026-10-26").partial, true);
+  });
+
+  await test("launch mcp: weeks clamp to 1..26 (default 8)", () => {
+    needSummary();
+    assert.equal(mcpSummary.clampWeeks(0), 1);
+    assert.equal(mcpSummary.clampWeeks(-5), 1);
+    assert.equal(mcpSummary.clampWeeks(27), 26);
+    assert.equal(mcpSummary.clampWeeks(1000), 26);
+    assert.equal(mcpSummary.clampWeeks(3.7), 3);
+    assert.equal(mcpSummary.clampWeeks(undefined), 8);
+    assert.equal(mcpSummary.clampWeeks(Number.NaN), 8);
+    const later = new Date("2027-09-01T15:00:00Z");
+    assert.equal(mcpSummary.weeklyRows([], later, 100).length, 26);
+    assert.equal(mcpSummary.weeklyRows([], later, 0).length, 1);
+    assert.equal(mcpSummary.weeklyRows([], later, 8).length, 8);
+    assert.equal(mcpSummary.weeklyRows([], later, 1)[0].week_start, "2027-08-30");
+  });
+
+  await test("launch mcp: totals and windows are the page's own numbers (same loader, same buildLaunchView)", async () => {
+    needSummary();
+    const { deps: d } = deps();
+    const out = await mcpSummary.getLaunchMetrics(d, { weeks: 8, includeRatings: false });
+    const page = pageData.buildLaunchView(await pageData.loadLaunchPageInput(recordingSupabase().client, OWNER, "2026-12-01"), NOW);
+    const t = page.totals;
+    assert.deepEqual(out.totals.app, {
+      as_of: t.asOfDate, day_basis: mcpSummary.LAUNCH_DAY_BASIS.app_db, real_users: t.realUsers, real_apple: t.realApple, real_email: t.realEmail,
+      unconfirmed: t.unconfirmed, family_accounts_not_counted: t.familyAccounts, deleted_accounts: t.deletedAccounts, households: t.realHouseholds,
+      multi_member_households: t.activity.multiMemberHouseholds,
+    });
+    assert.equal(out.totals.app.real_users, 40);
+    assert.equal(out.totals.app.as_of, "2026-11-12");
+    assert.deepEqual(out.totals.plus, { as_of: t.plusAsOfDate, counted_by: "household", trial: t.plusTrial, paying: t.plusPaid, comp: t.plusComp });
+    assert.deepEqual(out.totals.activity.still_using_a_week_later, { count: t.activity.stillUsing, of: t.activity.stillUsingEligible });
+    assert.deepEqual(out.totals.activity.came_back_on_a_second_day, { count: t.reminders.secondDay, of: t.reminders.secondDayEligible });
+    assert.deepEqual(out.totals.activity.active_households_7d, { count: t.activity.activeHouseholds, of: t.activity.realHouseholds });
+    assert.deepEqual(out.totals.activity.shopping_households_7d, { count: t.activity.shoppingHouseholds, of: t.activity.realHouseholds });
+    const a = page.appStore;
+    const win = (w) => ({ since: w.since, until: w.until, days_covered: w.days, span_days: w.spanDays });
+    assert.deepEqual(out.totals.app_store.engagement_window, win(a.engagementWindow));
+    assert.deepEqual(out.totals.app_store.downloads_window, win(a.downloadsWindow));
+    assert.deepEqual(out.totals.app_store.conversion, { rate: a.conversion, window: win(a.conversionWindow) });
+    assert.equal(out.totals.app_store.downloads_window.until, "2026-11-08");
+    assert.equal(out.totals.app_store.engagement_window.until, "2026-11-09");
+    assert.equal(out.totals.app_store.impressions, a.impressions);
+    assert.equal(out.totals.app_store.product_page_views, a.pageViews);
+    assert.equal(out.totals.app_store.product_page_views_unique, a.pageViewsUnique);
+    assert.equal(out.totals.app_store.first_downloads, a.firstDownloads);
+    assert.equal(out.totals.app_store.redownloads, a.redownloads);
+    // Unique impressions: the page doesn't show it; same covered days as the impressions headline.
+    const engagementDates = new Set(a.days.filter((d) => d.date >= a.engagementWindow.since && d.date <= a.engagementWindow.until && (d.impressions !== null || d.pageViews !== null)).map((d) => d.date));
+    assert.equal(out.totals.app_store.impressions_unique, launchFixtureDaily().filter((r) => r.source === "apple" && r.metric === "impressions_unique" && engagementDates.has(r.metric_date)).reduce((s, r) => s + r.value, 0));
+    // "First downloads since launch": the page's chart sum.
+    assert.equal(out.totals.app_store.first_downloads_since_launch.count, a.days.reduce((s, d) => s + (d.firstDownloads ?? 0), 0));
+    assert.equal(out.totals.app_store.first_downloads_since_launch.since, "2026-10-21");
+    assert.deepEqual(
+      { clicks: out.totals.search_console.clicks, impressions: out.totals.search_console.impressions, ctr: out.totals.search_console.ctr, position: out.totals.search_console.position, until: out.totals.search_console.until },
+      { clicks: page.search.clicks, impressions: page.search.impressions, ctr: page.search.ctr, position: page.search.position, until: page.search.dataThrough }
+    );
+    assert.equal(out.totals.search_console.since, "2026-10-21");
+    assert.deepEqual(
+      { since: out.totals.website.since, visitors: out.totals.website.visitors, pageviews: out.totals.website.pageviews, taps: out.totals.website.app_store_taps },
+      { since: page.website.trackingSince, visitors: page.website.visitorsSum, pageviews: page.website.pageviewsSum, taps: page.website.tapsSum }
+    );
+    // Health: the page's states, and the last full and light runs apart.
+    assert.deepEqual(out.health.sources.map((h) => [h.source, h.state]), page.health.map((h) => [h.source, h.state]));
+    assert.deepEqual(out.health.last_full_run, { started_at: "2026-11-12T11:30:00Z", finished_at: "2026-11-12T11:31:00Z", status: "ok", trigger: "refresh_now", unfinished: false });
+    assert.equal(out.health.last_light_run.started_at, "2026-11-12T14:15:00Z");
+    assert.equal(out.health.last_run.started_at, page.lastRun.started_at);
+    assert.deepEqual(out.health.website_access_warning, { days_left: page.tokenDaysLeft, expired: false });
+    assert.equal(out.health.website_access_warning.days_left, 19);
+    assert.equal(out.as_of.newest_stored_day.web, "2026-11-12");
+    assert.equal(out.as_of.newest_stored_day.search_console, "2026-11-09");
+    assert.equal(out.as_of.newest_stored_day.apple, "2026-11-09");
+    assert.equal(out.as_of.apple_downloads_through, "2026-11-08");
+    assert.equal(out.read_only, true);
+    assert.equal("ratings" in out, false);
+  });
+
+  await test("launch mcp: no ids, emails, keys, app id or free text anywhere in the answer", async () => {
+    needSummary();
+    const { deps: d } = deps();
+    const out = await mcpSummary.getLaunchMetrics(d, { weeks: 26 });
+    assert.equal(out.ratings.available, true);
+    assertNoLeaks(out);
+    // The walker itself catches each kind of leak.
+    for (const bad of [{ run_id: 1 }, { user: 1 }, { tokenExpires: "x" }, { secret: 1 }, { x: RUN_ID }, { x: "a@b.co" }, { x: "synthetic secret search" }, { x: Number(APP_ID) }]) {
+      assert.throws(() => assertNoLeaks(bad), JSON.stringify(bad));
+    }
+  });
+
+  await test("launch mcp: read-only: SELECTs on the launch tables only, each scoped to the owner; no write, no rpc, no launch route", async () => {
+    needSummary();
+    const { db, deps: d } = deps();
+    await mcpSummary.getLaunchMetrics(d, { weeks: 26 });
+    assert.deepEqual(db.log.writes, []);
+    assert.deepEqual(db.log.rpcs, []);
+    assert.ok(db.log.queries.length >= 6);
+    for (const q of db.log.queries) {
+      assert.ok(q.table.startsWith("launch_"), q.table);
+      assert.ok(q.calls.includes("select"), `${q.table} select`);
+      assert.deepEqual(q.calls.filter((c) => !["select", "eq", "gte", "order", "range", "limit"].includes(c)), [], `${q.table}: ${q.calls}`);
+      assert.ok(q.filters.some(([op, k, v]) => op === "eq" && k === "user_id" && v === OWNER), `${q.table} scoped to the owner`);
+    }
+    assert.ok(!db.log.queries.some((q) => q.table === "launch_metric_runs" && q.calls.includes("insert")));
+    // The only outside call is the ratings GET.
+    assert.equal(d.fetchImpl.calls.length, 1);
+    assert.ok(!d.fetchImpl.calls.some((c) => c.url.includes("/api/launch-metrics")));
+    // Source check: the module only reads (the loader it calls is the page's).
+    const source = readFileSync(new URL("../src/lib/launch-metrics/mcp-summary.ts", import.meta.url), "utf8");
+    assert.doesNotMatch(source, /\.(insert|update|upsert|delete|rpc)\(|runLaunchSync|createSupabaseLaunchStore|\/api\/launch-metrics|\bconsole\./);
+  });
+
+  await test("launch mcp ratings: success reads only the average and count; GET, no credentials, US storefront", async () => {
+    needSummary();
+    const fetchImpl = okRatings();
+    const result = await mcpSummary.fetchAppStoreRating(APP_ID, fetchImpl);
+    assert.deepEqual(result, { available: true, storefront: "us", average_rating: 4.67, rating_count: 12, source: "App Store public lookup (US storefront)" });
+    assert.equal(fetchImpl.calls.length, 1);
+    const { url, init } = fetchImpl.calls[0];
+    const parsed = new URL(url);
+    assert.equal(parsed.origin + parsed.pathname, "https://itunes.apple.com/lookup");
+    assert.equal(parsed.searchParams.get("country"), "us");
+    assert.equal(parsed.searchParams.get("id"), APP_ID);
+    assert.equal(init.method, "GET");
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.body, undefined);
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("authorization"), null);
+    assert.equal(headers.get("x-mission-control-key"), null);
+    assert.equal(headers.get("cookie"), null);
+    // No ratings yet → 0 of 0; not configured / not found / http errors are reasons, never throws.
+    assert.deepEqual(await mcpSummary.fetchAppStoreRating(APP_ID, ratingsFetch(() => jsonResponse({ resultCount: 1, results: [{ userRatingCount: 0 }] }))), { available: true, storefront: "us", average_rating: 0, rating_count: 0, source: "App Store public lookup (US storefront)" });
+    assert.deepEqual(await mcpSummary.fetchAppStoreRating(undefined, okRatings()), { available: false, reason: "not_configured" });
+    assert.deepEqual(await mcpSummary.fetchAppStoreRating("12ab", okRatings()), { available: false, reason: "not_configured" });
+    assert.deepEqual(await mcpSummary.fetchAppStoreRating(APP_ID, ratingsFetch(() => jsonResponse({ resultCount: 0, results: [] }))), { available: false, reason: "not_found" });
+    assert.deepEqual(await mcpSummary.fetchAppStoreRating(APP_ID, ratingsFetch(() => jsonResponse({ results: [{}] }))), { available: false, reason: "no_ratings_yet" });
+    assert.deepEqual(await mcpSummary.fetchAppStoreRating(APP_ID, ratingsFetch(() => jsonResponse({}, 503))), { available: false, reason: "http_503" });
+    assert.deepEqual(await mcpSummary.fetchAppStoreRating(APP_ID, ratingsFetch(() => { throw new TypeError("fetch failed"); })), { available: false, reason: "network" });
+  });
+
+  await test("launch mcp ratings: bad JSON and a timeout return { available: false } and never throw", async () => {
+    needSummary();
+    assert.deepEqual(await mcpSummary.fetchAppStoreRating(APP_ID, ratingsFetch(() => new Response("<html>not json", { status: 200 }))), { available: false, reason: "bad_json" });
+    assert.deepEqual(await mcpSummary.fetchAppStoreRating(APP_ID, ratingsFetch(() => jsonResponse({ results: "nope" }))), { available: false, reason: "bad_json" });
+    // Hangs until aborted: the 3 s limit (shortened here) wins and the fetch is aborted.
+    let aborted = false;
+    const hang = ratingsFetch((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => { aborted = true; reject(new DOMException("aborted", "AbortError")); });
+    }));
+    const started = Date.now();
+    assert.deepEqual(await mcpSummary.fetchAppStoreRating(APP_ID, hang, 50), { available: false, reason: "timeout" });
+    assert.ok(Date.now() - started < 1000);
+    assert.equal(aborted, true);
+    // A fetch that ignores the abort still can't hold the answer past the limit.
+    const deaf = ratingsFetch(() => new Promise(() => {}));
+    assert.deepEqual(await mcpSummary.fetchAppStoreRating(APP_ID, deaf, 50), { available: false, reason: "timeout" });
+    assert.equal(mcpSummary.RATINGS_TIMEOUT_MS, 3000);
+  });
+
+  await test("launch mcp ratings: include_ratings false fetches nothing", async () => {
+    needSummary();
+    const { deps: d } = deps();
+    const out = await mcpSummary.getLaunchMetrics(d, { includeRatings: false });
+    assert.equal(d.fetchImpl.calls.length, 0);
+    assert.equal(out.ratings, undefined);
+    // A failed lookup never stops the numbers.
+    const { deps: d2 } = deps({ fetchImpl: ratingsFetch(() => { throw new TypeError("fetch failed"); }) });
+    const out2 = await mcpSummary.getLaunchMetrics(d2, {});
+    assert.deepEqual(out2.ratings, { available: false, reason: "network" });
+    assert.equal(out2.totals.app.real_users, 40);
+    assert.equal(out2.weekly.length, 4);
+  });
+
+  // ── through the real /api/mcp route ─────────────────────────────────────
+  const savedEnv = { ...process.env };
+  const savedFetch = globalThis.fetch;
+  const savedDb = globalThis.__launchRouteTestDb;
+  const outbound = [];
+  let outboundReply = () => jsonResponse({ resultCount: 1, results: [{ trackId: 1234567890, averageUserRating: 4.5, userRatingCount: 2 }] });
+  // The route keeps the fetch it finds at import time (nativeFetch): record every call.
+  globalThis.fetch = async (input, init = {}) => {
+    outbound.push({ url: String(input), headers: new Headers(init.headers) });
+    return outboundReply(String(input), init);
+  };
+  const MCP_KEY = "synthetic-mcp-contract-key";
+  Object.assign(process.env, { MISSION_CONTROL_API_KEY: MCP_KEY, MISSION_CONTROL_USER_ID: OWNER, DEPLOYMENT_ROLE: "main", ASC_APP_ID: APP_ID });
+  delete process.env.MISSION_CONTROL_ACTIONS_API_KEY;
+  delete process.env.MISSION_CONTROL_FAMCAL_API_KEY;
+  let mcpRoute = null;
+  try {
+    mcpRoute = await import("../src/app/api/mcp/route.ts");
+  } catch (error) {
+    console.log(`    (mcp route import failed: ${String(error).slice(0, 200)})`);
+  }
+  async function rpc(body) {
+    const response = await mcpRoute.POST(new Request("http://localhost/api/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-mission-control-key": MCP_KEY, "mcp-session-id": "stateless", "mcp-protocol-version": "2025-06-18" },
+      body: JSON.stringify(body),
+    }));
+    const text = await response.text();
+    const payload = text.startsWith("event:") || text.startsWith("data:") ? text.split("\n").find((l) => l.startsWith("data:")).slice(5).trim() : text;
+    return JSON.parse(payload);
+  }
+  const callTool = async (args) => {
+    const reply = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_launch_metrics", arguments: args } });
+    const text = reply.result?.content?.[0]?.text;
+    return { reply, body: text && !reply.result.isError ? JSON.parse(text) : null };
+  };
+
+  try {
+    await test("launch mcp route: get_launch_metrics is registered with weeks (integer) and include_ratings (boolean), nothing required", async () => {
+      assert.ok(mcpRoute, "route imported");
+      const list = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+      const tool = list.result.tools.find((t) => t.name === "get_launch_metrics");
+      assert.ok(tool, "get_launch_metrics in tools/list");
+      assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ["include_ratings", "weeks"]);
+      assert.equal(tool.inputSchema.properties.weeks.type, "integer");
+      assert.equal(tool.inputSchema.properties.include_ratings.type, "boolean");
+      assert.equal(tool.inputSchema.required, undefined);
+      assert.match(tool.description, /^Read-only/);
+      assert.match(tool.description, /Refresh now" stays on the Launch page/);
+      assert.match(tool.description, /30 Apple report days/);
+      assert.doesNotMatch(tool.description, /Claude/);
+      const snapshot = JSON.parse(readFileSync(new URL("./fixtures/mcp-tools.snapshot.json", import.meta.url), "utf8"));
+      assert.deepEqual(snapshot.find((t) => t.name === "get_launch_metrics")?.inputSchema, tool.inputSchema);
+    });
+
+    await test("launch mcp route: the owner gets counts only; every read is the owner's; no write; the only outside call is the bare ratings GET", async () => {
+      assert.ok(mcpRoute, "route imported");
+      const db = recordingSupabase();
+      globalThis.__launchRouteTestDb = db.client;
+      outbound.length = 0;
+      const { reply, body } = await callTool({ weeks: 26 });
+      assert.equal(reply.result.isError, undefined, JSON.stringify(reply).slice(0, 300));
+      const data = body.data;
+      assert.equal(data.read_only, true);
+      assert.equal(data.totals.app.real_users, 40);
+      assert.ok(data.weekly.length >= 1 && data.weekly.length <= 26);
+      assert.deepEqual(data.ratings, { available: true, storefront: "us", average_rating: 4.5, rating_count: 2, source: "App Store public lookup (US storefront)" });
+      assertNoLeaks(data);
+      assert.deepEqual(db.log.writes, []);
+      assert.deepEqual(db.log.rpcs, []);
+      for (const q of db.log.queries) assert.ok(q.filters.some(([op, k, v]) => op === "eq" && k === "user_id" && v === OWNER), q.table);
+      assert.equal(outbound.length, 1);
+      assert.ok(outbound[0].url.startsWith("https://itunes.apple.com/lookup?"));
+      // The route's own fetch wrapper adds the caller's key; the ratings call must not carry it.
+      assert.equal(outbound[0].headers.get("x-mission-control-key"), null);
+      assert.equal(outbound[0].headers.get("authorization"), null);
+    });
+
+    await test("launch mcp route: include_ratings false (also as text) makes no outside call; weeks out of range is clamped", async () => {
+      assert.ok(mcpRoute, "route imported");
+      globalThis.__launchRouteTestDb = recordingSupabase().client;
+      outbound.length = 0;
+      const { body } = await callTool({ include_ratings: false, weeks: 0 });
+      assert.equal(outbound.length, 0);
+      assert.equal(body.data.ratings, undefined);
+      assert.equal(body.data.weekly.length, 1);
+      const { body: text } = await callTool({ include_ratings: "false", weeks: 500 });
+      assert.equal(outbound.length, 0);
+      assert.ok(text.data.weekly.length <= 26);
+      const { reply: bad } = await callTool({ weeks: 2.5 });
+      assert.equal(bad.result.isError, true);
+      assert.match(bad.result.content[0].text, /weeks/);
+      assert.equal(outbound.length, 0);
+    });
+
+    await test("launch mcp route: only the launch owner: another user or no owner configured gets an error and no read", async () => {
+      assert.ok(mcpRoute, "route imported");
+      const db = recordingSupabase();
+      globalThis.__launchRouteTestDb = db.client;
+      outbound.length = 0;
+      // OAuth path with another user's token context.
+      const oauth = await mcpRoute.handleMcpUpstreamRequest(
+        new Request("http://localhost/api/mcp-upstream", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": "stateless", "mcp-protocol-version": "2025-06-18" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_launch_metrics", arguments: {} } }),
+        }),
+        { bearerToken: "synthetic-bearer", userId: OTHER }
+      );
+      const oauthBody = JSON.parse(JSON.parse(await oauth.text()).result.content[0].text);
+      assert.deepEqual(oauthBody.data, { error: "Launch numbers are only available to the launch owner" });
+      assert.equal(db.log.queries.length, 0);
+      assert.equal(outbound.length, 0);
+      // A loader failure is a plain message, not a stack.
+      const failing = new Proxy({}, { get: (_t, prop) => (prop === "then" ? (resolve) => resolve({ data: null, error: { message: "synthetic db down" } }) : () => failing) });
+      globalThis.__launchRouteTestDb = { from: () => failing };
+      const { body } = await callTool({ include_ratings: false });
+      assert.deepEqual(body.data, { error: "The launch numbers could not be read from Baseline right now. Try again in a minute." });
+    });
+
+    await test("launch guard unchanged: the sync route (cron GET and Refresh now POST) still refuses machine keys, bearer tokens and MCP", async () => {
+      const db = recordingSupabase();
+      globalThis.__launchRouteTestDb = db.client;
+      outbound.length = 0;
+      process.env.CRON_SECRET = "synthetic-cron-secret";
+      const { NextRequest } = await import("next/server");
+      const { writeInternalAuthContext } = await import("../src/lib/supabase/internal-auth.ts");
+      const sync = await import("../src/app/api/launch-metrics/sync/route.ts");
+      const base = "https://baseline.example/api/launch-metrics/sync";
+      const same = { host: "baseline.example", origin: "https://baseline.example" };
+      for (const kind of ["full", "light"]) {
+        for (const headers of [{ "x-mission-control-key": MCP_KEY }, { authorization: `Bearer ${MCP_KEY}` }, { authorization: "Bearer synthetic-bearer" }]) {
+          assert.equal((await sync.GET(new NextRequest(`${base}?kind=${kind}`, { headers }))).status, 401, `GET ${kind} ${Object.keys(headers)}`);
+        }
+      }
+      // POST (Refresh now): the legacy MCP key, a bearer token, and an MCP OAuth context are all 403 even from this site.
+      assert.equal((await sync.POST(new NextRequest(base, { method: "POST", headers: { ...same, "x-mission-control-key": MCP_KEY } }))).status, 403);
+      assert.equal((await sync.POST(new NextRequest(base, { method: "POST", headers: { ...same, authorization: "Bearer synthetic-bearer" } }))).status, 403);
+      const viaMcp = writeInternalAuthContext(new NextRequest(base, { method: "POST", headers: same }), { supabase: db.client, user: { id: OWNER }, userId: OWNER, authSource: "mcp_oauth" });
+      assert.equal((await sync.POST(viaMcp)).status, 403);
+      assert.equal((await sync.POST(new NextRequest(base, { method: "POST", headers: { host: "baseline.example", "x-mission-control-key": MCP_KEY } }))).status, 403);
+      // Nothing ran: no run row, no read of the run log, no outside call.
+      assert.deepEqual(db.log.writes, []);
+      assert.equal(db.log.queries.length, 0);
+      assert.equal(outbound.length, 0);
+      // The guard and the MCP OAuth upstream are untouched: no launch route is reachable through MCP.
+      const guards = readFileSync(new URL("../src/lib/launch-metrics/route-guards.ts", import.meta.url), "utf8");
+      assert.match(guards, /Machine keys \(legacy, actions, FamCal\), bearer\n \* {3}tokens and MCP don't reach these routes/);
+      const upstream = readFileSync(new URL("../src/app/api/mcp-upstream/[...path]/route.ts", import.meta.url), "utf8");
+      assert.doesNotMatch(upstream, /launch-metrics/);
+      const route = readFileSync(new URL("../src/app/api/mcp/route.ts", import.meta.url), "utf8");
+      assert.doesNotMatch(route, /\/api\/launch-metrics/);
+    });
+  } finally {
+    globalThis.fetch = savedFetch;
+    globalThis.__launchRouteTestDb = savedDb;
+    for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key];
+    Object.assign(process.env, savedEnv);
+  }
+}
+
 // @@MORE_TESTS@@
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

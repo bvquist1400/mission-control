@@ -10,6 +10,9 @@ import { isRefusedCollidingMachineKey } from '@/lib/machine-keys';
 import { secureCompare } from '@/lib/secure-compare';
 import { OWNER_LABEL_MAX_LENGTH, STATUS_LINE_MAX_LENGTH, TASK_OWNERS } from '@/lib/task-owner';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { isLaunchOwner } from '@/lib/launch-metrics/route-guards';
+import { getLaunchMetrics, LAUNCH_MCP_WEEKS_DEFAULT, LAUNCH_MCP_WEEKS_MAX, LAUNCH_MCP_WEEKS_MIN } from '@/lib/launch-metrics/mcp-summary';
+import { readVercelAnalyticsConfig } from '@/lib/launch-metrics/vercel-analytics';
 import { z } from 'zod';
 
 const ET_TIMEZONE = 'America/New_York';
@@ -2933,6 +2936,43 @@ function createMcpServer(): McpServer {
       }
 
       return toMcpResponse(result);
+    }
+  );
+
+  // Launch numbers (Brent 12/10): read-only, counts only. Calls the Launch
+  // page's own loader and builder in-process, never the launch API routes
+  // (they stay closed to MCP and machine keys, route-guards.ts). The ratings
+  // lookup goes out on the plain fetch (nativeFetch), never this module's
+  // fetch wrapper, which would attach the caller's key or bearer token.
+  mcp.tool(
+    'get_launch_metrics',
+    'Read-only Menu & Market launch numbers: the same counts the Launch page shows, plus Monday-to-Sunday weekly rows. Counts and dates only (no ids, emails, names, search terms or pages). Windows: app totals and Plus (trial / paying / comp, by household) as of the newest New York day stored; "still using it a week later", "came back on a second day", active and shopping households over the last 7 days to that day; App Store impressions and page views over the newest 30 Apple report days the engagement report covers, first downloads and redownloads over the newest 30 the downloads report covers, conversion over the newest 30 both cover (each with its since/until), plus first downloads since launch (Oct 21); Google Search Console since release (Pacific days); website visitors, page views and App Store taps since tracking began (UTC days). Weekly rows: each source on its own day (Apple report day, New York, Pacific, UTC), with days_covered and a partial flag. health: each source\'s stale/ok state, the last full and light runs, and the website-access warning if the page shows one. ratings: the public App Store average and count (US). This tool never refreshes anything: "Refresh now" stays on the Launch page in the browser.',
+    {
+      weeks: z.number().int().optional().describe(`Weekly rows to return, newest first, including the current partial week (default ${LAUNCH_MCP_WEEKS_DEFAULT}; values below ${LAUNCH_MCP_WEEKS_MIN} or above ${LAUNCH_MCP_WEEKS_MAX} are clamped). No week before the release week is listed.`),
+      include_ratings: mcpBoolean().optional().describe('Include the public App Store rating and rating count, US storefront (default true). false = no outside call at all.'),
+    },
+    async ({ weeks, include_ratings }) => {
+      const runtime = getRuntimeConfig();
+      if (!runtime.userId || !isLaunchOwner(runtime.userId, process.env.MISSION_CONTROL_USER_ID)) {
+        return toMcpResponse({ error: 'Launch numbers are only available to the launch owner' });
+      }
+
+      try {
+        const data = await getLaunchMetrics(
+          {
+            supabase: createSupabaseAdminClient(),
+            userId: runtime.userId,
+            tokenExpires: readVercelAnalyticsConfig(process.env)?.tokenExpires ?? null,
+            appId: process.env.ASC_APP_ID,
+            fetchImpl: nativeFetch,
+            now: new Date(),
+          },
+          { weeks, includeRatings: include_ratings ?? true }
+        );
+        return toMcpResponse(data);
+      } catch {
+        return toMcpResponse({ error: 'The launch numbers could not be read from Baseline right now. Try again in a minute.' });
+      }
     }
   );
 

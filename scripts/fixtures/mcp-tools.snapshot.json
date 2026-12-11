@@ -1732,6 +1732,25 @@
     }
   },
   {
+    "name": "get_launch_metrics",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "weeks": {
+          "description": "Weekly rows to return, newest first, including the current partial week (default 8; values below 1 or above 26 are clamped). No week before the release week is listed.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "include_ratings": {
+          "description": "Include the public App Store rating and rating count, US storefront (default true). false = no outside call at all.",
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
     "name": "get_monthly_review",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
