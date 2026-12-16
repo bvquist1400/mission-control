@@ -1442,6 +1442,18 @@ await test("Slice B fix round b2: the fixed panel (/) adds no listener or observ
   assert.match(effect, /^[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*useEffect\(\(\) => \{\s*if \(!inline\) return;/, "inline only");
 });
 
+await test("Slice B fix round b2: in the phone sheet Open full page is a whole 44 px target, like ↑ ↓ ×", () => {
+  const css = read(`${previewDir}/today-preview.css`).replace(/\/\*[\s\S]*?\*\//g, "");
+  const sheet = css.match(/@media \(max-width: 1023px\) \{[\s\S]*?\n\}/g)?.find((block) => block.includes('.tp-panel[data-layout="inline"] .tp-full')) ?? "";
+  assert.ok(sheet, "the preview's phone-sheet block styles Open full page");
+  const rules = [...sheet.matchAll(/\.btp \.tp-panel\[data-layout="inline"\] \.tp-full\s*\{([^}]*)\}/g)].map((m) => m[1]).join(";");
+  assert.match(rules, /min-height:\s*44px/, "at least 44 px tall (0c380e7: 12 px text + 13 px padding each side = 40)");
+  assert.match(rules, /align-items:\s*center/, "its words in the middle of the target");
+  assert.match(sheet, /\.btp \.tp-panel\[data-layout="inline"\] \.tp-icon\s*\{\s*width:\s*44px;\s*height:\s*44px;/, "the same height as ↑ ↓ × beside it");
+  const shared = read("src/components/tasks/panel/task-panel.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(shared, /\.tp-full\s*\{\s*padding:\s*14px 10px;\s*\}/, "the shared sheet's rule (every other page) is as it was");
+});
+
 /** Components under the hook model with their own hooks each (an instance is a mounted component; drop it to unmount). */
 function hookRuntime() {
   let dirty = false;

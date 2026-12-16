@@ -1488,8 +1488,12 @@
   .btp .tp-panel[data-layout="inline"] .tp-body {
     padding: 6px 16px 0;
   }
+  /* A whole 44 px touch target, level with ↑ ↓ × (12 px text on one line was 40 px tall). */
   .btp .tp-panel[data-layout="inline"] .tp-full {
-    padding: 13px 8px;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 8px;
   }
   .btp .tp-panel[data-layout="inline"] .tp-acts {
     margin: auto -16px 0;
