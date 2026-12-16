@@ -480,7 +480,7 @@ await test("rendered: a Missed line and a Moved line are faded copies that only 
 const SNAPSHOT = "scripts/fixtures/today-current-week.snapshot.html";
 // baseline-redesign-v2 Slice A adds exactly one thing to the current board: a quiet link into the Today
 // preview. The snapshots stay origin/main's markup; the link is checked to be there once, then set aside.
-const TRY_LINK = '<span class="tb-try"><a href="/preview/today">Try the new Today</a></span>';
+const TRY_LINK = '<span class="tb-try"><a href="/preview/today"><span class="tb-try-long">Try the new Today</span><span class="tb-try-short">New Today</span></a></span>';
 function withoutTryLink(html) {
   assert.equal(html.split(TRY_LINK).length - 1, 1, "the board carries the one link into the Today preview");
   return html.replace(TRY_LINK, "");

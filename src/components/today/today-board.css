@@ -171,29 +171,68 @@
  * its own: a zero basis (it never wraps the row), a negative margin that
  * cancels the row's 16px gap, and it grows into whatever free space is left.
  * The legend after it stays at the right edge; with no legend it is the last
- * item and its text sits at the right edge. Too little room shortens it
- * ("Try the new T…"). The span is not the link: only the inline link inside
- * it is clickable, so the blank part of the heading does nothing.
+ * item and its text sits at the right edge. The span is not the link: only
+ * the link inside it is clickable, so the blank part of the heading does
+ * nothing.
+ *
+ * The label is never cut off. It is one line when it fits; in a tighter row
+ * it wraps onto two (2 x 13px - 1px + 3px = 28px: the row's line is 28px, set by
+ * the week pager or Show done that the link always follows, so the row keeps
+ * its height); tighter still it shortens to "New Today" on two lines; with
+ * no room for that it hides. The steps are container queries on the span's
+ * own width, in ch of its monospace font; max-height is a backstop so a third
+ * line could never grow the row.
  */
 .tb-head .tb-try {
   flex: 1 1 0;
   min-width: 0;
   margin-left: -16px;
   padding-bottom: 3px;
+  max-height: 28px;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  text-indent: 16px;
+  container-type: inline-size;
   font: 500 12px/1 var(--font-mono);
   color: var(--ink-2);
 }
 .tb-head .tb-try:last-child {
   text-align: right;
 }
+/* An inline block 16px in from the span's edge: both lines of a wrapped label start there. */
 .tb-head .tb-try a {
+  display: inline-block;
+  margin-left: 16px;
+  vertical-align: bottom;
   color: var(--ink-2);
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+.tb-head .tb-try-short {
+  display: none;
+}
+/*
+ * Two lines: a little more line height and a closer underline keep line one's
+ * underline off line two; the block reaches 1px into the 3px kept for the
+ * underline, so the span is exactly the row's 28px.
+ */
+@container (width < calc(17ch + 16px)) {
+  .tb-head .tb-try a {
+    line-height: 13px;
+    margin-bottom: -1px;
+    text-underline-offset: 2px;
+  }
+}
+@container (width < calc(9ch + 16px)) {
+  .tb-head .tb-try-long {
+    display: none;
+  }
+  .tb-head .tb-try-short {
+    display: inline;
+  }
+}
+@container (width < calc(5ch + 16px)) {
+  .tb-head .tb-try a {
+    display: none;
+  }
 }
 /* Day view (where phones land) has no week heading: the same link sits under the day's list. */
 .tb-tryday {

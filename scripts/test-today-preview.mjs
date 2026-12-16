@@ -649,9 +649,46 @@ await test("current board: only the Try link's own text is clickable; the box th
   const linkRules = [...css.matchAll(/(^|\n)([^{}\n]*\.tb-try\b[^{}\n]*\ba\b[^{}\n]*)\{([^}]*)\}/g)].filter((m) => !/\.tb-tryday/.test(m[2]));
   assert.ok(linkRules.some((m) => /^\.tb-head \.tb-try a\s*$/.test(m[2].trim())), "the link inside has its own rule");
   for (const m of linkRules) {
-    assert.doesNotMatch(m[3], /display|flex|(?<![-\w])width|padding|margin|position|inset/, `${m[2].trim()}: the link stays inline, so its box is its text`);
+    // Inline, or an inline block shrunk to its text (16 px in, so a wrapped label's lines both start there).
+    assert.doesNotMatch(m[3], /flex|(?<![-\w])width|padding|position|inset|display:\s*(?!inline-block|none)\w/, `${m[2].trim()}: the link's box is its text`);
+    assert.doesNotMatch(m[3], /margin-(right|top)|margin:/, `${m[2].trim()}: no margin that would widen its box`);
   }
   assert.doesNotMatch(css.match(/(?:^|\n)\.tb-head \.tb-try\s*\{([^}]*)\}/)[1], /cursor/, "the holder doesn't look clickable");
+});
+
+await test("current board: the Try link's label is never cut off; in a tight row it wraps to two lines, then shortens, within the row's 28 px", () => {
+  const css = read("src/components/today/today-board.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const holder = css.match(/(?:^|\n)\.tb-head \.tb-try\s*\{([^}]*)\}/)[1];
+  assert.doesNotMatch(holder, /white-space:\s*nowrap|text-overflow/, 'no ellipsis ("Try the new T…" at 800 px)');
+  assert.match(holder, /container-type:\s*inline-size;/, "the steps follow the span's own width");
+  assert.match(holder, /font:\s*500 12px\/1 var\(--font-mono\);/, "12 px lines in a monospace font, so ch measures the label");
+  assert.match(holder, /max-height:\s*28px;/, "never taller than the row's line (the pager / Show done, 28 px)");
+  assert.match(css, /\.tb-pager button\s*\{[^}]*height:\s*28px;/, "the pager that sets the row's line is 28 px");
+  const gap = holder.match(/margin-left:\s*-(\d+)px;/)[1];
+  const link = css.match(/(?:^|\n)\.tb-head \.tb-try a\s*\{([^}]*)\}/)[1];
+  assert.match(link, new RegExp(`margin-left:\\s*${gap}px;`), "the link starts where the row's gap would have put it");
+  // The labels, one shown at a time.
+  const board = read("src/components/today/sections/WeekBoard.tsx");
+  const m = board.match(/<span className="tb-try">\s*<Link href=\{previewHref\(mode\)\}>\s*<span className="tb-try-long">([^<]+)<\/span>\s*<span className="tb-try-short">([^<]+)<\/span>\s*<\/Link>\s*<\/span>/);
+  assert.ok(m, "a long and a short label inside the one link");
+  const [, long, short] = m;
+  assert.equal(long, "Try the new Today");
+  assert.match(short, /\bToday\b/, "the short label still says where it goes");
+  const words = (t) => t.split(" ");
+  const twoLineMin = (t) => Math.min(...words(t).slice(1).map((_, i) => Math.max(words(t).slice(0, i + 1).join(" ").length, words(t).slice(i + 1).join(" ").length)));
+  const step = (q) => css.match(new RegExp(`@container \\(width < calc\\((\\d+)ch \\+ ${gap}px\\)\\)\\s*\\{([\\s\\S]*?)\\n\\}`, "g"))?.map((b) => b.match(/(\d+)ch/)[1] + "::" + b) ?? [];
+  const steps = step();
+  const at = (n) => steps.find((x) => x.startsWith(`${n}::`));
+  // One line down to the whole label's length; below it, two lines (closer underline, 13 px lines, 1 px into the underline room).
+  assert.ok(at(long.length), `a step at ${long.length}ch: below it the label is on two lines`);
+  assert.match(at(long.length), /line-height:\s*13px;[\s\S]*margin-bottom:\s*-1px;/, "2 x 13 - 1 + 3 = 28 px");
+  // Below the narrowest two-line fit of the long label, the short one; below the short one's, nothing.
+  assert.ok(at(twoLineMin(long)), `a step at ${twoLineMin(long)}ch (the long label's narrowest two lines)`);
+  assert.match(at(twoLineMin(long)), /\.tb-try-long\s*\{\s*display:\s*none;[\s\S]*\.tb-try-short\s*\{\s*display:\s*inline;/);
+  assert.ok(Math.max(...words(short).map((w) => w.length)) < twoLineMin(long), "the short label fits where the long one can't");
+  assert.ok(at(twoLineMin(short)), `a step at ${twoLineMin(short)}ch (the short label's narrowest two lines)`);
+  assert.match(at(twoLineMin(short)), /\.tb-head \.tb-try a\s*\{\s*display:\s*none;/, "with no room for either, it hides rather than show a fragment");
+  assert.match(css, /(?:^|\n)\.tb-head \.tb-try-short\s*\{\s*display:\s*none;/, "the short label is off by default");
 });
 
 await test("Move due date never saves an empty or half-typed date (it can't clear the deadline); Clear due date is its own control", () => {
