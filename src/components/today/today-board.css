@@ -165,14 +165,30 @@
   color: var(--ink-2);
   padding-bottom: 3px;
 }
-/* The quiet way into the Today preview (baseline-redesign-v2 Slice A). */
+/*
+ * The quiet way into the Today preview (baseline-redesign-v2 Slice A). It must
+ * not move anything else in the row, so it adds no width of its own: a zero
+ * basis (it never wraps the row), a negative margin that cancels the row's
+ * 16px gap, and it grows into whatever free space is left. The legend after
+ * it stays at the right edge; with no legend it is the last item and its text
+ * sits at the right edge. Too little room shortens it ("Try the new T…").
+ */
 .tb-head .tb-try {
-  margin-left: auto;
+  flex: 1 1 0;
+  min-width: 0;
+  margin-left: -16px;
   padding-bottom: 3px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-indent: 16px;
   font: 500 12px/1 var(--font-mono);
   color: var(--ink-2);
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+.tb-head .tb-try:last-child {
+  text-align: right;
 }
 .tb-head .tb-try:hover {
   color: var(--ink);

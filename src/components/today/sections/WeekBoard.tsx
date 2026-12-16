@@ -1248,6 +1248,11 @@ export function WeekBoard({
             Show done <span className="tb-showdone-n">{hiddenDoneCount}</span>
           </button>
         ) : null}
+        {/* The opt-in preview of the new Today (baseline-redesign-v2 Slice A). Before the legend: it only
+            takes the row's free space, so nothing else in the row moves (today-board.css .tb-try). */}
+        <Link href={previewHref(mode)} className="tb-try">
+          Try the new Today
+        </Link>
         {laneCards.length > 0 ? (
           <div className="tb-rangelegend" aria-hidden="true">
             <span>
@@ -1260,10 +1265,6 @@ export function WeekBoard({
             </span>
           </div>
         ) : null}
-        {/* The opt-in preview of the new Today (baseline-redesign-v2 Slice A). */}
-        <Link href={previewHref(mode)} className="tb-try">
-          Try the new Today
-        </Link>
       </div>
 
       {weekLoading ? (

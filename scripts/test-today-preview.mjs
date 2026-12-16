@@ -616,5 +616,29 @@ await test("sample week: the shared panel host mounts no real editor (no detail 
   assert.match(provider, /const exit = sampleWeekExitHref\([\s\S]{0,80}\);\s*if \(exit\) \{\s*router\.push\(exit\);\s*return;\s*\}/, "openTask (search) on the sample leaves for the real preview before touching the URL");
 });
 
+await test("current board: the Try link takes only the heading row's free space, so the legend and everything else stay put", () => {
+  const css = read("src/components/today/today-board.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (selector) => {
+    const m = css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`));
+    assert.ok(m, `${selector} rule exists`);
+    return m[1];
+  };
+  const head = rule(".tb-head");
+  const link = rule(".tb-head .tb-try");
+  const columnGap = head.match(/gap:\s*\d+px\s+(\d+)px;/)?.[1];
+  assert.ok(columnGap, "the row's column gap");
+  assert.match(rule(".tb-rangelegend"), /margin-left:\s*auto;/, "the legend keeps base's right-edge auto margin");
+  assert.doesNotMatch(link, /margin-left:\s*auto/, "no second auto margin to share the row's free space with the legend");
+  assert.match(link, /flex:\s*1 1 0(px)?;/, "a zero basis: it can never wrap the row onto another line");
+  assert.match(link, /min-width:\s*0;/);
+  assert.match(link, new RegExp(`margin-left:\\s*-${columnGap}px;`), "a negative margin cancels its gap: it adds no width at all");
+  assert.doesNotMatch(link, /padding-(left|right)|padding:|border|(?<![-\w])width:/, "no horizontal padding, border or width of its own");
+  assert.match(link, /overflow:\s*hidden;/);
+  // In the markup it sits before the legend, so the legend is still the row's last item.
+  const board = read("src/components/today/sections/WeekBoard.tsx");
+  const headRow = board.slice(board.indexOf('<div className="tb-head">'), board.indexOf("{weekLoading ? ("));
+  assert.ok(headRow.indexOf('className="tb-try"') > 0 && headRow.indexOf('className="tb-try"') < headRow.indexOf('className="tb-rangelegend"'), "link before the legend");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;
