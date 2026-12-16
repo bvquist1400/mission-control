@@ -811,5 +811,30 @@ await test("current board: the way into the preview is there in Day view too (wh
   assert.match(css, /@media \(pointer: coarse\)\s*\{\s*\.tb-tryday a\s*\{\s*min-height:\s*44px;/, "a phone-sized target");
 });
 
+// ── Fix round 3 (design owner's notes, 12/16) ──────────────────────────
+
+await test("the preview's editor has no Clear for the deadline outside Move due date (current board keeps its Clear)", async () => {
+  // Render the real editor pieces the panel shows on the preview: the Due fact at the top (closed) and
+  // All fields (TaskMetaEditor with lockDue). Any button that clears or sets the deadline there, other
+  // than opening Move due date, would be a way around it.
+  const fact = need(DueMod, "ExplicitDueFact");
+  const withDue = { id: "t", due_at: endOf("2026-12-17") };
+  const closed = renderToStaticMarkup(h(fact.ExplicitDueFact, { task: withDue, disabled: false, onSave: () => {}, onClear: () => {} }));
+  assert.doesNotMatch(closed, /Clear/, "the closed Due fact offers no Clear (it lives inside Move due date)");
+  assert.equal((closed.match(/<button/g) ?? []).length, 1, "only the Move due date button");
+
+  const Meta = need(await load("src/components/tasks/TaskMetaEditor.tsx"), "TaskMetaEditor");
+  const record = {
+    id: "t", title: "A task", description: null, status: "Planned", task_type: "Task", priority_score: 50, estimated_minutes: null,
+    due_at: endOf("2026-12-17"), start_at: null, tags: [], project_id: null, project: null, section_id: null, sprint_id: null,
+    implementation_id: null, implementation: null, waiting_on: null, recurrence: null, recurring_template_id: null,
+  };
+  const render = (lockDue) => renderToStaticMarkup(h(Meta.TaskMetaEditor, { task: record, isSaving: false, onUpdate: async () => null, onReplaceTask: () => {}, lockDue }));
+  const dueButtons = (html) => [...html.matchAll(/<button[^>]*aria-label="Due: ([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(dueButtons(render(false)), ["Today", "Tomorrow", "Next week", "clear"], "the current board's Due box keeps its chips and Clear (the check sees them)");
+  assert.deepEqual(dueButtons(render(true)), [], "on the preview, All fields' Due has no Clear and no date chips, not even disabled ones");
+  assert.match(render(true), /Use Move due date at the top to change the deadline\./, "it points to Move due date instead");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;

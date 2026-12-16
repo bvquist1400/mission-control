@@ -70,8 +70,9 @@ interface TaskMetaEditorProps {
   /** Tasks that wait on this one, for the "N tasks will follow" line under Due Date (cascade S2). */
   blocks?: TaskBlocksLink[] | null;
   /**
-   * The Today preview (baseline-redesign-v2 Slice A): Due is read-only here; the deadline moves only
-   * through "Move due date" at the top of the panel. Off everywhere else.
+   * The Today preview (baseline-redesign-v2 Slice A): Due is read-only here, with no date chips and no
+   * Clear; the deadline moves (or is cleared) only through "Move due date" at the top of the panel.
+   * Off everywhere else.
    */
   lockDue?: boolean;
 }
@@ -660,6 +661,9 @@ export function TaskMetaEditor({ task, isSaving, onUpdate, onReplaceTask, blocks
               }
             }}
             disabled={isMutating || lockDue}
+            // Locked (the preview): no date chips and no Clear here; clearing lives inside Move due date.
+            chips={!lockDue}
+            clearable={!lockDue}
             placeholder="YYYY-MM-DD or t+7"
             invalid={Boolean(dueDateResolution.error)}
             hintTone={dueDateResolution.error ? "danger" : "muted"}
