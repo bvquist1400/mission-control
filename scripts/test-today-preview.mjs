@@ -640,6 +640,20 @@ await test("current board: the Try link takes only the heading row's free space,
   assert.ok(headRow.indexOf('className="tb-try"') > 0 && headRow.indexOf('className="tb-try"') < headRow.indexOf('className="tb-rangelegend"'), "link before the legend");
 });
 
+await test("current board: only the Try link's own text is clickable; the box that fills the heading's free space is not the link", () => {
+  const board = read("src/components/today/sections/WeekBoard.tsx");
+  const headRow = board.slice(board.indexOf('<div className="tb-head">'), board.indexOf("{weekLoading ? ("));
+  assert.doesNotMatch(headRow, /<Link\b[^>]*className="tb-try"/, "the row-filling box is not the link (a click on blank heading went to the preview)");
+  assert.match(headRow, /<span className="tb-try">\s*<Link href=\{previewHref\(mode\)\}[^>]*>[\s\S]*?<\/Link>\s*<\/span>/, "a plain span takes the free space; the link sits inside it");
+  const css = read("src/components/today/today-board.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const linkRules = [...css.matchAll(/(^|\n)([^{}\n]*\.tb-try\b[^{}\n]*\ba\b[^{}\n]*)\{([^}]*)\}/g)].filter((m) => !/\.tb-tryday/.test(m[2]));
+  assert.ok(linkRules.some((m) => /^\.tb-head \.tb-try a\s*$/.test(m[2].trim())), "the link inside has its own rule");
+  for (const m of linkRules) {
+    assert.doesNotMatch(m[3], /display|flex|(?<![-\w])width|padding|margin|position|inset/, `${m[2].trim()}: the link stays inline, so its box is its text`);
+  }
+  assert.doesNotMatch(css.match(/(?:^|\n)\.tb-head \.tb-try\s*\{([^}]*)\}/)[1], /cursor/, "the holder doesn't look clickable");
+});
+
 await test("Move due date never saves an empty or half-typed date (it can't clear the deadline); Clear due date is its own control", () => {
   const x = need(X, "explicit-due");
   const open = x.explicitDueStep(x.EXPLICIT_DUE_CLOSED, { type: "open", saved: "2026-12-17" }).state;

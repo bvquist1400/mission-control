@@ -167,11 +167,13 @@
 }
 /*
  * The quiet way into the Today preview (baseline-redesign-v2 Slice A). It must
- * not move anything else in the row, so it adds no width of its own: a zero
- * basis (it never wraps the row), a negative margin that cancels the row's
- * 16px gap, and it grows into whatever free space is left. The legend after
- * it stays at the right edge; with no legend it is the last item and its text
- * sits at the right edge. Too little room shortens it ("Try the new T…").
+ * not move anything else in the row, so the span holding it adds no width of
+ * its own: a zero basis (it never wraps the row), a negative margin that
+ * cancels the row's 16px gap, and it grows into whatever free space is left.
+ * The legend after it stays at the right edge; with no legend it is the last
+ * item and its text sits at the right edge. Too little room shortens it
+ * ("Try the new T…"). The span is not the link: only the inline link inside
+ * it is clickable, so the blank part of the heading does nothing.
  */
 .tb-head .tb-try {
   flex: 1 1 0;
@@ -184,11 +186,14 @@
   text-indent: 16px;
   font: 500 12px/1 var(--font-mono);
   color: var(--ink-2);
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 .tb-head .tb-try:last-child {
   text-align: right;
+}
+.tb-head .tb-try a {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 /* Day view (where phones land) has no week heading: the same link sits under the day's list. */
 .tb-tryday {
@@ -210,7 +215,7 @@
     min-height: 44px;
   }
 }
-.tb-head .tb-try:hover {
+.tb-head .tb-try a:hover {
   color: var(--ink);
 }
 .tb-pager {
