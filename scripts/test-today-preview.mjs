@@ -686,5 +686,14 @@ await test("Move due date never saves an empty or half-typed date (it can't clea
   assert.match(body, /<DueFact\s+task=\{task\}\s+disabled=\{busy\}\s+onSave=\{\(value\) => void save\(\{ due_at: value \? localDateInputToEndOfDayIso\(value\) : null \}\)\}\s+\/>/, "the current board's inline box is untouched (no Clear, no lock)");
 });
 
+await test("checklist ticks: the strip takes the row and the count sits at its right edge (reference .progressline)", () => {
+  const css = read(`${previewDir}/today-preview.css`).replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.doesNotMatch(css, /\.btp-ticks > span\s*\{/, "no rule that grows every span (it made the count take half the row)");
+  assert.match(css, /\.btp-ticks > span:first-child\s*\{[^}]*flex:\s*1;/, "the strip grows");
+  assert.match(css, /\.btp-ticks > span:last-child\s*\{[^}]*flex:\s*none;/, "the count keeps its own width");
+  const card = read(`${previewDir}/PreviewCard.tsx`);
+  assert.match(card, /<div className="btp-ticks"[^>]*>\s*<span aria-hidden="true">[\s\S]*?<\/span>\s*<span aria-hidden="true">\{ticks\.text\}<\/span>\s*<\/div>/, "strip first, count last");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;

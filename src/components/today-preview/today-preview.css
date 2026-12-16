@@ -651,10 +651,14 @@
   gap: 6px;
   margin-top: 10px;
 }
-.btp-ticks > span {
+/* The strip takes the row; the count ("2/4") sits at the right edge, as in the reference's .progressline. */
+.btp-ticks > span:first-child {
   display: flex;
   gap: 3px;
   flex: 1;
+}
+.btp-ticks > span:last-child {
+  flex: none;
 }
 .btp-ticks i {
   flex: 1;
