@@ -1005,6 +1005,34 @@ await test("Slice B: the panel sits beside the preview's week (never over it), 3
   assert.match(css, /\.btp-layout\[data-panel\] > \.btp-workarea\s*\{\s*visibility:\s*hidden;/, "but out of the tab order and the screen reader");
 });
 
+await test("Slice B fix 1: the panel's header never slides under the top bar, and the panel never makes the page longer", () => {
+  const t = need(TP, "task-panel");
+  assert.equal(typeof t.inlinePanelHeight, "function", "inlinePanelHeight exists");
+  const H = (input) => t.inlinePanelHeight({ viewport: 900, top: 233, stickyTop: 70, room: 2000, below: 57, ...input });
+  // bd28d5a: the height followed the room under the panel's top, so it grew as the page scrolled, became the
+  // tallest thing in the row, never stuck, and its title and × went under the top bar (Fable finding 1).
+  assert.equal(H({}), 900 - 233 - 12, "at rest: down to 12 px above the window's bottom (Mark done in view)");
+  assert.equal(H({ top: 70 }), 900 - 57 - 70, "stuck under the top bar: still short enough that the page's end can't push it under the bar");
+  assert.equal(H({ top: 0 }), H({ top: 70 }), "its top is never taken as above where it sticks");
+  assert.equal(H({ top: 70, room: 500 }), 500, "never taller than the row is without it (a short week: the page is no longer than the board makes it)");
+  for (const [viewport, below] of [[768, 57], [720, 57], [900, 57], [1080, 57], [600, 57], [900, 300]]) {
+    for (const room of [400, 700, 1200, 3000]) {
+      const height = t.inlinePanelHeight({ viewport, top: 70, stickyTop: 70, room, below });
+      if (viewport - below - 70 < t.INLINE_PANEL_MIN_HEIGHT) continue;
+      // At the end of the page the row's bottom is `below` above the window's bottom; the panel's bottom can't pass it.
+      assert.ok(viewport - below - height >= 70, `${viewport} px window, ${room} px board: at the end of the page the panel starts under the top bar`);
+      assert.ok(height <= room, `${viewport} px window, ${room} px board: no taller than the board`);
+      assert.ok(70 + height <= viewport - 12, `${viewport} px window: Mark done stays in view while stuck`);
+    }
+  }
+  assert.equal(H({ viewport: 300, top: 70, room: 100 }), t.INLINE_PANEL_MIN_HEIGHT, "a tiny window still shows the header and a few lines");
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  assert.match(frame, /panel\.style\.maxHeight = `\$\{height\}px`/, "the inline panel's height comes from inlinePanelHeight");
+  assert.match(frame, /const height = inlinePanelHeight\(\{ viewport: window\.innerHeight, top: panel\.getBoundingClientRect\(\)\.top, stickyTop, room, below \}\);/);
+  assert.match(frame, /panel\.style\.maxHeight = "0px";\s*panel\.style\.overflow = "hidden";\s*const rect = row\.getBoundingClientRect\(\);\s*room = rect\.height;/, "room is the row measured without the panel");
+  assert.doesNotMatch(frame, /window\.innerHeight - top - 12/, "no longer grows with the scroll");
+});
+
 await test("Slice B follow-ups: Undo stays in reach, the Start date's Clear says so, Move due date sits on one line", async () => {
   const sample = readIf(`${previewDir}/SampleToday.tsx`);
   assert.match(sample, /notice=\{noticeNode\("panel"\)\}/, "(a) the sample panel repeats the toolbar's note with its Undo");

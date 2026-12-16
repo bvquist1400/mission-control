@@ -24,6 +24,7 @@ import {
   fullPageFromFor,
   fullPageHref,
   inlinePanelCssWidth,
+  inlinePanelHeight,
   inlinePanelMaxWidth,
   listOrder,
   neighbourTaskId,
@@ -147,32 +148,63 @@ export function TaskPanel({
     widthRef.current = width;
   }, [width]);
 
-  // Beside the preview's week the panel scrolls with the page until it sticks under the top bar; its height
-  // follows the room left below its top edge, so Mark done (pinned to its bottom) is always in view.
+  // Beside the preview's week the panel scrolls with the page until it sticks under the top bar. Its height
+  // (inlinePanelHeight) keeps Mark done (pinned to its bottom) in view, never makes the row taller than the board,
+  // and keeps the title, ↑ ↓ and × under the top bar even at the very end of the page.
   useEffect(() => {
     if (!inline) return;
     let frame = 0;
+    let remeasure = true;
+    // The row's own height without the panel, and the page below it: scrolling changes neither, so they are
+    // read only after a resize (the panel is collapsed for that one synchronous read; nothing is painted).
+    let room = Number.POSITIVE_INFINITY;
+    let below = 0;
+    const measure = (panel: HTMLElement) => {
+      const row = panel.parentElement;
+      if (!row) return;
+      const { maxHeight, overflow } = panel.style;
+      panel.style.maxHeight = "0px";
+      panel.style.overflow = "hidden";
+      const rect = row.getBoundingClientRect();
+      room = rect.height;
+      below = document.documentElement.scrollHeight - (rect.bottom + window.scrollY);
+      panel.style.maxHeight = maxHeight;
+      panel.style.overflow = overflow;
+    };
     const fit = () => {
       frame = 0;
       const panel = panelRef.current;
       if (!panel) return;
       if (window.innerWidth < PANEL_DOCK_MIN_WINDOW) {
         panel.style.removeProperty("max-height");
+        remeasure = true;
         return;
       }
-      const top = Math.max(panel.getBoundingClientRect().top, 0);
-      panel.style.maxHeight = `${Math.max(320, Math.floor(window.innerHeight - top - 12))}px`;
+      if (remeasure) measure(panel);
+      remeasure = false;
+      const stickyTop = Number.parseFloat(getComputedStyle(panel).top) || 0;
+      const height = inlinePanelHeight({ viewport: window.innerHeight, top: panel.getBoundingClientRect().top, stickyTop, room, below });
+      panel.style.maxHeight = `${height}px`;
     };
     const schedule = () => {
       if (!frame) frame = window.requestAnimationFrame(fit);
     };
+    const resized = () => {
+      remeasure = true;
+      schedule();
+    };
     fit();
     window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
+    window.addEventListener("resize", resized);
+    // The board changes height (a week loads, Done unfolds, the panel's width re-wraps the rows).
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resized);
+    const panel = panelRef.current;
+    for (const sibling of Array.from(panel?.parentElement?.children ?? [])) if (sibling !== panel) observer?.observe(sibling);
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
+      observer?.disconnect();
       window.removeEventListener("scroll", schedule);
-      window.removeEventListener("resize", schedule);
+      window.removeEventListener("resize", resized);
     };
   }, [inline]);
 

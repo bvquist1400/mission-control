@@ -134,6 +134,31 @@ export function inlinePanelCssWidth(width: number, screen: PanelScreen): string 
   return `min(${Math.round(Math.max(INLINE_PANEL_MIN_WIDTH, width))}px, ${Math.round(INLINE_PANEL_MAX_SHARE * 100)}%)`;
 }
 
+/** The least height the panel beside the week keeps (its header and a few lines, even in a very short window). */
+export const INLINE_PANEL_MIN_HEIGHT = 240;
+/** Room kept under the panel beside the week, so Mark done never touches the window's bottom edge. */
+export const INLINE_PANEL_BOTTOM_GAP = 12;
+
+/**
+ * Height of the panel beside the preview's week (Slice B fix round 1). It
+ * scrolls with the page, then sticks under the top bar (`stickyTop`), so its
+ * title, ↑ ↓ and × must never slide under that bar, and Mark done (pinned to
+ * its bottom) must stay in view. All in CSS px:
+ *   - `viewport`: the window's height; `top`: the panel's top edge now;
+ *   - `room`: the height of the row it shares with the board, without the
+ *     panel. The panel is never taller, so it never makes the row (or the
+ *     page) longer and always has the whole row to stick in;
+ *   - `below`: how much page follows that row. At the very end of the page
+ *     the row's bottom is that far above the window's bottom and pushes the
+ *     panel up with it; the panel still starts under the top bar there.
+ */
+export function inlinePanelHeight(input: { viewport: number; top: number; stickyTop: number; room: number; below: number }): number {
+  const fromHere = input.viewport - Math.max(input.top, input.stickyTop) - INLINE_PANEL_BOTTOM_GAP;
+  const atTheEnd = input.viewport - Math.max(0, input.below) - input.stickyTop;
+  const height = Math.min(fromHere, Number.isFinite(input.room) ? input.room : fromHere, atTheEnd);
+  return Math.max(INLINE_PANEL_MIN_HEIGHT, Math.floor(Number.isFinite(height) ? height : INLINE_PANEL_MIN_HEIGHT));
+}
+
 /** The widest the panel beside the week may be, for a row this wide (never under the minimum). */
 export function inlinePanelMaxWidth(rowWidth: number): number {
   if (!Number.isFinite(rowWidth) || rowWidth <= 0) return PANEL_ABSOLUTE_MAX_WIDTH;
