@@ -543,5 +543,78 @@ await test("no user-facing text in the preview names the AI product", () => {
   }
 });
 
+// ── 11. Fix round 1 (reviews of 935995c) ───────────────────────────────
+
+const PanelLib = await load("src/lib/task-panel.ts");
+const SOME_TASK = "0d127adc-0000-4000-8000-000000000001";
+
+await test("sample week: a task in the URL opens nothing (sample + task resolves no task), ordinary deep links still do", () => {
+  const panel = need(PanelLib, "task-panel");
+  const p = need(P, "today-preview");
+  assert.equal(panel.SAMPLE_WEEK_PATH, p.TODAY_PREVIEW_PATH, "task-panel's copy of the preview path matches");
+  assert.equal(panel.SAMPLE_WEEK_PARAM, p.SAMPLE_PARAM, "and of the sample flag");
+  const q = (search) => new URLSearchParams(search);
+  for (const search of [`sample=1&task=${SOME_TASK}`, `task=${SOME_TASK}&sample=1&mode=all`, `sample=1&expand=${SOME_TASK}`, `mode=personal&sample=1&sample=1&task=${SOME_TASK}`]) {
+    for (const path of ["/preview/today", "/preview/today/"]) {
+      assert.equal(panel.taskIdFromParams(q(search), path), null, `${path}?${search} opens no task`);
+      assert.equal(panel.isSampleWeekPage(path, q(search)), true);
+    }
+  }
+  // A reader with get() only (no getAll) still counts the sample.
+  assert.equal(panel.taskIdFromParams({ get: (name) => ({ sample: "1", task: SOME_TASK })[name] ?? null }, "/preview/today"), null);
+  assert.equal(panel.taskIdFromParams(q(`task=${SOME_TASK}`), "/preview/today"), SOME_TASK, "the real preview's deep link still opens");
+  assert.equal(panel.taskIdFromParams(q(`task=${SOME_TASK}&mode=all`), "/preview/today"), SOME_TASK);
+  assert.equal(panel.taskIdFromParams(q(`sample=0&task=${SOME_TASK}`), "/preview/today"), SOME_TASK, "only sample=1 is the sample");
+  assert.equal(panel.taskIdFromParams(q(`sample=1&task=${SOME_TASK}`), "/"), SOME_TASK, "other pages never look at sample");
+  assert.equal(panel.taskIdFromParams(q(`sample=1&expand=${SOME_TASK}`), "/backlog"), SOME_TASK);
+  // Opening a task from the sample (search) leaves it for the real preview, keeping the scope.
+  assert.equal(panel.sampleWeekExitHref("/preview/today", `?sample=1&mode=all`, SOME_TASK), `/preview/today?mode=all&task=${SOME_TASK}`);
+  assert.equal(panel.sampleWeekExitHref("/preview/today", `?task=${SOME_TASK}&sample=1`, SOME_TASK), `/preview/today?task=${SOME_TASK}`);
+  assert.equal(panel.sampleWeekExitHref("/preview/today", "", SOME_TASK), null, "the real preview opens in place");
+  assert.equal(panel.sampleWeekExitHref("/", "?sample=1", SOME_TASK), null);
+});
+
+await test("sample week: the shared panel host mounts no real editor (no detail read, no save) for sample + task", async () => {
+  // Render the real TaskPanelProvider with next/navigation and TaskPanel stubbed: the stub records every
+  // task id the host would mount the real editor for (TaskPanel → TaskPanelBody → useTaskDetail: the
+  // record's read and every save, Park, Done and Move due date).
+  const nav = { pathname: "/", search: "", mounted: [] };
+  globalThis.__todayPreviewNav = nav;
+  const stubs = new Map([
+    ["next/navigation", "export const usePathname = () => globalThis.__todayPreviewNav.pathname; export const useSearchParams = () => new URLSearchParams(globalThis.__todayPreviewNav.search); export const useRouter = () => ({ push() {}, replace() {}, refresh() {} });"],
+    ["@/components/tasks/panel/TaskPanel", "export function TaskPanel(props) { globalThis.__todayPreviewNav.mounted.push(props.taskId); return null; }"],
+  ]);
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (stubs.has(specifier) && context.parentURL?.endsWith("/TaskPanelProvider.tsx")) {
+        return { url: `data:text/javascript,${encodeURIComponent(stubs.get(specifier))}`, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  const Provider = need(await load("src/components/tasks/panel/TaskPanelProvider.tsx"), "TaskPanelProvider");
+  const mountsFor = (pathname, search) => {
+    nav.pathname = pathname;
+    nav.search = search;
+    nav.mounted = [];
+    renderToStaticMarkup(h(Provider.TaskPanelProvider, { widths: { today: 480, tasks: 480, other: 480 } }, h("main", null, "page")));
+    return nav.mounted;
+  };
+  assert.deepEqual(mountsFor("/preview/today", `task=${SOME_TASK}`), [SOME_TASK], "the stub sees the real preview's deep link (the check works)");
+  assert.deepEqual(mountsFor("/", `task=${SOME_TASK}`), [SOME_TASK], "and the current board's");
+  for (const search of [`sample=1&task=${SOME_TASK}`, `task=${SOME_TASK}&sample=1`, `sample=1&mode=personal&task=${SOME_TASK}`]) {
+    assert.deepEqual(mountsFor("/preview/today", search), [], `/preview/today?${search}: no real editor`);
+  }
+  // The editor's reads and writes live only under that host.
+  const src = (rel) => read(rel).replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, "");
+  const users = (pattern) => fs.readdirSync(path.join(root, "src"), { recursive: true }).filter((f) => /\.tsx?$/.test(f) && pattern.test(src(`src/${f}`))).map((f) => `src/${f}`.replace(/\\/g, "/")).sort();
+  assert.deepEqual(users(/useTaskDetail\(/), ["src/components/tasks/panel/TaskPanelBody.tsx", "src/hooks/useTaskDetail.ts"], "the record's read and saves: only the editor body");
+  assert.deepEqual(users(/<TaskPanelBody\b/), ["src/components/tasks/panel/TaskPanel.tsx"], "the body: only inside the panel");
+  assert.deepEqual(users(/<TaskPanel\b/), ["src/components/tasks/panel/TaskPanelProvider.tsx"], "the panel: only from the host");
+  const provider = src("src/components/tasks/panel/TaskPanelProvider.tsx");
+  assert.match(provider, /const taskId = taskIdFromParams\(params, pathname\);[\s\S]*?if \(!taskId\) return null;\s*return <TaskPanel /, "the host mounts the editor only for a resolved task");
+  assert.match(provider, /const exit = sampleWeekExitHref\([\s\S]{0,80}\);\s*if \(exit\) \{\s*router\.push\(exit\);\s*return;\s*\}/, "openTask (search) on the sample leaves for the real preview before touching the URL");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;

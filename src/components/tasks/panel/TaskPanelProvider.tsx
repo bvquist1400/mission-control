@@ -19,6 +19,7 @@ import {
   hrefWithTask,
   panelCloseMode,
   panelScreenForPath,
+  sampleWeekExitHref,
   taskIdFromParams,
   type PanelWidths,
 } from "@/lib/task-panel";
@@ -146,6 +147,12 @@ export function TaskPanelProvider({ widths, children }: { widths: PanelWidths; c
     const id = typeof task === "string" ? task : task.id;
     if (typeof task !== "string") seeds.current.set(task.id, task);
     const here = currentLocation();
+    // The Today preview's sample week never shows a real task: leave it for the real preview.
+    const exit = sampleWeekExitHref(here.pathname, here.search, id, here.hash);
+    if (exit) {
+      router.push(exit);
+      return;
+    }
     const alreadyOpen = new URLSearchParams(here.search).has(TASK_PARAM);
     // The phone sheet hides the page under it; this is where to put the page back on close.
     if (!alreadyOpen) openContext.current.scrollY = window.scrollY;
@@ -157,7 +164,7 @@ export function TaskPanelProvider({ widths, children }: { widths: PanelWidths; c
       pushedRef.current = true;
       openSearchRef.current = here.search;
     }
-  }, []);
+  }, [router]);
 
   const closeTask = useCallback(() => {
     const here = currentLocation();

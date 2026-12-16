@@ -120,11 +120,50 @@ export function isTaskId(value: unknown): value is string {
 
 interface ParamReader {
   get(name: string): string | null;
+  getAll?(name: string): string[];
 }
 
-/** The task the URL opens: `?task=<id>`, or on the Tasks page the old `?expand=<id>`. */
+/**
+ * The Today preview's sample week (`/preview/today?sample=1`, baseline-redesign-v2
+ * Slice A) is a local fixture: nothing on it may load or save a real task. These
+ * match TODAY_PREVIEW_PATH / SAMPLE_PARAM in src/lib/today/today-preview.ts
+ * (`npm run test:today-preview` checks); they are repeated here so this file
+ * keeps no imports.
+ */
+export const SAMPLE_WEEK_PATH = "/preview/today";
+export const SAMPLE_WEEK_PARAM = "sample";
+
+/**
+ * True on the sample week, whatever else the URL holds. It errs toward the
+ * sample: any `sample=1` on the preview counts, so the real panel never opens
+ * beside the "nothing is saved" label.
+ */
+export function isSampleWeekPage(pathname: string | null | undefined, params: ParamReader | null | undefined): boolean {
+  const path = (pathname ?? "").split(/[?#]/)[0].replace(/\/+$/, "");
+  if (path !== SAMPLE_WEEK_PATH || !params) return false;
+  const values = params.getAll ? params.getAll(SAMPLE_WEEK_PARAM) : [params.get(SAMPLE_WEEK_PARAM)];
+  return values.includes("1");
+}
+
+/**
+ * Opening a task from the sample week (search, a shortcut) leaves the sample
+ * for the real preview with that task open, so the real editor never shows
+ * beside the sample. Null on every other page (open it in place as usual).
+ */
+export function sampleWeekExitHref(pathname: string, search: string, taskId: string, hash = ""): string | null {
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  if (!isSampleWeekPage(pathname, params)) return null;
+  params.delete(SAMPLE_WEEK_PARAM);
+  return hrefWithTask(SAMPLE_WEEK_PATH, params.toString(), taskId, hash);
+}
+
+/**
+ * The task the URL opens: `?task=<id>`, or on the Tasks page the old `?expand=<id>`.
+ * None on the sample week (see isSampleWeekPage).
+ */
 export function taskIdFromParams(params: ParamReader | null | undefined, pathname?: string | null): string | null {
   if (!params) return null;
+  if (isSampleWeekPage(pathname, params)) return null;
   const direct = params.get(TASK_PARAM);
   if (isTaskId(direct)) return direct;
   if (panelScreenForPath(pathname) === "tasks") {
