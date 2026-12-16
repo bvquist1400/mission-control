@@ -190,6 +190,26 @@
 .tb-head .tb-try:last-child {
   text-align: right;
 }
+/* Day view (where phones land) has no week heading: the same link sits under the day's list. */
+.tb-tryday {
+  margin-top: 14px;
+  font: 500 12px/1 var(--font-mono);
+}
+.tb-tryday a {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tb-tryday a:hover {
+  color: var(--ink);
+}
+@media (pointer: coarse) {
+  .tb-tryday a {
+    min-height: 44px;
+  }
+}
 .tb-head .tb-try:hover {
   color: var(--ink);
 }

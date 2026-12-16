@@ -1396,6 +1396,12 @@ export function WeekBoard({
       </div>
       </div>
       )}
+      {/* Day view (where phones land) has no week heading: the way into the preview sits under the list. */}
+      {dayView ? (
+        <p className="tb-tryday">
+          <Link href={previewHref(mode)}>Try the new Today</Link>
+        </p>
+      ) : null}
       <Modal
         open={createDueDate !== null}
         onClose={() => setCreateDueDate(null)}

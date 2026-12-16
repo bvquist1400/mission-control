@@ -731,5 +731,14 @@ await test("phone tabs: Today stays lit on the preview (and only Today)", async 
   assert.match(read("src/components/layout/TopBar.tsx"), /<TabBar pathname=\{pathname\} \/>/, "the tab bar reads the same pathname");
 });
 
+await test("current board: the way into the preview is there in Day view too (where phones land), below the list", () => {
+  const board = read("src/components/today/sections/WeekBoard.tsx");
+  assert.match(board, /\{dayView \?\? \([\s\S]*?\n      \)\}\n[\s\S]{0,200}\{dayView \? \(\s*<p className="tb-tryday">\s*<Link href=\{previewHref\(mode\)\}>Try the new Today<\/Link>\s*<\/p>\s*\) : null\}/, "after the day list, only in Day view");
+  assert.equal(board.split("Try the new Today").length - 1, 2, "one link per view: the week heading's and the day view's");
+  const css = read("src/components/today/today-board.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\.tb-tryday\s*\{[^}]*margin-top:/);
+  assert.match(css, /@media \(pointer: coarse\)\s*\{\s*\.tb-tryday a\s*\{\s*min-height:\s*44px;/, "a phone-sized target");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;
