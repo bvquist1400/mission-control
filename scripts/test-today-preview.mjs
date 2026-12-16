@@ -640,5 +640,51 @@ await test("current board: the Try link takes only the heading row's free space,
   assert.ok(headRow.indexOf('className="tb-try"') > 0 && headRow.indexOf('className="tb-try"') < headRow.indexOf('className="tb-rangelegend"'), "link before the legend");
 });
 
+await test("Move due date never saves an empty or half-typed date (it can't clear the deadline); Clear due date is its own control", () => {
+  const x = need(X, "explicit-due");
+  const open = x.explicitDueStep(x.EXPLICIT_DUE_CLOSED, { type: "open", saved: "2026-12-17" }).state;
+  // Chrome reports a half-typed date box as "": confirm must neither save nor close.
+  for (const draft of ["", "2026-12-", "2026-02-30"]) {
+    const typed = x.explicitDueStep(open, { type: "change", value: draft }).state;
+    const step = x.explicitDueStep(typed, { type: "confirm", saved: "2026-12-17" });
+    assert.equal(step.save, null, `confirm with ${JSON.stringify(draft)} saves nothing`);
+    assert.equal(step.clear, undefined, "and clears nothing");
+    assert.deepEqual(step.state, typed, "the draft stays open to finish");
+  }
+  assert.equal(typeof x.isMovableDueDraft, "function", "a whole-date check exists");
+  for (const draft of ["2026-12-18", "2027-01-01", "2028-02-29"]) assert.equal(x.isMovableDueDraft(draft), true, draft);
+  for (const draft of ["", "2026-12-", "2026-1-18", "2026-02-30", "2027-02-29", "12/18/2026", "0000-01-01", " 2026-12-18", "2026-12-18T00:00"]) {
+    assert.equal(x.isMovableDueDraft(draft), false, JSON.stringify(draft));
+  }
+  // No event, in any order, ever asks to save "" (the old path that sent due_at: null).
+  const events = [{ type: "open", saved: "2026-12-17" }, { type: "change", value: "" }, { type: "change", value: "2026-12-18" }, { type: "blur" }, { type: "enter" }, { type: "confirm", saved: "2026-12-17" }, { type: "escape" }, { type: "cancel" }];
+  for (let seed = 0; seed < 400; seed += 1) {
+    let state = x.EXPLICIT_DUE_CLOSED;
+    for (let i = 0; i < 6; i += 1) {
+      const step = x.explicitDueStep(state, events[(seed * 7 + i * 3 + (seed >> i)) % events.length]);
+      assert.ok(step.save === null || x.isMovableDueDraft(step.save), `never saves ${JSON.stringify(step.save)}`);
+      state = step.state;
+    }
+  }
+  // Clear: only the explicit event, only while editing a task that has a deadline.
+  assert.equal(x.explicitDueStep(x.EXPLICIT_DUE_CLOSED, { type: "clear", saved: "2026-12-17" }).clear, undefined, "not before Move due date is opened");
+  const noDue = x.explicitDueStep(x.EXPLICIT_DUE_CLOSED, { type: "open", saved: "" }).state;
+  assert.equal(x.explicitDueStep(noDue, { type: "clear", saved: "" }).clear, undefined, "nothing to clear");
+  const cleared = x.explicitDueStep(open, { type: "clear", saved: "2026-12-17" });
+  assert.equal(cleared.clear, true);
+  assert.equal(cleared.save, null);
+  assert.equal(cleared.state.editing, false);
+
+  const fact = read("src/components/tasks/panel/ExplicitDueFact.tsx");
+  assert.match(fact, /disabled=\{disabled \|\| !whole\}/, "Move due date is off until the box holds a whole date");
+  assert.match(fact, /Pick a whole date to move it\./, "with the reason beside it");
+  assert.match(fact, /if \(step\.save\) onSave\(step\.save\)/, "and saves only a date (never \"\")");
+  assert.match(fact, /if \(send\(\{ type: "clear", saved \}\)\.clear\) onClear\(\);[\s\S]{0,60}Clear due date/, "removing the deadline is its own labelled button");
+  const body = read("src/components/tasks/panel/TaskPanelBody.tsx");
+  assert.match(body, /onClear=\{\(\) => void clearDueWithUndo\(\)\}/);
+  assert.match(body, /async function clearDueWithUndo\(\)[\s\S]*?save\(\{ due_at: null \}\)[\s\S]*?label: "Undo"[\s\S]*?updateTask\(\{ due_at: previousDueAt \}/, "Clear has Undo, which puts the same date back");
+  assert.match(body, /<DueFact\s+task=\{task\}\s+disabled=\{busy\}\s+onSave=\{\(value\) => void save\(\{ due_at: value \? localDateInputToEndOfDayIso\(value\) : null \}\)\}\s+\/>/, "the current board's inline box is untouched (no Clear, no lock)");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;

@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { timestampToLocalDateInputValue } from "@/components/utils/dates";
-import { EXPLICIT_DUE_CLOSED, explicitDueStep, type ExplicitDueEvent, type ExplicitDueState } from "@/lib/explicit-due";
+import { EXPLICIT_DUE_CLOSED, explicitDueStep, isMovableDueDraft, type ExplicitDueEvent, type ExplicitDueState } from "@/lib/explicit-due";
 
 function dueWords(dateOnly: string): string {
   if (!dateOnly) return "No due date";
@@ -13,25 +13,31 @@ function dueWords(dateOnly: string): string {
  * The Due fact when the editor is opened from the Today preview
  * (`/preview/today`; baseline-redesign-v2 Slice A): the deadline is read-only
  * until "Move due date" is picked, and only that form's own "Move due date"
- * button saves. Blur and Enter never do (`explicitDueStep`). The save goes
- * through the panel's usual `save` (the date cascade: dependency review,
- * the >25 confirm, the toast with Undo), exactly like the inline box.
+ * button saves. Blur and Enter never do (`explicitDueStep`), and the button
+ * stays off until the box holds a whole date, so an empty or half-typed date
+ * can never clear the deadline. The save goes through the panel's usual
+ * `save` (the date cascade: dependency review, the >25 confirm, the toast
+ * with Undo), exactly like the inline box. Removing the deadline is its own
+ * "Clear due date" button (when `onClear` is given), and the caller offers Undo.
  */
 export function ExplicitDueFact({
   task,
   disabled,
   onSave,
+  onClear,
 }: {
   task: { id: string; due_at: string | null };
   disabled: boolean;
   onSave: (value: string) => void;
+  onClear?: () => void;
 }) {
   const saved = timestampToLocalDateInputValue(task.due_at);
   const [state, setState] = useState<ExplicitDueState>(EXPLICIT_DUE_CLOSED);
+  const whyId = useId();
   const send = (event: ExplicitDueEvent) => {
     const step = explicitDueStep(state, event);
     setState(step.state);
-    return step.save;
+    return step;
   };
 
   if (!state.editing) {
@@ -45,6 +51,8 @@ export function ExplicitDueFact({
     );
   }
 
+  const whole = isMovableDueDraft(state.draft);
+
   return (
     <div className="tp-due-explicit" role="group" aria-label="Move due date">
       <input
@@ -54,6 +62,7 @@ export function ExplicitDueFact({
         value={state.draft}
         disabled={disabled}
         autoFocus
+        aria-describedby={whole ? undefined : whyId}
         onChange={(event) => send({ type: "change", value: event.target.value })}
         onBlur={() => send({ type: "blur" })}
         onKeyDown={(event) => {
@@ -71,10 +80,11 @@ export function ExplicitDueFact({
       <button
         type="button"
         className="tp-due-move"
-        disabled={disabled}
+        disabled={disabled || !whole}
+        aria-describedby={whole ? undefined : whyId}
         onClick={() => {
-          const value = send({ type: "confirm", saved });
-          if (value !== null) onSave(value);
+          const step = send({ type: "confirm", saved });
+          if (step.save) onSave(step.save);
         }}
       >
         Move due date
@@ -82,6 +92,23 @@ export function ExplicitDueFact({
       <button type="button" className="tp-due-cancel" disabled={disabled} onClick={() => send({ type: "cancel" })}>
         Cancel
       </button>
+      {onClear && saved ? (
+        <button
+          type="button"
+          className="tp-due-cancel tp-due-clear"
+          disabled={disabled}
+          onClick={() => {
+            if (send({ type: "clear", saved }).clear) onClear();
+          }}
+        >
+          Clear due date
+        </button>
+      ) : null}
+      {whole ? null : (
+        <span id={whyId} className="tp-due-why" role="status">
+          Pick a whole date to move it.
+        </span>
+      )}
     </div>
   );
 }

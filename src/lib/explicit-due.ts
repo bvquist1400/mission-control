@@ -34,20 +34,38 @@ export type ExplicitDueEvent =
   | { type: 'enter' }
   | { type: 'escape' }
   | { type: 'cancel' }
-  | { type: 'confirm'; saved: string };
+  | { type: 'confirm'; saved: string }
+  | { type: 'clear'; saved: string };
 
 export interface ExplicitDueStep {
   state: ExplicitDueState;
-  /** Set only by an explicit confirm of a different date: the value to save. */
+  /** Set only by an explicit confirm of a different, whole date: the value to save. Never "". */
   save: string | null;
+  /** Set only by the explicit "Clear due date" while a deadline is set: remove it (the caller offers Undo). */
+  clear?: true;
+}
+
+/**
+ * A draft "Move due date" may save: a whole, real YYYY-MM-DD date. A
+ * half-typed date box reads "" (Chrome) and an empty one is "" too; neither
+ * may move, and above all neither may clear the deadline.
+ */
+export function isMovableDueDraft(draft: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(draft);
+  if (!match) return false;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return year >= 1000 && date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
 export const EXPLICIT_DUE_CLOSED: ExplicitDueState = { editing: false, draft: '' };
 
 /**
  * What each event does. Blur and Enter never save (they keep the draft
- * open); Esc and Cancel drop it; only Confirm of a date that differs from
- * the saved one asks for a save.
+ * open); Esc and Cancel drop it; only Confirm of a whole date that differs
+ * from the saved one asks for a save (an empty or half-typed date keeps the
+ * draft open and saves nothing). Removing the deadline is its own event,
+ * Clear, and only while one is set.
  */
 export function explicitDueStep(state: ExplicitDueState, event: ExplicitDueEvent): ExplicitDueStep {
   switch (event.type) {
@@ -62,7 +80,10 @@ export function explicitDueStep(state: ExplicitDueState, event: ExplicitDueEvent
     case 'cancel':
       return { state: EXPLICIT_DUE_CLOSED, save: null };
     case 'confirm':
-      if (!state.editing) return { state, save: null };
+      if (!state.editing || !isMovableDueDraft(state.draft)) return { state, save: null };
       return { state: EXPLICIT_DUE_CLOSED, save: state.draft !== event.saved ? state.draft : null };
+    case 'clear':
+      if (!state.editing || !event.saved) return { state, save: null };
+      return { state: EXPLICIT_DUE_CLOSED, save: null, clear: true };
   }
 }

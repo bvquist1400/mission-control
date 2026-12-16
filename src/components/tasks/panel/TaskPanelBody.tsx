@@ -3,6 +3,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Markdown } from "@/components/markdown/Markdown";
 import { Button } from "@/components/ui/Button";
+import { useToast } from "@/components/ui/Toast";
 import { StatusSelector } from "@/components/ui/StatusSelector";
 import { TaskMetaEditor } from "@/components/tasks/TaskMetaEditor";
 import { ExplicitDueFact } from "@/components/tasks/panel/ExplicitDueFact";
@@ -99,6 +100,7 @@ export const TaskPanelBody = memo(function TaskPanelBody({
   deadlineMode?: DeadlineMode;
 }) {
   const panel = useTaskPanel();
+  const { toast } = useToast();
   const { getSeed, getSeedList, loadCommitments, emitUpdated, emitDeleted, emitDatesChanged, markChanged, openTask } = panel;
   const [task, setTask] = useState<TaskWithImplementation | null>(() => getSeed(taskId));
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -239,6 +241,29 @@ export const TaskPanelBody = memo(function TaskPanelBody({
     if (saved) onClose();
   }
 
+  /**
+   * The Today preview's explicit "Clear due date" (baseline-redesign-v2 Slice A, fix round 1): the
+   * deadline goes through the usual save, then a toast offers Undo, which puts the same date back.
+   */
+  async function clearDueWithUndo() {
+    if (!task?.due_at) return;
+    const previousDueAt = task.due_at;
+    const title = task.title;
+    const cleared = await save({ due_at: null });
+    if (!cleared) return;
+    toast({
+      tone: "success",
+      message: `Removed the due date from “${title.length > 48 ? `${title.slice(0, 47)}…` : title}”`,
+      action: {
+        label: "Undo",
+        onClick: async () => {
+          const restored = await detail.updateTask({ due_at: previousDueAt }, { title, previousDueAt: null });
+          if (!restored) toast({ tone: "danger", message: "Couldn't undo: the task still has no due date." });
+        },
+      },
+    });
+  }
+
   async function handleDelete(force = false) {
     if (!task || isDeleting) return;
     if (!force && !window.confirm(`Delete task "${task.title}"? This cannot be undone.`)) return;
@@ -318,6 +343,7 @@ export const TaskPanelBody = memo(function TaskPanelBody({
               task={task}
               disabled={busy}
               onSave={(value) => void save({ due_at: value ? localDateInputToEndOfDayIso(value) : null })}
+              onClear={() => void clearDueWithUndo()}
             />
           ) : (
             <DueFact
