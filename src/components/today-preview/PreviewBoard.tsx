@@ -194,18 +194,35 @@ export function PreviewBoard({
 
   const toolbar = (
     <div className="btp-tbar">
-      <div className="btp-fl btp-weekpicker" role="group" aria-label="Week">
-        <button type="button" onClick={pager.onPrev} disabled={!pager.onPrev} aria-label="Previous week">
-          {ICON.prev}
-        </button>
-        <button type="button" className="btp-range" onClick={pager.onThisWeek} disabled={!pager.onThisWeek} aria-label={`${view.weekLabel}: back to this week`}>
-          {ICON.calendar}
-          {view.weekLabel}
-        </button>
-        <button type="button" onClick={pager.onNext} disabled={!pager.onNext} aria-label="Next week">
-          {ICON.next}
-        </button>
-      </div>
+      {pager.onPrev || pager.onNext ? (
+        <div className="btp-fl btp-weekpicker" role="group" aria-label="Week">
+          <button type="button" onClick={pager.onPrev} disabled={!pager.onPrev} aria-label="Previous week">
+            {ICON.prev}
+          </button>
+          {pager.onThisWeek ? (
+            <button type="button" className="btp-range" onClick={pager.onThisWeek} aria-label={`${view.weekLabel}: back to this week`}>
+              {ICON.calendar}
+              {view.weekLabel}
+            </button>
+          ) : (
+            <span className="btp-range btp-fl" style={{ gap: 6 }} aria-current="date">
+              {ICON.calendar}
+              {view.weekLabel}
+            </span>
+          )}
+          <button type="button" onClick={pager.onNext} disabled={!pager.onNext} aria-label="Next week">
+            {ICON.next}
+          </button>
+        </div>
+      ) : (
+        // The sample week is one fixed week: its range is a label, not a pager.
+        <div className="btp-fl btp-weekpicker">
+          <span className="btp-range btp-fl" style={{ gap: 6 }}>
+            {ICON.calendar}
+            {view.weekLabel}
+          </span>
+        </div>
+      )}
       {!view.isCurrentWeek && pager.onThisWeek ? (
         <button type="button" className="btp-back" onClick={pager.onThisWeek}>
           Back to this week
@@ -271,7 +288,7 @@ export function PreviewBoard({
         <section className="btp-lane" aria-label="Runs several days">
           <h2 className="btp-lane-h">Runs several days</h2>
           {view.lane.map(({ item, startCol, endCol }) => (
-            <div key={item.id} style={{ gridColumn: `${startCol + 1} / ${endCol + 2}` }}>
+            <div key={item.id} className="btp-span" style={{ ["--btp-span" as string]: `${startCol + 1} / ${endCol + 2}` }}>
               <PreviewCard item={item} onOpen={onOpen} onToggleDone={onToggleDone} />
             </div>
           ))}

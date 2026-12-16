@@ -31,6 +31,8 @@
   color: var(--btp-ink);
   font: 14px/1.38 var(--btp-sans);
   text-align: left;
+  /* The reference renders with the browser's own smoothing (the app's body sets antialiased). */
+  -webkit-font-smoothing: auto;
 }
 /* Resets at zero specificity (:where), so every class below wins without a fight. */
 :where(.btp, .btp-head) * {
@@ -71,6 +73,10 @@
 :where(.btp, .btp-head) a {
   color: inherit;
   text-decoration: none;
+}
+.btp h2,
+.btp h3 {
+  font-family: inherit;
 }
 .btp-sr {
   position: absolute;
@@ -225,8 +231,8 @@
   line-height: 1;
 }
 .btp-primary {
-  background: var(--btp-brand) ;
-  color: var(--btp-on) ;
+  background: var(--btp-brand);
+  color: var(--btp-on);
   padding: 9px 13px;
   border-radius: 9px;
   font-size: 13px;
@@ -364,6 +370,13 @@
   font-weight: 520;
   padding: 7px 10px;
 }
+.btp-weekpicker > span.btp-range:only-child {
+  border: 0;
+}
+.btp-weekpicker span.btp-range {
+  font-size: 13px;
+  padding: 7px 12px 7px 10px;
+}
 .btp-back {
   font-size: 13px;
   font-weight: 520;
@@ -479,7 +492,7 @@
   width: 100%;
   border-radius: 9px;
   font-weight: 600;
-  justify-content: space-between ;
+  justify-content: space-between;
   gap: 3px;
   flex-wrap: wrap;
   font-size: 14px;
@@ -518,6 +531,10 @@
   font-weight: 550;
   padding: 0 4px;
 }
+.btp-span {
+  grid-column: var(--btp-span, 1 / -1);
+  min-width: 0;
+}
 .btp-lane .btp-ticket {
   margin-bottom: 0;
 }
@@ -555,18 +572,18 @@
 .btp-check {
   width: 18px;
   height: 18px;
-  border: 1.4px solid var(--btp-circle) ;
-  border-radius: 100% ;
+  border: 1.4px solid var(--btp-circle);
+  border-radius: 100%;
   flex: none;
   margin-top: 1px;
   color: var(--btp-good);
-  display: inline-grid ;
+  display: inline-grid;
   place-content: center;
 }
 .btp-check[data-done] {
-  background: var(--btp-good) ;
-  color: var(--btp-card) ;
-  border-color: transparent ;
+  background: var(--btp-good);
+  color: var(--btp-card);
+  border-color: transparent;
 }
 .btp-check:not([data-done]) svg {
   opacity: 0;
@@ -575,7 +592,7 @@
   opacity: 1;
 }
 .btp-title {
-  display: block ;
+  display: block;
   flex: 1;
   font-weight: 540;
   line-height: 1.4;
@@ -587,7 +604,7 @@
   text-align: left;
 }
 .btp-title:hover {
-  background: none ;
+  background: none;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -654,20 +671,20 @@
   font-size: 12px;
   border-radius: 8px;
   width: 100%;
-  justify-content: flex-start ;
+  justify-content: flex-start;
 }
 .btp-summary {
   border-radius: 7px;
   padding: 8px 4px;
   color: var(--btp-soft);
   font-size: 12px;
-  justify-content: flex-start ;
+  justify-content: flex-start;
   width: 100%;
 }
 .btp-faded {
-  border: 1px dashed var(--btp-rule) ;
-  padding: 9px ;
-  display: block ;
+  border: 1px dashed var(--btp-rule);
+  padding: 9px;
+  display: block;
   background: transparent;
   font-size: 12px;
   color: var(--btp-soft);
@@ -807,8 +824,8 @@
   font-weight: 580;
 }
 .btp-days button[aria-pressed="true"] {
-  background: var(--btp-brand) ;
-  color: var(--btp-on) ;
+  background: var(--btp-brand);
+  color: var(--btp-on);
 }
 .btp-days button[data-today]:not([aria-pressed="true"]) {
   color: var(--btp-brand);
@@ -909,7 +926,7 @@
 }
 .btp-step {
   width: 100%;
-  justify-content: flex-start ;
+  justify-content: flex-start;
   gap: 10px;
   margin-top: 5px;
   padding: 6px 0;
@@ -1009,8 +1026,8 @@
   .btp-lane {
     grid-template-columns: 1fr;
   }
-  .btp-lane > * {
-    grid-column: 1 / -1 ;
+  .btp-lane .btp-span {
+    grid-column: 1 / -1;
   }
   .btp-col[data-tense="today"] {
     order: -1;
@@ -1111,8 +1128,17 @@
     display: none;
   }
   .btp-head-row {
-    gap: 6px;
-    padding: 9px;
+    gap: 3px;
+    padding: 9px 8px;
+  }
+  .btp-head .btp-scope select {
+    padding: 7px 22px 7px 8px;
+  }
+  .btp-head .btp-scope svg {
+    right: 5px;
+  }
+  .btp-head .btp-current {
+    padding-inline: 2px;
   }
 }
 @media (pointer: coarse) {
