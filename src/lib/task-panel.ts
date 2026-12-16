@@ -318,6 +318,39 @@ export function listOrder(items: ReadonlyArray<{ id: string; shown: boolean }>, 
   return all.includes(taskId) ? all : shown;
 }
 
+/** One task list on the page (an element carrying data-task-list), its cards in page order. */
+export interface TaskListSnapshot {
+  /** Its data-task-list name ("board", "overdue", "waiting", …). */
+  name: string | null;
+  items: ReadonlyArray<{ id: string; shown: boolean }>;
+}
+
+/**
+ * The order ↑ / ↓ walk for the panel beside the Today preview's week (Slice B
+ * fix round 1, Codex P2). That page keeps two copies of its board in the page
+ * under one list name, the week's columns and the grouped rows by day, and its
+ * CSS shows one of them, picked by the board's width. The list the card was
+ * opened in (`opening`) may be the copy now hidden; its shown counterpart (the
+ * same name) is walked instead, so ↑ / ↓ follow what is on screen: Friday to
+ * Saturday and earlier Done rows in the grouped rows, the week's own order when
+ * the columns come back. A queue (Overdue, Waiting) has no counterpart, so it
+ * keeps its boundary, and a list with no shown copy at all falls back to the
+ * whole list as before (listOrder). Opened by a link (`opening` null): the
+ * first list that shows the task. Null when no list holds it (the caller
+ * walks the page instead, as before).
+ */
+export function inlinePanelOrder(lists: ReadonlyArray<TaskListSnapshot>, opening: number | null, taskId: string): string[] | null {
+  const holds = (list: TaskListSnapshot) => list.items.some((item) => item.id === taskId);
+  const shows = (list: TaskListSnapshot) => list.items.some((item) => item.id === taskId && item.shown);
+  let root = opening !== null && lists[opening] && holds(lists[opening]) ? lists[opening] : null;
+  if (root && !shows(root)) {
+    const name = root.name;
+    root = lists.find((list) => list !== root && list.name === name && shows(list)) ?? root;
+  }
+  if (!root) root = lists.find(shows) ?? lists.find(holds) ?? null;
+  return root ? listOrder(root.items, taskId) : null;
+}
+
 /** The previous / next task in the list, or null at either end (no wrap) or when it isn't in the list. */
 export function neighbourTaskId(order: readonly string[], currentId: string | null, direction: "up" | "down"): string | null {
   if (!currentId) return null;

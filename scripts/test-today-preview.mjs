@@ -913,21 +913,103 @@ await test("Slice B: with a task open the week becomes grouped rows; keyboard or
   assert.equal(n.previewBoardLayout({ mode: "week", panelOpen: false }), "week");
   assert.equal(n.previewBoardLayout({ mode: "week", panelOpen: true }), "grouped", "today-panel.png: grouped rows beside the panel");
   assert.equal(n.previewBoardLayout({ mode: "day", panelOpen: true }), "day", "the Day view stays a list");
-  const it = (id) => ({ id });
-  const day = (date, cards, done = [], running = []) => ({ date, cards: cards.map(it), done: done.map(it), running: running.map(it) });
-  const view = {
-    lane: [{ item: it("lane") }],
-    days: [day("2026-12-14", ["m1"], ["m-done"]), day("2026-12-15", ["t1", "t2"], ["t-done"], ["lane"]), day("2026-12-16", []), day("2026-12-17", ["th"]), day("2026-12-18", []), day("2026-12-19", ["sat"]), day("2026-12-20", [])],
-  };
-  assert.deepEqual(n.previewTaskOrder(view, "week", { doneShown: (date) => date >= TODAY }), ["lane", "m1", "t1", "t2", "t-done", "th"], "week: lane, then Mon–Fri top to bottom; folded done work skipped; the weekend row has no cards");
-  assert.deepEqual(n.previewTaskOrder(view, "grouped"), ["lane", "m1", "m-done", "t1", "t2", "t-done", "th", "sat"], "grouped rows: every day Mon–Sun, done rows included");
-  assert.deepEqual(n.previewTaskOrder(view, "day", { day: TODAY }), ["lane", "t1", "t2", "t-done"], "day: running, open, then done");
+  // The order itself is the page's (the panel reads the cards shown, in page order): see "Slice B fix 2" below.
+  assert.equal(n.previewTaskOrder, undefined, "no second, unused copy of the order (Codex P2: it had no production caller)");
   const order = ["a", "b", "c"];
   assert.equal(n.cardKeyTarget(order, "a", "ArrowDown"), "b");
   assert.equal(n.cardKeyTarget(order, "b", "ArrowUp"), "a");
   assert.equal(n.cardKeyTarget(order, "c", "ArrowDown"), null, "no wrap at the end");
   assert.equal(n.cardKeyTarget(order, "a", "ArrowUp"), null, "or the start");
   assert.equal(n.cardKeyTarget(order, "a", "ArrowLeft"), null, "only ↑ / ↓");
+});
+
+/**
+ * The task lists in rendered markup, as the panel reads them from the page: each element carrying
+ * data-task-list, with the data-task-open cards inside it in page order and the classes of every
+ * element around each card (to apply the page's own show / hide rules).
+ */
+function taskListsIn(html) {
+  const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+  const stack = [];
+  const lists = [];
+  const attr = (text, name) => text.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1] ?? null;
+  for (const match of html.matchAll(/<(\/?)([a-zA-Z][\w-]*)([^>]*?)(\/?)>/g)) {
+    const [, closing, tag, attrs, selfClosing] = match;
+    if (closing) {
+      while (stack.length && stack.pop().tag !== tag) {}
+      continue;
+    }
+    const element = { tag, cls: attr(attrs, "class") ?? "" };
+    const list = attr(attrs, "data-task-list");
+    const card = attr(attrs, "data-task-open");
+    if (card !== null) {
+      const around = [...stack.map((item) => item.cls), element.cls].join(" ");
+      for (const open of stack) if (open.list) open.list.items.push({ id: card, around });
+    }
+    if (list !== null) {
+      element.list = { name: list, cls: element.cls, items: [] };
+      lists.push(element.list);
+    }
+    if (!VOID.has(tag) && !selfClosing) stack.push(element);
+  }
+  return lists;
+}
+
+await test("Slice B fix 2: the panel's ↑ ↓ walk the list on screen (grouped rows, or the week when its columns come back)", async () => {
+  const t = need(TP, "task-panel");
+  assert.equal(typeof t.inlinePanelOrder, "function", "inlinePanelOrder exists");
+  const Board = need(await load("src/components/today-preview/PreviewBoard.tsx"), "PreviewBoard");
+  const item = (id, extra = {}) => ({ id, title: `Task ${id}`, project: null, label: null, ticks: null, done: false, canComplete: true, open: false, ...extra });
+  const dates = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"];
+  const cards = { "2026-12-14": ["m1"], "2026-12-15": ["t1", "t2"], "2026-12-17": ["th"], "2026-12-18": ["f1", "f2"], "2026-12-19": ["sat"], "2026-12-20": ["sun"] };
+  const done = { "2026-12-14": ["m-done"], "2026-12-15": ["t-done"] };
+  const days = dates.map((date) => ({
+    date,
+    head: { heading: "Day", day: Number(date.slice(-2)), tense: date < TODAY ? "past" : date === TODAY ? "today" : "future", openText: null },
+    cards: (cards[date] ?? []).map((id) => item(id)),
+    done: (done[date] ?? []).map((id) => item(id, { done: true })),
+    late: [], history: [], running: [], canAdd: false,
+  }));
+  const view = { weekStart: WEEK, todayDate: TODAY, tracks: "1fr", days, lane: [{ item: item("lane"), startCol: 1, endCol: 2 }], overdue: [], waiting: [item("f2"), item("w2")], weekLabel: "Dec 14 – 20", isCurrentWeek: true };
+  const props = { view, day: TODAY, mode: "week", panelOpen: true, panel: h("aside", { className: "tp-panel" }), expandedDone: new Set(), onDrawer() {}, onMode() {}, onDay() {}, onOpen() {}, onToggleFold() {}, pager: {} };
+  const lists = taskListsIn(renderToStaticMarkup(h(Board.PreviewBoard, { ...props, drawer: "waiting" })));
+  const index = (cls) => lists.findIndex((list) => list.cls.split(" ").includes(cls));
+  const [mini, week, drawer] = [index("btp-mini"), index("btp-weekview"), index("btp-drawer")];
+  assert.ok(mini >= 0 && week >= 0 && drawer >= 0, "the grouped rows, the week and the Waiting list are all task lists");
+  assert.equal(lists[mini].name, lists[week].name, "the week and its grouped rows are one list under one name (counterparts)");
+  // The page's own rule: the grouped rows show while the board is under 900 px, the week's columns from 900 px.
+  const css = read(`${previewDir}/today-preview.css`).replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\.btp-layout\[data-layout="grouped"\] \.btp-weekview\s*\{\s*display:\s*none;\s*\}\s*@container btp-work \(min-width: 900px\)\s*\{\s*\.btp-layout\[data-layout="grouped"\] \.btp-weekview\s*\{\s*display:\s*block;\s*\}\s*\.btp-layout\[data-layout="grouped"\] \.btp-mini\s*\{\s*display:\s*none;/);
+  const snapshot = (wide) => lists.map((list) => ({ name: list.name, items: list.items.map(({ id, around }) => ({ id, shown: !around.split(" ").includes(wide ? "btp-mini" : "btp-weekview") })) }));
+  const narrow = snapshot(false);
+  const wide = snapshot(true);
+  const grouped = ["lane", "m1", "m-done", "t1", "t2", "t-done", "th", "f1", "f2", "sat", "sun"];
+  const weekOrder = ["lane", "m1", "t1", "t2", "t-done", "th", "f1", "f2"];
+  assert.deepEqual(narrow[mini].items.map((x) => x.id), grouped, "the grouped rows: every day Mon–Sun, Done rows included");
+  assert.deepEqual(wide[week].items.map((x) => x.id), weekOrder, "the week: Mon–Fri; Monday's Done folded; the weekend row has no cards");
+  // Week → grouped: opened in the week's columns, which the panel then hides (bd28d5a walked the hidden week).
+  const fromWeek = t.inlinePanelOrder(narrow, week, "f2");
+  assert.deepEqual(fromWeek, grouped, "opened in the week, the grouped rows on screen are walked");
+  assert.equal(t.neighbourTaskId(fromWeek, "f2", "down"), "sat", "Friday → Saturday");
+  assert.equal(t.neighbourTaskId(t.inlinePanelOrder(narrow, week, "sun"), "sun", "up"), "sat", "and the weekend both ways");
+  assert.equal(t.neighbourTaskId(t.inlinePanelOrder(narrow, week, "t1"), "t1", "up"), "m-done", "earlier Done rows shown by the grouped rows are reached");
+  // Grouped → wide week: opened in the grouped rows, then the board widens and the columns come back.
+  const fromGrouped = t.inlinePanelOrder(wide, mini, "m1");
+  assert.deepEqual(fromGrouped, weekOrder, "opened in the grouped rows, the week on screen is walked");
+  assert.equal(t.neighbourTaskId(fromGrouped, "m1", "down"), "t1", "Monday → Tuesday (Monday's folded Done is not on screen)");
+  // Queues keep their boundary: Waiting has no counterpart, even for a task that is on the board too.
+  assert.deepEqual(t.inlinePanelOrder(narrow, drawer, "f2"), ["f2", "w2"], "opened from Waiting, ↑ ↓ stay in Waiting");
+  // The old fallback stays: a task shown nowhere walks the whole list it came from.
+  assert.deepEqual(t.inlinePanelOrder(wide, mini, "m-done"), grouped, "no shown copy anywhere: the whole list it was opened in (listOrder)");
+  // A link opens with no list: the first list that shows the task (the week at 1920, not the hidden grouped rows).
+  assert.deepEqual(t.inlinePanelOrder(wide, null, "th"), weekOrder);
+  assert.deepEqual(t.inlinePanelOrder(narrow, null, "th"), grouped);
+  assert.equal(t.inlinePanelOrder(narrow, null, "nowhere"), null, "in no list: the caller walks the page, as before");
+  // The production caller: the panel beside the week reads the page's lists through inlinePanelOrder; the fixed panel is unchanged.
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  assert.match(frame, /function taskOrder\(taskId: string, listRoot: Element \| null, inline = false\): string\[\] \{\s*const scope = [^\n]+\n\s*if \(inline\) \{[\s\S]*?const order = inlinePanelOrder\(snapshots, opening >= 0 \? opening : null, taskId\);\s*if \(order\) return order;\s*\}\s*let root: Element \| null = listRoot && document\.contains\(listRoot\) \? listRoot : null;/, "inline only; the fixed panel's resolution follows unchanged");
+  assert.equal((frame.match(/taskOrder\(taskId, listRootRef\.current, inline\)/g) ?? []).length, 2, "the header arrows and ↑ ↓ both use it");
+  assert.match(frame, /if \(inline\) \{\s*\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*const context = getOpenContext\(\);\s*if \(context !== openContextRef\.current\) \{\s*openContextRef\.current = context;\s*listRootRef\.current = context\.list;/, "beside the week a card clicked while the panel is open sets the list ↑ ↓ walk");
 });
 
 await test("Slice B: the sample panel opens, moves and closes in page memory only", () => {

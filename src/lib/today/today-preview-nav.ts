@@ -8,15 +8,15 @@
  *     as the current board does) or the week;
  *   - how the board lays out beside the open task panel (grouped rows by day
  *     when the row is tight; the CSS picks between the two at its width);
- *   - the order ↑ / ↓ walk, in the panel and between cards: what is shown,
- *     in the order it is shown;
+ *   - where ↑ / ↓ move focus between cards (the panel's own order is
+ *     `inlinePanelOrder` in task-panel.ts: what is shown, in page order);
  *   - the sample week's panel: open, close, move, and close when its task
  *     leaves the shown scope (a local reducer; the sample never mounts a
  *     real task and never touches the URL's `?task`).
  *
  * The current board's own day rules (`today-day.ts`) are reused, never re-derived.
  */
-import { neighbourTaskId, uniqueIds } from '../task-panel';
+import { neighbourTaskId } from '../task-panel';
 import { addDateOnlyDays } from './week-board';
 import { stepDay, viewedDay } from './today-day';
 
@@ -69,41 +69,6 @@ export type BoardLayout = 'week' | 'grouped' | 'day';
 export function previewBoardLayout(input: { mode: 'week' | 'day'; panelOpen: boolean }): BoardLayout {
   if (input.mode === 'day') return 'day';
   return input.panelOpen ? 'grouped' : 'week';
-}
-
-interface OrderItem {
-  id: string;
-}
-export interface OrderDay {
-  date: string;
-  cards: OrderItem[];
-  done: OrderItem[];
-  running: OrderItem[];
-}
-export interface OrderView {
-  lane: Array<{ item: OrderItem }>;
-  days: OrderDay[];
-}
-
-/**
- * Task ids in the order the board shows them (↑ / ↓ walk this, in the panel
- * and between cards). Week: the multi-day lane, then Mon–Fri top to bottom
- * (an earlier day's done work only while it's unfolded). Grouped rows: the
- * lane, then every day Mon–Sun, done rows included. Day: what runs through
- * the day, its open tasks, then its done ones.
- */
-export function previewTaskOrder(view: OrderView, layout: BoardLayout, options: { day?: string | null; doneShown?: (date: string) => boolean } = {}): string[] {
-  const ids = (items: OrderItem[]) => items.map((item) => item.id);
-  if (layout === 'day') {
-    const shown = view.days.find((item) => item.date === options.day) ?? view.days[0];
-    return shown ? uniqueIds([...ids(shown.running), ...ids(shown.cards), ...ids(shown.done)]) : [];
-  }
-  const lane = view.lane.map((entry) => entry.item.id);
-  if (layout === 'grouped') {
-    return uniqueIds([...lane, ...view.days.flatMap((day) => [...ids(day.cards), ...ids(day.done)])]);
-  }
-  const doneShown = options.doneShown ?? (() => true);
-  return uniqueIds([...lane, ...view.days.slice(0, 5).flatMap((day) => [...ids(day.cards), ...(doneShown(day.date) ? ids(day.done) : [])])]);
 }
 
 /** The card ↑ / ↓ moves focus to on the board (no wrap), or null at an end. */

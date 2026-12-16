@@ -26,6 +26,7 @@ import {
   inlinePanelCssWidth,
   inlinePanelHeight,
   inlinePanelMaxWidth,
+  inlinePanelOrder,
   listOrder,
   neighbourTaskId,
   nudgePanelWidth,
@@ -39,8 +40,20 @@ import {
 import "@/components/tasks/panel/task-panel.css";
 
 /** The open task's cards and rows, in the order the page shows them, from the list it was opened in. */
-function taskOrder(taskId: string, listRoot: Element | null): string[] {
+function taskOrder(taskId: string, listRoot: Element | null, inline = false): string[] {
   const scope = document.querySelector(".tp-reflow") ?? document.body;
+  if (inline) {
+    // Beside the preview's week the board is in the page twice (the week and its grouped rows), one shown:
+    // walk the shown copy of the list it was opened in (inlinePanelOrder). The page is never display:none here.
+    const lists = Array.from(scope.querySelectorAll("[data-task-list]"));
+    const snapshots = lists.map((list) => ({
+      name: list.getAttribute("data-task-list"),
+      items: Array.from(list.querySelectorAll("[data-task-open]")).map((el) => ({ id: el.getAttribute("data-task-open") ?? "", shown: el.getClientRects().length > 0 })),
+    }));
+    const opening = listRoot ? lists.indexOf(listRoot) : -1;
+    const order = inlinePanelOrder(snapshots, opening >= 0 ? opening : null, taskId);
+    if (order) return order;
+  }
   let root: Element | null = listRoot && document.contains(listRoot) ? listRoot : null;
   if (root && !root.querySelector(`[data-task-open="${taskId}"]`)) root = null;
   if (!root) {
@@ -141,6 +154,8 @@ export function TaskPanel({
   const panelRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const listRootRef = useRef<Element | null>(null);
+  /** The click that set listRootRef (the provider records a new one for each card clicked). */
+  const openContextRef = useRef<object | null>(null);
   const widthRef = useRef(width);
   const [maxWidth, setMaxWidth] = useState<number | undefined>(undefined);
 
@@ -233,6 +248,7 @@ export function TaskPanel({
   // A panel opened by a link has neither: ↑ / ↓ use the first list showing the task.
   useEffect(() => {
     const context = getOpenContext();
+    openContextRef.current = context;
     listRootRef.current = context.list;
     const opener = context.opener ?? (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
     if (animate) headingRef.current?.focus({ preventScroll: true });
@@ -261,15 +277,26 @@ export function TaskPanel({
 
   // The order for ↑ / ↓ (and the header arrows), re-read for each task.
   useEffect(() => {
-    const read = () => setOrder(taskOrder(taskId, listRootRef.current));
+    if (inline) {
+      // Beside the preview's week the panel stays open while another card is clicked (in the grouped rows, a
+      // queue): ↑ / ↓ then walk that card's list. ↑ / ↓ themselves click nothing, so they keep the list.
+      const context = getOpenContext();
+      if (context !== openContextRef.current) {
+        openContextRef.current = context;
+        listRootRef.current = context.list;
+      }
+    }
+    const read = () => setOrder(taskOrder(taskId, listRootRef.current, inline));
     read();
     const timer = window.setTimeout(read, 400);
     return () => window.clearTimeout(timer);
+    // getOpenContext is stable; inline never changes for a mounted panel.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskId]);
 
   const move = useCallback(
     (direction: "up" | "down") => {
-      const current = taskOrder(taskId, listRootRef.current);
+      const current = taskOrder(taskId, listRootRef.current, inline);
       const next = neighbourTaskId(current, taskId, direction);
       if (!next) return;
       openTask(next);
