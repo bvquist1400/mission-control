@@ -1515,6 +1515,15 @@
   .btp-tbar .btp-sampletag {
     order: 5;
   }
+  /* A long note ("on <task> · nudge Mon 21") or label wraps below the title instead of squeezing it to a
+     letter a line: the title keeps at least 8rem, and what doesn't fit beside it takes the next line. */
+  .btp-row {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .btp-row > .btp-title {
+    min-width: min(100%, 8rem);
+  }
 }
 @media (pointer: coarse) {
   /* Rows about 44 px: the title is the 44 px target and the row adds no padding of its own. */
