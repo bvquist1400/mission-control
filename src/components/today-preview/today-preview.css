@@ -365,6 +365,10 @@
   font-size: 13px;
   border-radius: 0;
 }
+/* The picker clips its rounded corners, so its buttons' focus rings (‹ › for the week and the day, the range) are drawn inside. */
+.btp-weekpicker button:focus-visible {
+  outline-offset: -2px;
+}
 .btp-weekpicker .btp-range {
   border-left: 1px solid var(--btp-rule);
   border-right: 1px solid var(--btp-rule);

@@ -1156,6 +1156,12 @@ await test("Slice B fix 3: a picked width of exactly 500 px is a picked width; t
   assert.match(provider, /<TaskPanel key=\{screen\} taskId=\{taskId\} screen=\{screen\} initialWidth=\{known\[screen\]\} onWidthSaved=\{saveWidth\} \/>/, "the fixed panel's host is unchanged");
 });
 
+await test("Slice B fix 4: the ‹ › buttons of the day and week pickers show their whole focus ring", () => {
+  const css = read(`${previewDir}/today-preview.css`).replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\.btp-weekpicker\s*\{[^}]*overflow:\s*hidden;/, "the picker clips its rounded corners (so a ring drawn outside is cut)");
+  assert.match(css, /\.btp-weekpicker button:focus-visible\s*\{\s*outline-offset:\s*-2px;\s*\}/, "its buttons draw the ring inside (Fable finding 3)");
+});
+
 await test("Slice B follow-ups: Undo stays in reach, the Start date's Clear says so, Move due date sits on one line", async () => {
   const sample = readIf(`${previewDir}/SampleToday.tsx`);
   assert.match(sample, /notice=\{noticeNode\("panel"\)\}/, "(a) the sample panel repeats the toolbar's note with its Undo");
