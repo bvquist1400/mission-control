@@ -716,5 +716,20 @@ await test("small phones: the preview head fits a 320 px screen on one row (no s
   assert.match(head, /Back to the current board/, "the way back stays in the Today menu without the mark");
 });
 
+await test("phone tabs: Today stays lit on the preview (and only Today)", async () => {
+  const nav = need(await load("src/components/layout/nav-items.tsx"), "nav-items");
+  const today = nav.PRIMARY_NAV.find((item) => item.label === "Today");
+  assert.equal(today.href, "/", "the Today tab still goes to the current board");
+  for (const path of ["/preview/today", "/preview/today/"]) {
+    assert.equal(nav.isActive(path, today), true, `${path} lights Today`);
+    assert.deepEqual(nav.NAV_ITEMS.filter((item) => nav.isActive(path, item)).map((item) => item.label), ["Today"], "nothing else");
+    assert.equal(nav.isMoreActive(path), false);
+  }
+  assert.equal(nav.isActive("/", today), true, "the current board as before");
+  assert.equal(nav.isActive("/preview/todayx", today), false);
+  assert.equal(nav.isActive("/backlog", today), false);
+  assert.match(read("src/components/layout/TopBar.tsx"), /<TabBar pathname=\{pathname\} \/>/, "the tab bar reads the same pathname");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;

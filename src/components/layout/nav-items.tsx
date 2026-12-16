@@ -37,6 +37,8 @@ export const PRIMARY_NAV: NavItem[] = [
     href: "/",
     label: "Today",
     hint: "Your week, meetings and what to do now",
+    // The opt-in Today preview (baseline-redesign-v2 Slice A) is still Today: the phone tab stays lit.
+    also: ["/preview/today"],
     icon: (
       <Icon>
         <rect x="3" y="4" width="14" height="13" />
