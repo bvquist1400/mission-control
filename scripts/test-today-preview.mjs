@@ -745,6 +745,26 @@ await test("phone tabs: Today stays lit on the preview (and only Today)", async 
   assert.match(read("src/components/layout/TopBar.tsx"), /<TabBar pathname=\{pathname\} \/>/, "the tab bar reads the same pathname");
 });
 
+await test("touch phones: a card's title stays level with its circle and still has a 44 px target (reference today-phone.png)", () => {
+  const css = read("src/components/today-preview/today-preview.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const coarse = css.slice(css.indexOf("@media (pointer: coarse)"));
+  const block = coarse.slice(0, coarse.indexOf("\n}\n") + 3);
+  assert.ok(block.length > 30, "the touch block");
+  // The general 44 px rule stretches every button; a card title must not be centred in that height.
+  assert.match(block, /\.btp button,[\s\S]*?min-height:\s*44px;/, "touch targets stay 44 px in general");
+  const m = block.match(/\.btp \.btp-cardtop \.btp-title\s*\{([^}]*)\}/);
+  assert.ok(m, "the card title has its own touch rule (it sat ~13 px below the circle)");
+  assert.match(m[1], /min-height:\s*0;/, "not stretched: the text starts at the top, beside the circle");
+  const pad = Number(m[1].match(/padding-block:\s*(\d+(?:\.\d+)?)px;/)?.[1]);
+  const back = Number(m[1].match(/margin-block:\s*-(\d+(?:\.\d+)?)px;/)?.[1]);
+  assert.ok(pad > 0 && pad === back, "padding gives the target its height and an equal negative margin takes the space back");
+  // Its smallest one-line height: the narrow font (13 px) at the title's 1.4 line height.
+  const narrow = css.match(/@container \(max-width: 920px\)\s*\{[\s\S]*?\.btp-title\s*\{\s*font-size:\s*(\d+)px;/)?.[1];
+  const lh = css.match(/(?:^|\n)\.btp-title\s*\{[^}]*line-height:\s*([\d.]+);/)?.[1];
+  assert.ok(narrow && lh, "the title's narrow size and line height");
+  assert.ok(Number(narrow) * Number(lh) + 2 * pad >= 44, `one line is ${Number(narrow) * Number(lh)} px + ${2 * pad} px of padding: at least 44`);
+});
+
 await test("current board: the way into the preview is there in Day view too (where phones land), below the list", () => {
   const board = read("src/components/today/sections/WeekBoard.tsx");
   assert.match(board, /\{dayView \?\? \([\s\S]*?\n      \)\}\n[\s\S]{0,200}\{dayView \? \(\s*<p className="tb-tryday">\s*<Link href=\{previewHref\(mode\)\}>Try the new Today<\/Link>\s*<\/p>\s*\) : null\}/, "after the day list, only in Day view");

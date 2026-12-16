@@ -1205,6 +1205,18 @@
     content: "";
     inset: -12px -8px -12px -14px;
   }
+  /*
+   * A card's title sits at the top of its row, level with the circle (reference
+   * today-phone.png). Stretched to 44px it centred its text 13px below the
+   * circle; instead 13px of padding above and below makes the target 44px
+   * (13px x 1.4 line + 26px) and an equal negative margin takes the space
+   * back, so the card's layout is the same as with a mouse.
+   */
+  .btp .btp-cardtop .btp-title {
+    min-height: 0;
+    padding-block: 13px;
+    margin-block: -13px;
+  }
   .btp select,
   .btp-head select {
     font-size: 16px;
