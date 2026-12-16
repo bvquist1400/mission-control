@@ -836,5 +836,49 @@ await test("the preview's editor has no Clear for the deadline outside Move due 
   assert.match(render(true), /Use Move due date at the top to change the deadline\./, "it points to Move due date instead");
 });
 
+await test("sample: a task's note never contradicts its dates, wherever it is planned (today, tomorrow, another day, or an old plan)", async () => {
+  // The sheet shows the plan in "Plan for" and the deadline under Due; the note below is fixed text,
+  // so it must name neither a plan day nor a relative day (reference today-panel.png: "The handoff is
+  // due Thursday."). Render the real sheet for every open task on every day it can be planned for.
+  const s = need(S, "today-preview-sample");
+  const Sheet = need(await load("src/components/today-preview/SampleTaskSheet.tsx"), "SampleTaskSheet");
+  const LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const weekday = (date) => new Date(`${date}T12:00:00Z`).getUTCDay();
+  const relative = /\b(today|tonight|tomorrow|yesterday|this (morning|afternoon|evening))\b|\bplan(?:ned|ning)? (?:it )?for\b/i;
+  const week = Array.from({ length: 7 }, (_, i) => new Date(Date.parse(`${WEEK}T12:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10));
+  const days = (t) => week.filter((date) => s.planRefusal(t, date) === null);
+  const states = [];
+  for (const t of s.sampleTasks()) {
+    assert.doesNotMatch(t.note, relative, `${t.id}: "${t.note}" names a day relative to its plan`);
+    for (const [index, name] of LONG.entries()) {
+      if (new RegExp(`\\b${name}\\b`).test(t.note)) assert.equal(index, weekday(t.due), `${t.id}: "${t.note}" names ${name}, but only its deadline (${s.shortDay(t.due)}) may be named`);
+    }
+    states.push({ ...t, label: "as it starts" });
+    for (const date of days(t)) states.push({ ...t, plan: date, label: date === TODAY ? "today" : date === "2026-12-16" ? "tomorrow" : `on ${s.shortDay(date)}` });
+    if (!t.done && !t.waiting && !s.isLate(t)) states.push({ ...t, plan: "2026-12-01", label: "an old plan (shows on today)" });
+  }
+  assert.ok(states.filter((t) => t.id === "s-export").length >= 4, "the export check is tried on today, tomorrow and its deadline day");
+  for (const t of states) {
+    const html = renderToStaticMarkup(h(Sheet.SampleTaskSheet, { task: t, dispatch: () => {}, onClose: () => {} }));
+    const text = html
+      .replace(/<select[\s\S]*?<\/select>/g, " ")
+      .replace(/<label[^>]*>Plan for<\/label>/g, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/Sample week · today is \w+ \d+ · nothing is saved/, " ")
+      .replace(/Pick a day from today through the deadline/g, " ")
+      .replace(/&#x27;|&quot;|&amp;/g, " ");
+    assert.ok(text.includes(t.note.slice(0, 12)), `${t.id}: the rendered sheet carries the note (the check reads real text)`);
+    assert.doesNotMatch(text, relative, `${t.id} planned ${t.label}: the sheet says "${text.match(relative)?.[0]}"`);
+    for (const [index, name] of LONG.entries()) {
+      if (new RegExp(`\\b${name}\\b`).test(text)) assert.equal(index, weekday(t.due), `${t.id} planned ${t.label}: the sheet names ${name}`);
+    }
+    const lead = s.leadText(t);
+    const gap = Math.round((Date.parse(`${t.due}T00:00:00Z`) - Date.parse(`${s.sampleDayOf(t)}T00:00:00Z`)) / 86_400_000);
+    assert.equal(lead, gap > 0 ? `${gap} ${gap === 1 ? "day" : "days"} before the deadline` : null, `${t.id} planned ${t.label}: the lead line matches the dates`);
+  }
+  const next = s.sampleReducer(s.initialSampleState(), { type: "plan", id: "s-export", date: "2026-12-16" });
+  assert.equal(next.message, "Planned for Wed 16 · Due Thu 17", "the toolbar note says the plan and the deadline as they are");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;
