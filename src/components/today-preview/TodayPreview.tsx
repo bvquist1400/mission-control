@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Modal } from "@/components/ui/Modal";
 import { TaskCreateForm } from "@/components/tasks/TaskCreateForm";
-import { useTaskPanel } from "@/components/tasks/panel/TaskPanelProvider";
+import { InlineTaskPanel, useTaskPanel } from "@/components/tasks/panel/TaskPanelProvider";
 import { useTaskMutation } from "@/hooks/useTaskMutation";
 import { useSprints } from "@/hooks/useSprints";
 import { useProjectColors } from "@/components/project-colors/ProjectColorsProvider";
@@ -22,6 +22,9 @@ import { progressRowsFor } from "@/lib/break-into-tasks";
 import { taskIdFromParams } from "@/lib/task-panel";
 import { missedCopyLabel, movedCopyLabel, movedToText, weekHistoryDays } from "@/lib/today/week-history";
 import type { WeekHistory } from "@/lib/today/week-history-queries";
+import { weekOffsetOf } from "@/lib/today/today-day";
+import { dayToOpen, previewStepDay } from "@/lib/today/today-preview-nav";
+import { usePreviewDay } from "@/components/today-preview/usePreviewDay";
 import {
   currentBoardHref,
   deadlineLabel,
@@ -33,7 +36,7 @@ import {
   progressTicks,
   weekPickerLabel,
 } from "@/lib/today/today-preview";
-import { PreviewBoard, type BoardMode, type Drawer, type FadedItem, type PreviewBoardView } from "@/components/today-preview/PreviewBoard";
+import { PreviewBoard, type Drawer, type FadedItem, type PreviewBoardView } from "@/components/today-preview/PreviewBoard";
 import type { PreviewItem } from "@/components/today-preview/PreviewCard";
 import { PreviewHero, type HeroMeeting } from "@/components/today-preview/PreviewHero";
 import { PREVIEW_ADD_TASK_EVENT } from "@/components/today-preview/PreviewHead";
@@ -89,6 +92,8 @@ export interface TodayPreviewProps {
   mode: TaskScope;
   meetings: HeroMeeting[];
   meetingsFailed: boolean;
+  /** The request came from a phone (the server read the user agent): the first HTML is already today's list. */
+  phoneHint?: boolean;
 }
 
 /**
@@ -101,7 +106,18 @@ export interface TodayPreviewProps {
  * Planning (drag, or the sample's day picker) is OFF here: real tasks have no plan date
  * yet, and a plan must never become a deadline change.
  */
-export function TodayPreview({ weekBoardTasks, waitingTasks, doneTasks, needsReviewCount, updatedAt, hasError, mode, meetings, meetingsFailed }: TodayPreviewProps) {
+export function TodayPreview({
+  weekBoardTasks,
+  waitingTasks,
+  doneTasks,
+  needsReviewCount,
+  updatedAt,
+  hasError,
+  mode,
+  meetings,
+  meetingsFailed,
+  phoneHint = false,
+}: TodayPreviewProps) {
   const router = useRouter();
   const params = useSearchParams();
   const openTaskId = taskIdFromParams(params, "/preview/today");
@@ -119,8 +135,6 @@ export function TodayPreview({ weekBoardTasks, waitingTasks, doneTasks, needsRev
   const [loadedWeek, setLoadedWeek] = useState<string | null>(null);
   const [weekHistory, setWeekHistory] = useState<Record<string, WeekHistory>>({});
   const [historyVersion, setHistoryVersion] = useState(0);
-  const [boardMode, setBoardMode] = useState<BoardMode>("week");
-  const [day, setDay] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<Drawer>(null);
   // Earlier done work starts folded on every visit (never remembered).
   const [expandedDone, setExpandedDone] = useState<Set<string>>(() => new Set());
@@ -161,13 +175,18 @@ export function TodayPreview({ weekBoardTasks, waitingTasks, doneTasks, needsRev
   const now = new Date(nowMs);
   const todayDate = dateInZone(now);
   const currentWeek = getDisplayedWeekRange(now, TIME_ZONE);
-  const weekStart = addDateOnlyDays(currentWeek.start, weekOffset * 7);
+  // Day / Week from the address (`?day=`), and today's list first on a phone (Slice B).
+  const { view: shownView, goToDay, backToWeek } = usePreviewDay({ phoneHint, todayDate });
+  // A day shown as a list brings its week along (a link to another week's day, ‹ › across a weekend).
+  const dayWeekOffset = shownView.day ? weekOffsetOf(shownView.day, currentWeek.start) : null;
+  if (dayWeekOffset !== null && dayWeekOffset !== weekOffset) setWeekOffset(dayWeekOffset);
+  const weekStart = addDateOnlyDays(currentWeek.start, (dayWeekOffset ?? weekOffset) * 7);
   const weekEnd = addDateOnlyDays(weekStart, 6);
-  const isCurrentWeek = weekOffset === 0;
+  const isCurrentWeek = (dayWeekOffset ?? weekOffset) === 0;
   const historyKey = `${weekStart}|${mode}`;
   const shownHistory = isCurrentWeek ? null : weekHistory[historyKey] ?? null;
   const weekLoading = !isCurrentWeek && (loadedWeek !== weekStart || !shownHistory);
-  const viewDay = day && day >= weekStart && day <= weekEnd ? day : todayDate >= weekStart && todayDate <= weekEnd ? todayDate : weekStart;
+  const viewDay = shownView.day ?? dayToOpen(weekStart, todayDate);
 
   // Other weeks load on demand, with the same reads as the current board's pager.
   useEffect(() => {
@@ -376,7 +395,7 @@ export function TodayPreview({ weekBoardTasks, waitingTasks, doneTasks, needsRev
       <PreviewHero todayDate={todayDate} meetings={meetings} meetingsFailed={meetingsFailed} workCalendarNote={mode === "personal"} />
       <PreviewBoard
         view={view}
-        mode={boardMode}
+        mode={shownView.mode}
         day={viewDay}
         drawer={drawer}
         expandedDone={expandedDone}
@@ -384,13 +403,22 @@ export function TodayPreview({ weekBoardTasks, waitingTasks, doneTasks, needsRev
         loading={weekLoading}
         onDrawer={setDrawer}
         onMode={(next) => {
-          setBoardMode(next);
-          if (next === "day" && !day) setDay(viewDay);
+          if (next === shownView.mode) return;
+          if (next === "day") goToDay(viewDay);
+          else backToWeek();
         }}
-        onDay={(date) => {
-          setDay(date);
-          setBoardMode("day");
+        onDay={goToDay}
+        dayNav={{
+          onPrev: () => {
+            const prev = previewStepDay(viewDay, "prev");
+            if (prev) goToDay(prev);
+          },
+          onNext: () => {
+            const next = previewStepDay(viewDay, "next");
+            if (next) goToDay(next);
+          },
         }}
+        panel={openTaskId ? <InlineTaskPanel /> : null}
         onOpen={handleOpen}
         onToggleDone={(id) => void handleComplete(id)}
         onAdd={openCreate}

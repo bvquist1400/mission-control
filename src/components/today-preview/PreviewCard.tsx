@@ -123,12 +123,14 @@ export function PreviewCard({
         <button
           type="button"
           className="btp-title"
+          aria-current={item.open ? "true" : undefined}
           onClick={(event) => {
             event.stopPropagation();
             onOpen(item.id);
           }}
         >
           {item.title}
+          {item.open ? <span className="btp-sr"> (open in the panel)</span> : null}
         </button>
       </div>
       {item.project || item.label || item.note ? (
@@ -162,8 +164,9 @@ export function PreviewRow({
   return (
     <div className="btp-row" data-task-open={item.id} data-open={item.open ? "" : undefined} data-done={item.done ? "" : undefined}>
       {showCircle ? <CompletionCircle item={item} onToggleDone={onToggleDone} /> : null}
-      <button type="button" className="btp-title" onClick={() => onOpen(item.id)}>
+      <button type="button" className="btp-title" aria-current={item.open ? "true" : undefined} onClick={() => onOpen(item.id)}>
         {item.title}
+        {item.open ? <span className="btp-sr"> (open in the panel)</span> : null}
       </button>
       <ProjectName project={item.project} />
       {item.note ? <span className="btp-note-text">{item.note}</span> : null}

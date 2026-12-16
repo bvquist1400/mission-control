@@ -593,14 +593,17 @@ await test("sample week: the shared panel host mounts no real editor (no detail 
     },
   });
   const Provider = need(await load("src/components/tasks/panel/TaskPanelProvider.tsx"), "TaskPanelProvider");
+  // Slice B: on the preview the page draws the same panel beside its week (InlineTaskPanel, rendered by the
+  // page); the shell's host leaves that path alone, so the editor is mounted once, never twice.
+  const page = () => (Provider.InlineTaskPanel ? h(Provider.InlineTaskPanel) : h("main", null, "page"));
   const mountsFor = (pathname, search) => {
     nav.pathname = pathname;
     nav.search = search;
     nav.mounted = [];
-    renderToStaticMarkup(h(Provider.TaskPanelProvider, { widths: { today: 480, tasks: 480, other: 480 } }, h("main", null, "page")));
+    renderToStaticMarkup(h(Provider.TaskPanelProvider, { widths: { today: 480, tasks: 480, other: 480 } }, page()));
     return nav.mounted;
   };
-  assert.deepEqual(mountsFor("/preview/today", `task=${SOME_TASK}`), [SOME_TASK], "the stub sees the real preview's deep link (the check works)");
+  assert.deepEqual(mountsFor("/preview/today", `task=${SOME_TASK}`), [SOME_TASK], "the stub sees the real preview's deep link, mounted once (the check works)");
   assert.deepEqual(mountsFor("/", `task=${SOME_TASK}`), [SOME_TASK], "and the current board's");
   for (const search of [`sample=1&task=${SOME_TASK}`, `task=${SOME_TASK}&sample=1`, `sample=1&mode=personal&task=${SOME_TASK}`]) {
     assert.deepEqual(mountsFor("/preview/today", search), [], `/preview/today?${search}: no real editor`);
@@ -878,6 +881,166 @@ await test("sample: a task's note never contradicts its dates, wherever it is pl
   }
   const next = s.sampleReducer(s.initialSampleState(), { type: "plan", id: "s-export", date: "2026-12-16" });
   assert.equal(next.message, "Planned for Wed 16 · Due Thu 17", "the toolbar note says the plan and the deadline as they are");
+});
+
+
+// ── Slice B: the panel beside the week, phone Day-first, keyboard ──────
+
+const Nav = await load("src/lib/today/today-preview-nav.ts");
+const TP = await load("src/lib/task-panel.ts");
+
+await test("Slice B: which view shows: a ?day= link opens that day, a phone opens on today's list, else the week", () => {
+  const n = need(Nav, "today-preview-nav");
+  const bounds = { start: WEEK, end: "2026-12-20" };
+  assert.deepEqual(n.previewView({ dayParam: null, phone: false, phoneWeek: false, todayDate: TODAY }), { mode: "week", day: null }, "desktop: the week");
+  assert.deepEqual(n.previewView({ dayParam: null, phone: true, phoneWeek: false, todayDate: TODAY }), { mode: "day", day: TODAY }, "phone: today's list first (today-phone.png)");
+  assert.deepEqual(n.previewView({ dayParam: null, phone: true, phoneWeek: true, todayDate: TODAY }), { mode: "week", day: null }, "phone after picking Week: the week");
+  assert.deepEqual(n.previewView({ dayParam: "2026-12-19", phone: false, phoneWeek: false, todayDate: TODAY }), { mode: "day", day: "2026-12-19" }, "a direct day link, weekend included");
+  assert.deepEqual(n.previewView({ dayParam: "2026-12-19", phone: true, phoneWeek: true, todayDate: TODAY }), { mode: "day", day: "2026-12-19" }, "a day link wins over Week on a phone");
+  assert.deepEqual(n.previewView({ dayParam: "2027-01-05", phone: false, phoneWeek: false, todayDate: TODAY, bounds }), { mode: "week", day: null }, "the sample week ignores a day outside it");
+  assert.deepEqual(n.previewView({ dayParam: "2027-01-05", phone: true, phoneWeek: false, todayDate: TODAY, bounds }), { mode: "day", day: TODAY }, "and a phone still lands on its today");
+  assert.equal(n.dayToOpen(WEEK, TODAY), TODAY, "Day from this week: today");
+  assert.equal(n.dayToOpen("2026-12-21", TODAY), "2026-12-21", "Day from another week: its Monday");
+  assert.equal(n.previewStepDay("2026-12-18", "next"), "2026-12-19", "› goes on into the weekend");
+  assert.equal(n.previewStepDay("2026-12-20", "next"), "2026-12-21", "and across weeks for real tasks");
+  assert.equal(n.previewStepDay("2026-12-20", "next", bounds), null, "the sample stops at Sunday");
+  assert.equal(n.previewStepDay(WEEK, "prev", bounds), null, "and at Monday");
+  assert.equal(n.PREVIEW_PHONE_QUERY, "(max-width: 767px)", "the current board's phone breakpoint");
+});
+
+await test("Slice B: with a task open the week becomes grouped rows; keyboard order is the order shown", () => {
+  const n = need(Nav, "today-preview-nav");
+  assert.equal(n.previewBoardLayout({ mode: "week", panelOpen: false }), "week");
+  assert.equal(n.previewBoardLayout({ mode: "week", panelOpen: true }), "grouped", "today-panel.png: grouped rows beside the panel");
+  assert.equal(n.previewBoardLayout({ mode: "day", panelOpen: true }), "day", "the Day view stays a list");
+  const it = (id) => ({ id });
+  const day = (date, cards, done = [], running = []) => ({ date, cards: cards.map(it), done: done.map(it), running: running.map(it) });
+  const view = {
+    lane: [{ item: it("lane") }],
+    days: [day("2026-12-14", ["m1"], ["m-done"]), day("2026-12-15", ["t1", "t2"], ["t-done"], ["lane"]), day("2026-12-16", []), day("2026-12-17", ["th"]), day("2026-12-18", []), day("2026-12-19", ["sat"]), day("2026-12-20", [])],
+  };
+  assert.deepEqual(n.previewTaskOrder(view, "week", { doneShown: (date) => date >= TODAY }), ["lane", "m1", "t1", "t2", "t-done", "th"], "week: lane, then Mon–Fri top to bottom; folded done work skipped; the weekend row has no cards");
+  assert.deepEqual(n.previewTaskOrder(view, "grouped"), ["lane", "m1", "m-done", "t1", "t2", "t-done", "th", "sat"], "grouped rows: every day Mon–Sun, done rows included");
+  assert.deepEqual(n.previewTaskOrder(view, "day", { day: TODAY }), ["lane", "t1", "t2", "t-done"], "day: running, open, then done");
+  const order = ["a", "b", "c"];
+  assert.equal(n.cardKeyTarget(order, "a", "ArrowDown"), "b");
+  assert.equal(n.cardKeyTarget(order, "b", "ArrowUp"), "a");
+  assert.equal(n.cardKeyTarget(order, "c", "ArrowDown"), null, "no wrap at the end");
+  assert.equal(n.cardKeyTarget(order, "a", "ArrowUp"), null, "or the start");
+  assert.equal(n.cardKeyTarget(order, "a", "ArrowLeft"), null, "only ↑ / ↓");
+});
+
+await test("Slice B: the sample panel opens, moves and closes in page memory only", () => {
+  const n = need(Nav, "today-preview-nav");
+  const closed = n.SAMPLE_PANEL_CLOSED;
+  assert.deepEqual(closed, { open: null, openedAt: 0 });
+  const one = n.samplePanelReducer(closed, { type: "open", id: "s-export", at: 100 });
+  assert.deepEqual(one, { open: "s-export", openedAt: 100 }, "opening records the moment it slid in");
+  assert.equal(n.samplePanelReducer(one, { type: "open", id: "s-export", at: 200 }), one, "the same card again changes nothing");
+  assert.deepEqual(n.samplePanelReducer(one, { type: "open", id: "s-form", at: 300 }), { open: "s-form", openedAt: 100 }, "another card keeps the panel (no second slide-in)");
+  assert.deepEqual(n.samplePanelReducer(one, { type: "close" }), closed);
+  assert.equal(n.samplePanelReducer(closed, { type: "close" }), closed);
+  assert.equal(n.samplePanelReducer(one, { type: "visible", ids: ["s-export", "s-form"] }), one, "still shown: stays open");
+  assert.deepEqual(n.samplePanelReducer(one, { type: "visible", ids: ["s-furnace"] }), closed, "not shown any more (another scope): closes");
+});
+
+await test("Slice B: the sample never mounts a real task; its panel is the shared frame with its own body", () => {
+  const sample = readIf(`${previewDir}/SampleToday.tsx`) + readIf(`${previewDir}/SampleTaskSheet.tsx`);
+  assert.match(sample, /<LocalTaskPanel\b/, "the sample uses the same panel frame (LocalTaskPanel → TaskPanel)");
+  assert.doesNotMatch(sample, /TaskPanelBody|useTaskDetail|useTaskPanel|openTask\(|InlineTaskPanel|hrefWithTask|[?&]task=/, "and never the real editor, the URL's task, or the shared opener");
+  assert.doesNotMatch(sample, /fetch\(|useTaskMutation|localStorage|document\.cookie/, "no network, storage or cookie");
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  assert.match(frame, /\{local \? \(\s*local\.body\(headingRef, closeTask\)\s*\) : \(\s*<TaskPanelBody /, "with `local` the frame renders the page's body, never TaskPanelBody");
+  assert.match(frame, /const openTask = local \? local\.onOpen : shared\.openTask;\s*const closeTask = local \? local\.onClose : shared\.closeTask;/, "and opens / closes through the page's own state");
+  assert.match(frame, /if \(!local\) document\.cookie = panelCookie\(screen, next\);/, "a sample resize saves nothing");
+  assert.match(frame, /data-task-panel=\{local \? undefined : taskId\}/, "no real task id on the sample's panel");
+  const provider = read("src/components/tasks/panel/TaskPanelProvider.tsx");
+  assert.match(provider, /export function LocalTaskPanel\([\s\S]*?<TaskPanel key="local" taskId=\{itemId\} screen="today" initialWidth=\{width\} onWidthSaved=\{setWidth\} layout="inline" local=\{local\} \/>/);
+  assert.match(provider, /export function InlineTaskPanel\(\) \{[\s\S]*?const taskId = taskIdFromParams\(params, pathname\);[\s\S]*?if \(!panelDocksInPage\(pathname\)\) return null;\s*if \(!taskId\) return null;/, "the preview's inline panel resolves the task exactly as the host does (none on the sample)");
+});
+
+await test("Slice B: 'Plan for' on real tasks is off and can never write; Due is read-only until Move due date", async () => {
+  const src = readIf("src/components/tasks/panel/PreviewPlanDue.tsx");
+  assert.ok(src, "PreviewPlanDue.tsx exists");
+  const code = src.replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, "");
+  assert.doesNotMatch(code, /onChange|onInput|onBlur|\bsave\w*\(|update\w*\(|due_at\s*:|fetch\(|useTask|[Cc]ascade/, "no handler and no write path at all");
+  const Plan = need(await load("src/components/tasks/panel/PreviewPlanDue.tsx"), "PreviewPlanDue");
+  const fact = need(DueMod, "ExplicitDueFact");
+  const writes = [];
+  const due = h(fact.ExplicitDueFact, { task: { id: "t", due_at: endOf("2026-12-17") }, disabled: false, onSave: (v) => writes.push(v), onClear: () => writes.push("clear") });
+  const html = renderToStaticMarkup(h(Plan.PreviewPlanDue, { dueAt: endOf("2026-12-17"), due }));
+  assert.match(html, /<label[^>]*>Plan for<\/label><select[^>]*disabled=""/, "Plan for is a disabled select");
+  assert.match(html, /<option value=""[^>]*>Thu 17 \(due day\)<\/option>/, "showing the day the task sits on");
+  assert.equal((html.match(/<option/g) ?? []).length, 1, "with nothing else to pick");
+  assert.match(html, /<span>Due<\/span><div class="tp-due-explicit"><b>[^<]*Dec 17[^<]*<\/b><button[^>]*class="tp-due-move"[^>]*>Move due date<\/button><\/div>/, "Due: the date as text and the labelled Move due date, a separate field");
+  assert.doesNotMatch(html, /<input/, "no date box until Move due date is pressed");
+  assert.match(html, /never move the deadline/, "it says why");
+  assert.deepEqual(writes, [], "rendering writes nothing");
+  const body = read("src/components/tasks/panel/TaskPanelBody.tsx");
+  assert.match(body, /\{deadlineMode === "explicit" \? <PreviewPlanDue dueAt=\{task\.due_at\} due=\{dueControl\} \/> : null\}/, "the editor shows it only on the preview");
+  assert.match(body, /\{deadlineMode === "explicit" \? null : \(\s*<div>\s*<span>Due<\/span>\s*\{dueControl\}/, "and the facts grid drops its Due there (one Due control, not two)");
+  assert.match(body, /if \(fieldsStart === "unset"\) \{\s*setFieldsStart\("set"\);\s*if \(deadlineMode === "explicit"\) setFieldsOpen\(false\);\s*\}/, "All fields starts folded on the preview only (set in the first render)");
+});
+
+await test("Slice B: the panel sits beside the preview's week (never over it), 37% to start, at most 55%", () => {
+  const t = need(TP, "task-panel");
+  assert.equal(t.panelDocksInPage("/preview/today"), true);
+  assert.equal(t.panelDocksInPage("/preview/today/"), true);
+  for (const other of ["/", "/backlog", "/portfolio", "/preview", "/preview/todayx"]) assert.equal(t.panelDocksInPage(other), false, `${other}: the shell's fixed panel as before`);
+  assert.equal(t.panelScreenForPath("/preview/today"), "today", "the preview remembers Today's width");
+  assert.equal(t.inlinePanelCssWidth(t.PANEL_DEFAULT_WIDTH.today, "today"), "max(340px, 37%)", "never picked: the reference's 37%");
+  assert.equal(t.inlinePanelCssWidth(600, "today"), "min(600px, 55%)", "picked: that width, never over 55% of the row");
+  assert.equal(t.inlinePanelCssWidth(200, "today"), "min(340px, 55%)", "and never under 340 px");
+  assert.equal(t.clampInlinePanelWidth(900, 1000), 550);
+  assert.equal(t.clampInlinePanelWidth(100, 1000), 340);
+  assert.equal(t.clampInlinePanelWidth(420, 1000), 420);
+  assert.equal(t.inlinePanelMaxWidth(500), 340, "a narrow row still allows the minimum");
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  assert.match(frame, /\{inline \? \([\s\S]{0,260}<style dangerouslySetInnerHTML=\{\{ __html: `@media \(min-width:\$\{PANEL_DOCK_MIN_WINDOW\}px\)\{\.tp-panel\[data-layout="inline"\]\{width:\$\{inlinePanelCssWidth\(width, screen\)\} !important\}\}` \}\} \/>\s*\) : \(\s*<style/, "inline: only the panel's own width, no page padding or outline (the page lays the panel out itself)");
+  const css = read(`${previewDir}/today-preview.css`).replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\.btp-layout\[data-panel\]\s*\{[^}]*display:\s*flex;/, "board and panel side by side");
+  assert.match(css, /\.btp \.tp-panel\[data-layout="inline"\]\s*\{[^}]*position:\s*sticky;/, "the panel scrolls with the page, then sticks");
+  const panelCss = read("src/components/tasks/panel/task-panel.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(panelCss, /html:has\(\.tp-panel:not\(\[data-layout="inline"\]\)\) \.tp-reflow\s*\{\s*display:\s*none;/, "below 1024 the sheet is drawn over a page that keeps its place (every other page still hides it)");
+  assert.match(css, /\.btp-layout\[data-panel\] > \.btp-workarea\s*\{\s*visibility:\s*hidden;/, "but out of the tab order and the screen reader");
+});
+
+await test("Slice B follow-ups: Undo stays in reach, the Start date's Clear says so, Move due date sits on one line", async () => {
+  const sample = readIf(`${previewDir}/SampleToday.tsx`);
+  assert.match(sample, /notice=\{noticeNode\("panel"\)\}/, "(a) the sample panel repeats the toolbar's note with its Undo");
+  const Field = need(await load("src/components/ui/DateField.tsx"), "DateField");
+  const field = (props) => renderToStaticMarkup(h(Field.DateField, { value: "2026-12-14", onChange: () => {}, label: "Start", chips: false, readBack: false, ...props }));
+  assert.match(field({}), /aria-label="Start: clear"[^>]*>Clear<\/button>/, "the default chip is exactly as before (the current board)");
+  assert.match(field({ clearText: "Clear start date" }), /aria-label="Clear start date"[^>]*>Clear start date<\/button>/, "(b) labelled when asked");
+  const meta = read("src/components/tasks/TaskMetaEditor.tsx");
+  assert.match(meta, /label="Start"[\s\S]{0,200}clearText=\{lockDue \? "Clear start date" : undefined\}/, "the preview's editor asks for it (lockDue = the preview)");
+  const css = read("src/components/tasks/panel/task-panel.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\.tp-due-explicit\[role="group"\] \.tp-date\s*\{\s*flex:\s*1 1 100%;/, "(c) the date box takes its own line");
+  assert.match(css, /\.tp-due-explicit\[role="group"\]\s*\{[^}]*row-gap:\s*0;/, "and the three buttons share the next, no tall gap");
+});
+
+await test("Slice B: grouped rows render beside the panel, the open row is marked in words too, and the toolbar has ‹ day ›", async () => {
+  const Board = need(await load("src/components/today-preview/PreviewBoard.tsx"), "PreviewBoard");
+  const item = (id, extra = {}) => ({ id, title: `Task ${id}`, project: null, label: null, ticks: null, done: false, canComplete: true, open: false, ...extra });
+  const head = (date, tense) => ({ heading: "Day", day: Number(date.slice(-2)), tense, openText: null });
+  const days = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"].map((date, i) => ({
+    date, head: head(date, i < 1 ? "past" : i === 1 ? "today" : "future"), cards: i === 1 ? [item("a"), item("b", { open: true })] : i === 3 ? [item("c")] : [], done: [], late: [], history: [], running: [], canAdd: false,
+  }));
+  const view = { weekStart: WEEK, todayDate: TODAY, tracks: "1fr", days, lane: [], overdue: [], waiting: [], weekLabel: "Dec 14 – 20", isCurrentWeek: true };
+  const props = { view, day: TODAY, drawer: null, expandedDone: new Set(), onDrawer() {}, onMode() {}, onDay() {}, onOpen() {}, onToggleFold() {}, pager: {} };
+  const open = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "week", panelOpen: true, panel: h("aside", { className: "tp-panel" }) }));
+  assert.match(open, /class="btp-layout" data-layout="grouped" data-panel=""/);
+  assert.match(open, /<div class="btp-mini" data-task-list="board">/, "grouped rows");
+  assert.match(open, /Tuesday 15<span class="btp-mini-today"> · Today<\/span>/, "day headings, today said in words");
+  const mini = open.slice(open.indexOf('class="btp-mini"'), open.indexOf('class="btp-weekview"'));
+  assert.doesNotMatch(mini, /Wednesday 16/, "empty days are left out of the grouped rows");
+  assert.match(open, /aria-current="true">Task b<span class="btp-sr"> \(open in the panel\)<\/span>/, "the open row says so without colour");
+  assert.match(open, /<\/div><aside class="tp-panel"><\/aside><\/div>/, "the panel sits beside the board, inside the layout row");
+  const closed = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "week", panelOpen: false }));
+  assert.doesNotMatch(closed, /btp-mini|data-panel/, "closed: the week as in Slice A");
+  const dayHtml = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "day", panelOpen: false, dayNav: { onPrev() {}, onNext() {} } }));
+  assert.match(dayHtml, /role="group" aria-label="Day"><button type="button" aria-label="Previous day">[\s\S]*?Tue 15[\s\S]*?aria-label="Next day"/, "Day view: ‹ Tue 15 › in the toolbar (today-phone.png)");
+  assert.match(dayHtml, /aria-label="Tuesday 15, today"/, "the strip names today in words");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

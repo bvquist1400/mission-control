@@ -38,14 +38,15 @@
 :where(.btp, .btp-head) * {
   box-sizing: border-box;
 }
-:where(.btp, .btp-head) button,
-:where(.btp, .btp-head) input,
-:where(.btp, .btp-head) select {
+/* The real task editor's body (in the panel beside the week, Slice B) keeps the app's own controls. */
+:where(.btp, .btp-head) button:where(:not(.tp-body:not(.btp-panelbody) *)),
+:where(.btp, .btp-head) input:where(:not(.tp-body:not(.btp-panelbody) *)),
+:where(.btp, .btp-head) select:where(:not(.tp-body:not(.btp-panelbody) *)) {
   color: inherit;
   font: inherit;
   letter-spacing: inherit;
 }
-:where(.btp, .btp-head) button {
+:where(.btp, .btp-head) button:where(:not(.tp-body:not(.btp-panelbody) *)) {
   cursor: pointer;
   display: inline-flex;
   justify-content: center;
@@ -61,7 +62,7 @@
   opacity: 0.5;
   cursor: default;
 }
-:where(.btp, .btp-head) :where(button:not(:disabled):hover),
+:where(.btp, .btp-head) :where(button:not(:disabled):hover:not(.tp-body:not(.btp-panelbody) *)),
 :where(.btp, .btp-head) :where(.btp-link:hover) {
   color: var(--btp-brand);
   background-color: var(--btp-pale);
@@ -787,8 +788,9 @@
   padding: 13px 14px;
   border-top: 1px solid var(--btp-rule);
 }
+/* The first row of a list has no rule above it (a row is its <li>'s first child, so only the list's first <li> counts). */
 .btp-list > li:first-child .btp-row,
-.btp-row:first-child {
+.btp-row:first-child:not(li > *) {
   border-top: 0;
 }
 .btp-drawer .btp-list > li:first-child .btp-row {
@@ -865,58 +867,6 @@
   text-decoration: underline;
 }
 
-/* The sample week's task sheet (sample only; the real editor is the app's task panel). */
-.btp-sheet {
-  position: fixed;
-  z-index: 25;
-  top: 72px;
-  right: 16px;
-  bottom: 16px;
-  width: min(380px, calc(100vw - 32px));
-  overflow: auto;
-  background: var(--btp-card);
-  border: 1px solid var(--btp-rule);
-  border-radius: var(--btp-rad);
-  box-shadow: 0 12px 32px var(--btp-shade);
-  padding: 17px;
-  animation: btp-enter 0.22s ease-out;
-}
-.btp-sheet h2 {
-  font: normal 25px/1.12 var(--btp-serif);
-  letter-spacing: -0.04em;
-  margin: 14px 0 18px;
-  overflow-wrap: anywhere;
-}
-.btp-sheetbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-}
-.btp-slot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 11px;
-  flex-wrap: wrap;
-  gap: 5px;
-  font-size: 13px;
-}
-.btp-slot label,
-.btp-slot > span:first-child {
-  font-weight: 510;
-}
-.btp-slot select {
-  border-radius: 8px;
-  padding: 8px 10px;
-  background: var(--btp-paper);
-  border: 1px solid var(--btp-rule);
-  max-width: 100%;
-}
-.btp-slot output,
-.btp-slot b {
-  font-weight: 560;
-}
 .btp-soft {
   font-size: 13px;
   line-height: 1.55;
@@ -943,10 +893,6 @@
 .btp-step[aria-pressed="true"] {
   text-decoration: line-through;
   color: var(--btp-soft);
-}
-.btp-sheet .btp-primary {
-  width: 100%;
-  margin-top: 16px;
 }
 
 @keyframes btp-enter {
@@ -1222,14 +1168,414 @@
     font-size: 16px;
   }
 }
+
+
+/* ══ Slice B: the panel beside the week, phone Day-first, keyboard ═══════ */
+
+/* The board and the task panel side by side (today-panel.png): the toolbar stays full width above both. */
+.btp-layout[data-panel] {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.btp-workarea {
+  flex: 1;
+  min-width: 0;
+}
+/* Only beside the panel is the board its own container (closed, the week sizes exactly as in Slice A). */
+.btp-layout[data-panel] .btp-workarea {
+  container: btp-work / inline-size;
+}
+
+/* With a task open the week compacts to grouped rows by day; the columns come back when the board has room. */
+.btp-layout[data-layout="grouped"] .btp-weekview {
+  display: none;
+}
+@container btp-work (min-width: 900px) {
+  .btp-layout[data-layout="grouped"] .btp-weekview {
+    display: block;
+  }
+  .btp-layout[data-layout="grouped"] .btp-mini {
+    display: none;
+  }
+}
+.btp-mini-h {
+  font-size: 13px;
+  font-weight: 590;
+  margin: 12px 0 7px;
+}
+.btp-mini > section:first-child .btp-mini-h {
+  margin-top: 1px;
+}
+.btp-mini-today {
+  color: var(--btp-brand);
+}
+.btp-mini .btp-row {
+  gap: 9px;
+  padding: 10px;
+}
+.btp-mini .btp-row .btp-project {
+  display: inline-flex;
+  min-width: 0;
+}
+@container btp-work (max-width: 560px) {
+  .btp-mini .btp-row {
+    flex-wrap: wrap;
+  }
+}
+
+/* The open card or row says so without colour too (a heavier edge; forced colours below). */
+.btp-row[data-open] {
+  box-shadow: inset 3px 0 0 var(--btp-brand);
+}
+
+/* Focus rings inside the white lists are drawn inside the row (the list clips its corners). */
+.btp-white .btp-title:focus-visible,
+.btp-drawer .btp-title:focus-visible {
+  outline-offset: -2px;
+}
+.btp-white .btp-check:focus-visible,
+.btp-drawer .btp-check:focus-visible {
+  outline-offset: 1px;
+}
+
+/* ── The shared task panel, beside the preview's week ──────────────── */
+.btp .tp-panel[data-layout="inline"] {
+  /* The editor's tokens, on the preview's palette (light and dark). */
+  --ink: var(--btp-ink);
+  --ink-2: var(--btp-soft);
+  --ink-3: var(--btp-soft);
+  --sheet: var(--btp-card);
+  --paper: var(--btp-paper);
+  --rule: var(--btp-rule);
+  --rule-2: var(--btp-rule);
+  --brand: var(--btp-brand);
+  --brand-ink: var(--btp-on);
+  --brand-soft: var(--btp-pale);
+  --brand-wash: var(--btp-pale);
+  --on-ink: var(--btp-on);
+  --foreground: var(--btp-ink);
+  --muted-foreground: var(--btp-soft);
+  --panel: var(--btp-card);
+  --panel-muted: var(--btp-paper);
+  --stroke: var(--btp-rule);
+  --accent: var(--btp-brand);
+  --accent-text: var(--btp-brand);
+  --on-accent: var(--btp-on);
+  --accent-soft: var(--btp-pale);
+  --background: var(--btp-paper);
+  --progress-fill: var(--btp-good);
+  --progress-fill-edge: var(--btp-good);
+  --focus-ring: var(--btp-brand);
+  position: sticky;
+  top: calc(70px + env(safe-area-inset-top));
+  right: auto;
+  bottom: auto;
+  z-index: 1;
+  flex: none;
+  min-width: 0;
+  max-width: 55%;
+  max-height: calc(100dvh - 84px - env(safe-area-inset-top));
+  background: var(--btp-card);
+  color: var(--btp-ink);
+  border: 1px solid var(--btp-rule);
+  border-radius: var(--btp-rad);
+  container-type: inline-size;
+}
+.btp .tp-panel[data-layout="inline"][data-enter] {
+  animation: btp-enter 0.22s ease-out;
+}
+.btp .tp-panel[data-layout="inline"] .tp-grip {
+  left: -9px;
+  top: 45px;
+  bottom: 45px;
+}
+.btp .tp-panel[data-layout="inline"] .tp-grip::before {
+  display: none;
+}
+.btp .tp-panel[data-layout="inline"] .tp-grip i {
+  width: 6px;
+  height: 40px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--btp-rule);
+  gap: 0;
+}
+.btp .tp-panel[data-layout="inline"] .tp-grip i b {
+  display: none;
+}
+.btp .tp-panel[data-layout="inline"] .tp-grip:hover i,
+.btp .tp-panel[data-layout="inline"] .tp-grip:focus-visible i,
+.btp .tp-panel[data-layout="inline"][data-dragging] .tp-grip i {
+  background: var(--btp-brand);
+}
+.btp .tp-panel[data-layout="inline"] .tp-wtip {
+  border-radius: 6px;
+}
+.btp .tp-panel[data-layout="inline"] .tp-top {
+  padding: 13px 13px 0 17px;
+  gap: 4px;
+}
+.btp .tp-panel[data-layout="inline"] .tp-nav {
+  gap: 2px;
+}
+.btp .tp-panel[data-layout="inline"] .tp-icon {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+}
+.btp .tp-panel[data-layout="inline"] .tp-icon:hover:not(:disabled) {
+  background: var(--btp-pale);
+  color: var(--btp-brand);
+}
+.btp .tp-panel[data-layout="inline"] .tp-full {
+  font-size: 12px;
+  border-radius: 6px;
+  color: var(--btp-brand);
+}
+.btp .tp-panel[data-layout="inline"] .tp-body {
+  padding: 6px 17px 0;
+  gap: 14px;
+}
+.btp .tp-panel[data-layout="inline"] .tp-title {
+  font: normal 25px/1.12 var(--btp-serif);
+  letter-spacing: -0.04em;
+  margin: 2px 0 2px;
+}
+.btp .tp-panel[data-layout="inline"] .tp-facts {
+  border: 1px solid var(--btp-rule);
+  border-radius: 9px;
+}
+.btp .tp-panel[data-layout="inline"] .tp-facts span {
+  font: 500 12px/1 var(--btp-sans);
+}
+.btp .tp-panel[data-layout="inline"] .tp-facts b {
+  font: 560 14px/1.2 var(--btp-sans);
+}
+.btp .tp-panel[data-layout="inline"] .tp-acts {
+  margin: auto -17px 0;
+  padding: 12px 17px calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--btp-rule);
+  border-radius: 0 0 var(--btp-rad) var(--btp-rad);
+}
+/* Mark done: the reference's full-width primary (today-panel.png "Mark complete"). */
+.btp .tp-panel[data-layout="inline"] .tp-acts > button:first-child {
+  flex: 1 1 100%;
+  min-height: 38px;
+  border-radius: 9px;
+}
+.btp .tp-panel[data-layout="inline"] .tp-keys {
+  padding: 8px 17px 10px;
+  border-radius: 0 0 var(--btp-rad) var(--btp-rad);
+}
+.btp .tp-panel[data-layout="inline"] .tp-keys kbd {
+  border-radius: 4px;
+}
+
+/* "Plan for" and "Due": two fields under the title (today-panel.png). */
+.btp .tp-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--rule);
+}
+.btp .tp-slot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 13px;
+}
+.btp .tp-slot > label,
+.btp .tp-slot > span:first-child {
+  font-weight: 510;
+}
+.btp .tp-slot > b {
+  font-weight: 560;
+}
+.btp .tp-slot .tp-due-explicit {
+  justify-content: flex-end;
+  margin-left: auto;
+}
+.btp .tp-plan-select {
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  color: inherit;
+  max-width: 100%;
+  appearance: auto;
+}
+.btp .tp-plan-select:disabled {
+  opacity: 0.75;
+  cursor: not-allowed;
+}
+.btp .tp-plan-why {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+/* The project on the header line, left of ↑ ↓ ×, as in the reference: the buttons sit in the top-right corner. */
+.btp .tp-panel[data-layout="inline"] .tp-top {
+  position: absolute;
+  z-index: 2;
+  top: 10px;
+  right: 10px;
+  padding: 0;
+  border-radius: 9px;
+  background: var(--btp-card);
+}
+.btp .tp-panel[data-layout="inline"] .tp-nav {
+  margin-right: 0;
+}
+.btp .tp-panel[data-layout="inline"] .tp-body {
+  padding-top: 16px;
+}
+.btp .tp-panel[data-layout="inline"] .tp-body > .tp-crumb:first-child {
+  min-height: 22px;
+  padding-right: 104px;
+}
+.btp .tp-panel[data-layout="inline"]:has(.tp-full) .tp-body > .tp-crumb:first-child {
+  padding-right: 210px;
+}
+/* The sample body's own rhythm (the reference's panel). */
+.btp-panelbody .btp-desc {
+  margin: 0;
+  border-top: 0;
+  padding-top: 0;
+}
+.btp-panelbody .btp-primary {
+  width: 100%;
+}
+.btp-panelbody .btp-note {
+  margin: 0;
+}
+.btp-panelbody .tp-crumb .btp-project {
+  font-size: 12px;
+}
+
+/* Below 1024 px the panel is the full-screen sheet, as everywhere else; the page stays in place under it. */
 @media (max-width: 1023px) {
-  .btp-sheet {
-    top: 0;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    width: 100%;
-    border-radius: 0;
+  /* The page under the sheet keeps its place (task-panel.css leaves it shown for an inline panel) but leaves the
+     tab order and the screen reader, as display:none does elsewhere. */
+  .btp-head:is(html:has(.btp .tp-panel[data-layout="inline"]) *),
+  .btp:has(.tp-panel[data-layout="inline"]) > :not(.btp-layout),
+  .btp-layout[data-panel] > .btp-workarea {
+    visibility: hidden;
+  }
+  .btp .tp-panel[data-layout="inline"] {
+    position: fixed;
+    inset: 0;
     z-index: 45;
+    width: 100% !important;
+    max-width: none;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    padding-top: env(safe-area-inset-top);
+  }
+  .btp .tp-panel[data-layout="inline"][data-enter] {
+    animation: tp-sheet-up 200ms ease-out;
+  }
+  .btp .tp-panel[data-layout="inline"] .tp-top {
+    top: calc(6px + env(safe-area-inset-top));
+    right: 6px;
+  }
+  .btp .tp-panel[data-layout="inline"] .tp-body > .tp-crumb:first-child {
+    min-height: 44px;
+    padding-right: 140px;
+  }
+  .btp .tp-panel[data-layout="inline"]:has(.tp-full) .tp-body > .tp-crumb:first-child {
+    padding-right: 250px;
+  }
+  .btp .tp-panel[data-layout="inline"] .tp-icon {
+    width: 44px;
+    height: 44px;
+  }
+  .btp .tp-panel[data-layout="inline"] .tp-body {
+    padding: 6px 16px 0;
+  }
+  .btp .tp-panel[data-layout="inline"] .tp-full {
+    padding: 13px 8px;
+  }
+  .btp .tp-panel[data-layout="inline"] .tp-acts {
+    margin: auto -16px 0;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+    border-radius: 0;
+  }
+}
+
+/* ── The toolbar's ‹ day › (Day view) ──────────────────────────────── */
+.btp-daypicker .btp-range {
+  min-width: 64px;
+  justify-content: center;
+}
+
+/* ── Phone and narrow: Day-first rows and a two-line toolbar ───────── */
+@container (max-width: 630px) {
+  .btp-tbar .btp-weekpicker {
+    margin-right: auto;
+  }
+  .btp-tbar .btp-seg {
+    margin-left: auto;
+  }
+  .btp-tbar .btp-sampletag {
+    order: 5;
+  }
+}
+@media (pointer: coarse) {
+  /* Rows about 44 px: the title is the 44 px target and the row adds no padding of its own. */
+  .btp .btp-row {
+    padding-block: 0;
+    min-height: 44px;
+  }
+  .btp .btp-row .btp-title {
+    min-height: 44px;
+    padding-block: 11px;
+  }
+  .btp .btp-row .btp-label,
+  .btp .btp-row .btp-project,
+  .btp .btp-row .btp-note-text {
+    padding-block: 4px;
+  }
+  .btp .tp-panel[data-layout="inline"] .tp-acts > button:first-child {
+    min-height: 44px;
+  }
+}
+
+/* ── No colours (Windows high contrast and similar) ────────────────── */
+@media (forced-colors: active) {
+  .btp-row[data-open],
+  .btp-ticket[data-open] {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+  .btp-seg [aria-pressed="true"],
+  .btp-days button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .btp-days button[data-today]:not([aria-pressed="true"]) b {
+    text-decoration: underline;
+  }
+  .btp-check {
+    border-color: CanvasText;
+  }
+  .btp .tp-panel[data-layout="inline"] {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* Due moved up beside Plan for, so the facts are three (Status, Owner, Project). */
+@container (min-width: 560px) {
+  .btp .tp-facts[data-facts="3"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }

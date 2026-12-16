@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useReducer, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import Link from "next/link";
 import { colorPairCss } from "@/lib/project-colors";
 import type { TaskScope } from "@/lib/personal-exclusion";
@@ -30,14 +30,19 @@ import {
   shortDay,
   type SampleTask,
 } from "@/lib/today/today-preview-sample";
-import { PreviewBoard, PREVIEW_ICONS, type BoardMode, type Drawer, type PreviewBoardView } from "@/components/today-preview/PreviewBoard";
+import { PreviewBoard, PREVIEW_ICONS, type Drawer, type PreviewBoardView } from "@/components/today-preview/PreviewBoard";
 import type { PreviewItem } from "@/components/today-preview/PreviewCard";
 import { PreviewHero } from "@/components/today-preview/PreviewHero";
 import { SampleTaskSheet } from "@/components/today-preview/SampleTaskSheet";
 import { PREVIEW_ADD_TASK_EVENT } from "@/components/today-preview/PreviewHead";
+import { LocalTaskPanel } from "@/components/tasks/panel/TaskPanelProvider";
+import { SAMPLE_PANEL_CLOSED, dayToOpen, previewStepDay, samplePanelReducer, type DayBounds } from "@/lib/today/today-preview-nav";
+import { usePreviewDay } from "@/components/today-preview/usePreviewDay";
 import "@/components/today-preview/today-preview.css";
 
 const NOW = new Date(SAMPLE_NOW_ISO);
+/** The sample is one fixed week: day links and ‹ › stay inside it. */
+const SAMPLE_BOUNDS: DayBounds = { start: SAMPLE_WEEK_START, end: addDateOnlyDays(SAMPLE_WEEK_START, 6) };
 
 /**
  * The labelled sample week (`/preview/today?sample=1`): the planning idea on
@@ -46,22 +51,17 @@ const NOW = new Date(SAMPLE_NOW_ISO);
  * puts it back. Everything lives in this page's memory (the reducer in
  * `today-preview-sample.ts`): no network, no storage, no real task.
  */
-export function SampleToday({ mode }: { mode: TaskScope }) {
+export function SampleToday({ mode, phoneHint = false }: { mode: TaskScope; phoneHint?: boolean }) {
   const [state, dispatch] = useReducer(sampleReducer, undefined, initialSampleState);
-  const [boardMode, setBoardMode] = useState<BoardMode>("week");
-  const [day, setDay] = useState(SAMPLE_TODAY);
+  const { view: shownView, goToDay, backToWeek } = usePreviewDay({ phoneHint, todayDate: SAMPLE_TODAY, bounds: SAMPLE_BOUNDS });
   const [drawer, setDrawer] = useState<Drawer>(null);
   const [expandedDone, setExpandedDone] = useState<Set<string>>(() => new Set());
-  const [selected, setSelected] = useState<string | null>(null);
+  // The panel's task: page memory only (never `?task`, so no real task is ever mounted for it).
+  const [panel, panelDispatch] = useReducer(samplePanelReducer, SAMPLE_PANEL_CLOSED);
+  const selected = panel.open;
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropDate, setDropDate] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
-
-  const closeSheet = useCallback(() => {
-    const id = selected;
-    setSelected(null);
-    if (id) window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-task-open="${id}"] .btp-title`)?.focus());
-  }, [selected]);
 
   // "Add task" in the top bar: the sample saves nothing, so it says so.
   useEffect(() => {
@@ -72,6 +72,11 @@ export function SampleToday({ mode }: { mode: TaskScope }) {
 
   const tasks = state.tasks.filter((task) => sampleInScope(task, mode));
   const byId = new Map(tasks.map((task) => [task.id, task]));
+  const shownIds = useMemo(() => state.tasks.filter((task) => sampleInScope(task, mode)).map((task) => task.id), [state.tasks, mode]);
+  useEffect(() => {
+    panelDispatch({ type: "visible", ids: shownIds });
+  }, [shownIds]);
+  const viewDay = shownView.day ?? dayToOpen(SAMPLE_WEEK_START, SAMPLE_TODAY);
 
   const itemOf = (task: SampleTask, columnDate: string): PreviewItem => ({
     id: task.id,
@@ -117,28 +122,53 @@ export function SampleToday({ mode }: { mode: TaskScope }) {
 
   const selectedTask = selected ? byId.get(selected) ?? null : null;
 
+  // The toolbar's note (the last change and its Undo); the panel repeats it, so it stays in reach under the sheet.
+  const noticeNode = (where: "page" | "panel") =>
+    state.message || info ? (
+      <div className="btp-note" role={where === "page" ? "status" : undefined} data-where={where}>
+        <span>{state.message ?? info}</span>
+        {state.message && state.undo ? (
+          <button type="button" onClick={() => dispatch({ type: "undo" })}>
+            Undo
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => {
+              dispatch({ type: "dismiss" });
+              setInfo(null);
+            }}
+          >
+            {PREVIEW_ICONS.close}
+          </button>
+        )}
+      </div>
+    ) : null;
+
   return (
     <div className="btp" data-preview="sample">
       <PreviewHero todayDate={SAMPLE_TODAY} meetings={SAMPLE_MEETINGS} fixedNowMs={NOW.getTime()} />
       <PreviewBoard
         view={view}
-        mode={boardMode}
-        day={day}
+        mode={shownView.mode}
+        day={viewDay}
         drawer={drawer}
         expandedDone={expandedDone}
         panelOpen={Boolean(selectedTask)}
         onDrawer={setDrawer}
         onMode={(next) => {
-          setBoardMode(next);
-          if (next === "day") setDay(SAMPLE_TODAY);
+          if (next === shownView.mode) return;
+          if (next === "day") goToDay(viewDay);
+          else backToWeek();
         }}
-        onDay={(date) => {
-          setDay(date);
-          setBoardMode("day");
+        onDay={goToDay}
+        dayNav={{
+          onPrev: previewStepDay(viewDay, "prev", SAMPLE_BOUNDS) ? () => goToDay(previewStepDay(viewDay, "prev", SAMPLE_BOUNDS) as string) : undefined,
+          onNext: previewStepDay(viewDay, "next", SAMPLE_BOUNDS) ? () => goToDay(previewStepDay(viewDay, "next", SAMPLE_BOUNDS) as string) : undefined,
         }}
         onOpen={(id) => {
-          setSelected(id);
-          setDrawer(null);
+          panelDispatch({ type: "open", id, at: Date.now() });
         }}
         onToggleDone={(id) => {
           dispatch({ type: "toggleDone", id });
@@ -171,31 +201,22 @@ export function SampleToday({ mode }: { mode: TaskScope }) {
             setDropDate(null);
           },
         }}
-        notice={
-          state.message || info ? (
-            <div className="btp-note" role="status">
-              <span>{state.message ?? info}</span>
-              {state.message && state.undo ? (
-                <button type="button" onClick={() => dispatch({ type: "undo" })}>
-                  Undo
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  aria-label="Dismiss"
-                  onClick={() => {
-                    dispatch({ type: "dismiss" });
-                    setInfo(null);
-                  }}
-                >
-                  {PREVIEW_ICONS.close}
-                </button>
-              )}
-            </div>
+        notice={noticeNode("page")}
+        panel={
+          selectedTask ? (
+            <LocalTaskPanel
+              itemId={selectedTask.id}
+              local={{
+                onOpen: (id) => panelDispatch({ type: "open", id, at: Date.now() }),
+                onClose: () => panelDispatch({ type: "close" }),
+                openedHere: true,
+                label: "Sample task",
+                body: (headingRef) => <SampleTaskSheet task={selectedTask} dispatch={dispatch} headingRef={headingRef} notice={noticeNode("panel")} />,
+              }}
+            />
           ) : null
         }
       />
-      {selectedTask ? <SampleTaskSheet task={selectedTask} dispatch={dispatch} onClose={closeSheet} /> : null}
       <footer className="btp-bottom">
         <span>Sample week · {weekPickerLabel(SAMPLE_WEEK_START)}, 2026 · made-up tasks, nothing is saved</span>
         <div className="btp-fl">
@@ -204,7 +225,7 @@ export function SampleToday({ mode }: { mode: TaskScope }) {
             type="button"
             onClick={() => {
               dispatch({ type: "reset" });
-              setSelected(null);
+              panelDispatch({ type: "close" });
               setInfo(null);
             }}
           >

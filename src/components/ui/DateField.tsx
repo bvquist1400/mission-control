@@ -36,6 +36,8 @@ export interface DateFieldProps {
   chips?: boolean;
   /** Offer Clear when there is a date (default on; turn off for a required date). */
   clearable?: boolean;
+  /** The Clear chip's words when "Clear" alone could be mistaken for another field's (default "Clear"). */
+  clearText?: string;
   /** Show "Lands on …" under the field (default on). Off when the caller writes its own line. */
   readBack?: boolean;
   /** Extra words after the read-back, or the whole line when `readBack` is off. */
@@ -113,6 +115,7 @@ export function DateField({
   allowTyping = false,
   chips = true,
   clearable = true,
+  clearText = "Clear",
   readBack = true,
   hint,
   hintTone = "muted",
@@ -240,8 +243,8 @@ export function DateField({
               })
             : null}
           {clearable && value ? (
-            <button type="button" className={CLEAR_CHIP} disabled={disabled} aria-label={`${label}: clear`} onClick={() => onChange("")}>
-              Clear
+            <button type="button" className={CLEAR_CHIP} disabled={disabled} aria-label={clearText === "Clear" ? `${label}: clear` : clearText} onClick={() => onChange("")}>
+              {clearText}
             </button>
           ) : null}
         </div>

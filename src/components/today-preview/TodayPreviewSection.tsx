@@ -29,7 +29,7 @@ function currentWeekBounds(now: Date): { start: Date; end: Date } {
  * the current board's `WeekBoardSection` (same ET day boundaries, same
  * Work / Personal / All privacy). Read-only; each read fails on its own.
  */
-export async function TodayPreviewSection({ userId, mode }: { userId: string; mode: TaskScope }) {
+export async function TodayPreviewSection({ userId, mode, phoneHint = false }: { userId: string; mode: TaskScope; phoneHint?: boolean }) {
   const supabase = await createSupabaseServerClient();
   const now = new Date();
   const week = currentWeekBounds(now);
@@ -74,6 +74,7 @@ export async function TodayPreviewSection({ userId, mode }: { userId: string; mo
       mode={mode}
       meetings={meetings}
       meetingsFailed={calendarRes.status === "rejected"}
+      phoneHint={phoneHint}
     />
   );
 }

@@ -12,12 +12,13 @@ import {
   type ReactNode,
 } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { TaskPanel } from "@/components/tasks/panel/TaskPanel";
+import { TaskPanel, type LocalPanel } from "@/components/tasks/panel/TaskPanel";
 import {
   LEGACY_EXPAND_PARAM,
   TASK_PARAM,
   hrefWithTask,
   panelCloseMode,
+  panelDocksInPage,
   panelScreenForPath,
   sampleWeekExitHref,
   taskIdFromParams,
@@ -55,6 +56,9 @@ interface TaskPanelContextValue {
 }
 
 const TaskPanelContext = createContext<TaskPanelContextValue | null>(null);
+
+/** The remembered widths (from the cookies the server read; a resize updates them), shared by the host and a panel a page draws itself. */
+const PanelWidthsContext = createContext<{ known: PanelWidths; save: (screen: keyof PanelWidths, width: number) => void } | null>(null);
 
 export function useTaskPanel(): TaskPanelContextValue {
   const ctx = useContext(TaskPanelContext);
@@ -241,26 +245,38 @@ export function TaskPanelProvider({ widths, children }: { widths: PanelWidths; c
     [openTask, closeTask, seedTasks, subscribe, scheduleRefresh]
   );
 
+  // Widths start from the cookies the server read; a resize updates them here too,
+  // because the layout's props don't re-render on client navigation.
+  const [knownWidths, setKnownWidths] = useState<PanelWidths>(widths);
+  const saveKnownWidth = useCallback((screen: keyof PanelWidths, width: number) => setKnownWidths((current) => ({ ...current, [screen]: width })), []);
+  const widthsValue = useMemo(() => ({ known: knownWidths, save: saveKnownWidth }), [knownWidths, saveKnownWidth]);
+
   return (
     <TaskPanelContext.Provider value={value}>
-      {children}
-      {/* useSearchParams needs a Suspense boundary on static pages; dynamic pages render it on the server. */}
-      <Suspense fallback={null}>
-        <TaskPanelHost widths={widths} />
-      </Suspense>
+      <PanelWidthsContext.Provider value={widthsValue}>
+        {children}
+        {/* useSearchParams needs a Suspense boundary on static pages; dynamic pages render it on the server. */}
+        <Suspense fallback={null}>
+          <TaskPanelHost />
+        </Suspense>
+      </PanelWidthsContext.Provider>
     </TaskPanelContext.Provider>
   );
 }
 
-function TaskPanelHost({ widths }: { widths: PanelWidths }) {
+function usePanelWidths() {
+  const ctx = useContext(PanelWidthsContext);
+  if (!ctx) throw new Error("usePanelWidths must be used inside TaskPanelProvider");
+  return ctx;
+}
+
+function TaskPanelHost() {
   const params = useSearchParams();
   const pathname = usePathname() ?? "/";
   const taskId = taskIdFromParams(params, pathname);
   const screen = panelScreenForPath(pathname);
-  // Widths start from the cookies the server read; a resize updates them here too,
-  // because the layout's props don't re-render on client navigation.
-  const [known, setKnown] = useState<PanelWidths>(widths);
-  const saveWidth = useCallback((width: number) => setKnown((current) => ({ ...current, [screen]: width })), [screen]);
+  const { known, save } = usePanelWidths();
+  const saveWidth = useCallback((width: number) => save(screen, width), [save, screen]);
 
   // The old Tasks link (?expand=<id>) becomes ?task=<id>, so closing the panel can't reopen it.
   const legacy = params?.get(LEGACY_EXPAND_PARAM) ?? null;
@@ -272,6 +288,39 @@ function TaskPanelHost({ widths }: { widths: PanelWidths }) {
     }
   }, [taskId, legacy, direct]);
 
+  // The Today preview draws the panel itself, beside its week (InlineTaskPanel).
+  if (panelDocksInPage(pathname)) return null;
   if (!taskId) return null;
   return <TaskPanel key={screen} taskId={taskId} screen={screen} initialWidth={known[screen]} onWidthSaved={saveWidth} />;
+}
+
+/**
+ * The same panel, drawn by the page beside its own list (baseline-redesign-v2
+ * Slice B: the Today preview, as in the design's today-panel.png). The URL is
+ * still the state (`?task=`, Back, links); the task it shows is resolved here
+ * exactly as the host resolves it, so the sample week (`?sample=1`) never
+ * mounts a real task.
+ */
+export function InlineTaskPanel() {
+  const params = useSearchParams();
+  const pathname = usePathname() ?? "/";
+  const taskId = taskIdFromParams(params, pathname);
+  const screen = panelScreenForPath(pathname);
+  const { known, save } = usePanelWidths();
+  const saveWidth = useCallback((width: number) => save(screen, width), [save, screen]);
+  if (!panelDocksInPage(pathname)) return null;
+  if (!taskId) return null;
+  return <TaskPanel key={screen} taskId={taskId} screen={screen} initialWidth={known[screen]} onWidthSaved={saveWidth} layout="inline" />;
+}
+
+/**
+ * The same panel frame for a page that runs its own made-up tasks (the Today
+ * preview's sample week): its own state and body, no `?task`, no record read
+ * and no save (the real editor body is never mounted; see LocalPanel).
+ */
+export function LocalTaskPanel({ itemId, local }: { itemId: string; local: LocalPanel }) {
+  const { known } = usePanelWidths();
+  // The sample saves nothing, its width included: resizing lasts until the page is left.
+  const [width, setWidth] = useState(known.today);
+  return <TaskPanel key="local" taskId={itemId} screen="today" initialWidth={width} onWidthSaved={setWidth} layout="inline" local={local} />;
 }

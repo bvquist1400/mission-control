@@ -609,6 +609,8 @@ export function TaskMetaEditor({ task, isSaving, onUpdate, onReplaceTask, blocks
             label="Start"
             allowTyping
             readBack={false}
+            // On the Today preview the deadline has no Clear here, so Start's says whose it is (Slice B).
+            clearText={lockDue ? "Clear start date" : undefined}
             value={startDateDraft}
             onChange={setStartDateDraft}
             onBlur={normalizeStartDateDraft}
@@ -909,6 +911,7 @@ export function TaskMetaEditor({ task, isSaving, onUpdate, onReplaceTask, blocks
                   <DateField
                     label="Next due"
                     readBack={false}
+                    clearText={lockDue ? "Clear next due date" : undefined}
                     value={recurrenceNextDueDraft}
                     onChange={setRecurrenceNextDueDraft}
                     disabled={isMutating}

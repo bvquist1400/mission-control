@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useId, type DragEvent, type ReactNode } from "react";
+import { useEffect, useId, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { doneFold, previewDayLabel, previewLongDayLabel, type PreviewColumnHead } from "@/lib/today/today-preview";
+import { dayKeyAction } from "@/lib/today/today-day";
+import { cardKeyTarget, previewBoardLayout } from "@/lib/today/today-preview-nav";
 import { PreviewCard, PreviewRow, type PlanDrag, type PreviewItem } from "@/components/today-preview/PreviewCard";
 
 /** A faded copy: an overdue task on its original day, or (past weeks) a missed or moved one. It only opens the task. */
@@ -84,6 +86,37 @@ function isTyping(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 }
 
+/** The control a card or row takes focus on (its title). */
+function cardControl(card: Element | null | undefined): HTMLElement | null {
+  return card?.querySelector<HTMLElement>(".btp-title") ?? null;
+}
+
+/**
+ * ↑ / ↓ between the cards of the list that has focus (the week, the grouped
+ * rows, a day, Overdue, Waiting), in the order they are shown; only shown
+ * copies count (the week and its grouped rows are both in the page, one hidden).
+ */
+function moveCardFocus(event: ReactKeyboardEvent<HTMLElement>): void {
+  if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+  // With the task panel open, ↑ / ↓ are the panel's (they open the previous / next task).
+  if (document.querySelector(".tp-panel")) return;
+  const target = event.target as HTMLElement;
+  if (!target.classList.contains("btp-title")) return;
+  const card = target.closest("[data-task-open]");
+  const list = target.closest("[data-task-list]");
+  if (!card || !list) return;
+  const shown = Array.from(list.querySelectorAll("[data-task-open]")).filter((el) => el.getClientRects().length > 0);
+  const order = shown.map((el) => el.getAttribute("data-task-open") ?? "");
+  const next = cardKeyTarget(order, card.getAttribute("data-task-open"), event.key);
+  event.preventDefault();
+  if (!next) return;
+  const nextCard = shown[order.indexOf(next)];
+  const control = cardControl(nextCard);
+  control?.focus();
+  control?.scrollIntoView({ block: "nearest" });
+}
+
 /**
  * The preview's board (reference mock/today.html): the toolbar (week picker,
  * Overdue and Waiting counts, Week / Day), the Overdue / Waiting lists, and
@@ -107,11 +140,13 @@ export function PreviewBoard({
   onAdd,
   onToggleFold,
   pager,
+  dayNav,
   sampleTag,
   notice,
   waitingExtra,
   loading,
   plan,
+  panel,
 }: {
   view: PreviewBoardView;
   mode: BoardMode;
@@ -129,14 +164,37 @@ export function PreviewBoard({
   onAdd?: (date: string) => void;
   onToggleFold: (date: string) => void;
   pager: { onPrev?: () => void; onNext?: () => void; onThisWeek?: () => void };
+  /** The Day view's ‹ day › (today-phone.png); a missing side is the end of what can be shown. */
+  dayNav?: { onPrev?: () => void; onNext?: () => void };
   sampleTag?: ReactNode;
   notice?: ReactNode;
   waitingExtra?: ReactNode;
   loading?: boolean;
   plan?: BoardPlan;
+  /** The task panel, drawn beside the board (today-panel.png). */
+  panel?: ReactNode;
 }) {
   const drawerId = useId();
   const dayIndex = Math.max(0, view.days.findIndex((item) => item.date === day));
+  const layout = previewBoardLayout({ mode, panelOpen });
+
+  // ← / → step through the days in the Day view (as on the current board's day list); never from a field,
+  // a dialog or the task panel (its grip takes ← / →).
+  useEffect(() => {
+    if (mode !== "day" || !dayNav) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.closest(".tp-panel, .btp-sheet, [role='dialog']")) return;
+      const action = dayKeyAction(event, { typing: isTyping(event.target), dialogOpen: anyLayerOpen(), panelOpen });
+      const go = action === "prev" ? dayNav?.onPrev : action === "next" ? dayNav?.onNext : undefined;
+      if (!go) return;
+      event.preventDefault();
+      go();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mode, dayNav, panelOpen]);
 
   // Esc: the Overdue / Waiting list first, then the Day view back to the week (never while a field, a dialog or the editor has it).
   useEffect(() => {
@@ -192,9 +250,23 @@ export function PreviewBoard({
       </button>
     ) : null;
 
+  const shownDay = view.days[dayIndex];
   const toolbar = (
-    <div className="btp-tbar">
-      {pager.onPrev || pager.onNext ? (
+    <div className="btp-tbar" data-mode={mode}>
+      {mode === "day" && dayNav ? (
+        <div className="btp-fl btp-weekpicker btp-daypicker" role="group" aria-label="Day">
+          <button type="button" onClick={dayNav.onPrev} disabled={!dayNav.onPrev} aria-label="Previous day">
+            {ICON.prev}
+          </button>
+          <span className="btp-range btp-fl" aria-live="polite">
+            <span className="btp-sr">Showing </span>
+            {previewDayLabel(shownDay.date)}
+          </span>
+          <button type="button" onClick={dayNav.onNext} disabled={!dayNav.onNext} aria-label="Next day">
+            {ICON.next}
+          </button>
+        </div>
+      ) : pager.onPrev || pager.onNext ? (
         <div className="btp-fl btp-weekpicker" role="group" aria-label="Week">
           <button type="button" onClick={pager.onPrev} disabled={!pager.onPrev} aria-label="Previous week">
             {ICON.prev}
@@ -270,7 +342,7 @@ export function PreviewBoard({
       {(drawer === "overdue" ? view.overdue : view.waiting).length === 0 ? (
         <p className="btp-dim">{drawer === "overdue" ? "Nothing overdue." : "Nothing waiting."}</p>
       ) : (
-        <ul className="btp-list">
+        <ul className="btp-list" onKeyDown={moveCardFocus}>
           {(drawer === "overdue" ? view.overdue : view.waiting).map((item) => (
             <li key={item.id}>
               <PreviewRow item={item} onOpen={onOpen} onToggleDone={onToggleDone} showCircle={drawer === "overdue"} />
@@ -283,7 +355,7 @@ export function PreviewBoard({
   ) : null;
 
   const week = (
-    <div data-task-list="board">
+    <div className="btp-weekview" data-task-list="board" onKeyDown={moveCardFocus}>
       {view.lane.length > 0 ? (
         <section className="btp-lane" aria-label="Runs several days">
           <h2 className="btp-lane-h">Runs several days</h2>
@@ -349,13 +421,60 @@ export function PreviewBoard({
     </div>
   );
 
-  const shown = view.days[dayIndex];
+  // With the panel open the week becomes grouped rows by day (today-panel.png). Both are in the page;
+  // the CSS shows the columns again when the board's own width has room for them.
+  const groupedRows = (
+    <div className="btp-mini" data-task-list="board" onKeyDown={moveCardFocus}>
+      {view.lane.length > 0 ? (
+        <section aria-labelledby={`${drawerId}-lane`}>
+          <h2 id={`${drawerId}-lane`} className="btp-mini-h">
+            Runs several days
+          </h2>
+          <ul className="btp-white btp-list">
+            {view.lane.map(({ item }) => (
+              <li key={item.id}>
+                <PreviewRow item={item} onOpen={onOpen} onToggleDone={onToggleDone} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {view.days.map((column) => {
+        const items = [...column.cards, ...column.done];
+        if (items.length === 0) return null;
+        return (
+          <section key={column.date} aria-labelledby={`${drawerId}-${column.date}`}>
+            <h2 id={`${drawerId}-${column.date}`} className="btp-mini-h">
+              {previewLongDayLabel(column.date)}
+              {column.head.tense === "today" ? <span className="btp-mini-today"> · Today</span> : null}
+            </h2>
+            <ul className="btp-white btp-list">
+              {items.map((item) => (
+                <li key={item.id}>
+                  <PreviewRow item={item} onOpen={onOpen} onToggleDone={onToggleDone} />
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+    </div>
+  );
+
+  const shown = shownDay;
   const dayRows = [...shown.running, ...shown.cards];
   const dayView = (
     <div>
       <div className="btp-days" role="group" aria-label="Days">
         {view.days.map((item) => (
-          <button key={item.date} type="button" aria-pressed={item.date === shown.date} data-today={item.head.tense === "today" ? "" : undefined} onClick={() => onDay(item.date)} aria-label={previewLongDayLabel(item.date)}>
+          <button
+            key={item.date}
+            type="button"
+            aria-pressed={item.date === shown.date}
+            data-today={item.head.tense === "today" ? "" : undefined}
+            onClick={() => onDay(item.date)}
+            aria-label={`${previewLongDayLabel(item.date)}${item.head.tense === "today" ? ", today" : ""}`}
+          >
             {previewDayLabel(item.date).split(" ")[0]}
             <b>{item.head.day}</b>
           </button>
@@ -365,7 +484,7 @@ export function PreviewBoard({
         <h2>{shown.head.tense === "today" ? `Today · ${previewLongDayLabel(shown.date)}` : previewLongDayLabel(shown.date)}</h2>
         <span className="btp-label">{dayRows.length} open</span>
       </div>
-      <div className="btp-white" data-task-list="board" {...dropProps(shown.date, shown.head.tense !== "past")}>
+      <div className="btp-white" data-task-list="board" onKeyDown={moveCardFocus} {...dropProps(shown.date, shown.head.tense !== "past")}>
         {dayRows.length + shown.done.length === 0 ? <p className="btp-dim">Nothing planned</p> : null}
         <ul className="btp-list">
           {[...dayRows, ...shown.done].map((item) => (
@@ -384,14 +503,19 @@ export function PreviewBoard({
     <>
       {toolbar}
       {notice}
-      <div className="btp-layout" style={{ ["--btp-days" as string]: view.tracks }}>
-        {queue}
-        {loading ? (
-          <p className="btp-note" role="status">
-            Loading {view.weekLabel}…
-          </p>
-        ) : null}
-        {mode === "week" ? week : dayView}
+      <div className="btp-layout" data-layout={layout} data-panel={panel ? "" : undefined} style={{ ["--btp-days" as string]: view.tracks }}>
+        <div className="btp-workarea">
+          {queue}
+          {loading ? (
+            <p className="btp-note" role="status">
+              Loading {view.weekLabel}…
+            </p>
+          ) : null}
+          {layout === "day" ? dayView : null}
+          {layout === "grouped" ? groupedRows : null}
+          {layout !== "day" ? week : null}
+        </div>
+        {panel}
       </div>
     </>
   );

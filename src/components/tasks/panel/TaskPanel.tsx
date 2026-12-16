@@ -1,6 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useTaskPanel } from "@/components/tasks/panel/TaskPanelProvider";
@@ -10,9 +19,12 @@ import {
   PANEL_DEFAULT_WIDTH,
   PANEL_DOCK_MIN_WINDOW,
   PANEL_MIN_WIDTH,
+  clampInlinePanelWidth,
   clampPanelWidth,
   fullPageFromFor,
   fullPageHref,
+  inlinePanelCssWidth,
+  inlinePanelMaxWidth,
   listOrder,
   neighbourTaskId,
   nudgePanelWidth,
@@ -59,24 +71,71 @@ function anyDialogOpen(): boolean {
   );
 }
 
+/**
+ * A panel a page runs itself (baseline-redesign-v2 Slice B: the Today preview's
+ * sample week). The same frame (grip, width, ↑ ↓, Esc, focus in and out) with
+ * the page's own body, opening, closing and moving through the page's own
+ * state: no `?task`, no record read, no save. The real editor body is never
+ * mounted for it.
+ */
+export interface LocalPanel {
+  onOpen: (id: string) => void;
+  onClose: () => void;
+  /** Opened by a click here: slide in and take focus. */
+  openedHere: boolean;
+  /** The panel's spoken name. */
+  label: string;
+  body: (headingRef: RefObject<HTMLHeadingElement | null>, close: () => void) => ReactNode;
+}
+
+/** The control to give focus back to when a panel beside the list closes and its opener is gone (the list re-laid out). */
+function cardControl(taskId: string): HTMLElement | null {
+  const scope = document.querySelector(".tp-reflow") ?? document.body;
+  for (const card of Array.from(scope.querySelectorAll<HTMLElement>(`[data-task-open="${CSS.escape(taskId)}"]`))) {
+    if (card.getClientRects().length === 0) continue;
+    const control = card.querySelector<HTMLElement>(".btp-title") ?? card.querySelector<HTMLElement>("button, a, [tabindex]");
+    return control ?? card;
+  }
+  return null;
+}
+
 export function TaskPanel({
   taskId,
   screen,
   initialWidth,
   onWidthSaved,
+  layout = "fixed",
+  local,
 }: {
   taskId: string;
   screen: PanelScreen;
   initialWidth: number;
   onWidthSaved: (width: number) => void;
+  /**
+   * "fixed" (every page): docked to the window's right edge, the page narrows beside it.
+   * "inline" (the Today preview, Slice B): drawn in the page beside the week; nothing else reflows.
+   */
+  layout?: "fixed" | "inline";
+  /** The sample week's panel: its own state and body (see LocalPanel). */
+  local?: LocalPanel;
 }) {
-  const { openTask, closeTask, getOpenContext, openedHere } = useTaskPanel();
+  const shared = useTaskPanel();
+  const { getOpenContext } = shared;
+  const openTask = local ? local.onOpen : shared.openTask;
+  const closeTask = local ? local.onClose : shared.closeTask;
+  const openedHere = local ? () => local.openedHere : shared.openedHere;
+  const inline = layout === "inline";
   const pathname = usePathname() ?? "/";
   const searchParams = useSearchParams();
   const [width, setWidth] = useState(initialWidth);
   const [dragging, setDragging] = useState(false);
   // Opened by a click here: slide in and take focus. In the first HTML (a link, a reload): neither.
   const [animate] = useState(openedHere);
+  // The task shown now (focus goes back to its card when a panel beside the list closes).
+  const taskIdRef = useRef(taskId);
+  useEffect(() => {
+    taskIdRef.current = taskId;
+  }, [taskId]);
   const [order, setOrder] = useState<string[]>([]);
   const panelRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -88,19 +147,54 @@ export function TaskPanel({
     widthRef.current = width;
   }, [width]);
 
+  // Beside the preview's week the panel scrolls with the page until it sticks under the top bar; its height
+  // follows the room left below its top edge, so Mark done (pinned to its bottom) is always in view.
   useEffect(() => {
-    const read = () => setMaxWidth(panelMaxWidth(window.innerWidth));
+    if (!inline) return;
+    let frame = 0;
+    const fit = () => {
+      frame = 0;
+      const panel = panelRef.current;
+      if (!panel) return;
+      if (window.innerWidth < PANEL_DOCK_MIN_WINDOW) {
+        panel.style.removeProperty("max-height");
+        return;
+      }
+      const top = Math.max(panel.getBoundingClientRect().top, 0);
+      panel.style.maxHeight = `${Math.max(320, Math.floor(window.innerHeight - top - 12))}px`;
+    };
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(fit);
+    };
+    fit();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+    };
+  }, [inline]);
+
+  /** The row the panel shares with the list (inline only). */
+  const rowWidth = useCallback(() => panelRef.current?.parentElement?.getBoundingClientRect().width ?? window.innerWidth, []);
+  /** The width shown now: inline, the share CSS gave it until a width is picked. */
+  const shownWidth = useCallback(() => (inline && panelRef.current ? Math.round(panelRef.current.getBoundingClientRect().width) : widthRef.current), [inline]);
+
+  useEffect(() => {
+    const read = () => setMaxWidth(inline ? inlinePanelMaxWidth(rowWidth()) : panelMaxWidth(window.innerWidth));
     read();
     window.addEventListener("resize", read);
     return () => window.removeEventListener("resize", read);
-  }, []);
+  }, [inline, rowWidth]);
 
   const saveWidth = useCallback(
     (next: number) => {
-      document.cookie = panelCookie(screen, next);
+      // The sample week saves nothing, its panel width included.
+      if (!local) document.cookie = panelCookie(screen, next);
       onWidthSaved(next);
     },
-    [screen, onWidthSaved]
+    [screen, onWidthSaved, local]
   );
 
   // Which list the card was clicked in (↑ / ↓ stay in it) and what to give focus back to on close.
@@ -116,7 +210,18 @@ export function TaskPanel({
       if (window.matchMedia(`(max-width: ${PANEL_DOCK_MIN_WINDOW - 1}px)`).matches && scrollY > 0) {
         window.requestAnimationFrame(() => window.scrollTo(0, scrollY));
       }
-      if (opener && document.contains(opener)) opener.focus({ preventScroll: true });
+      if (opener && document.contains(opener) && (!inline || opener.getClientRects().length > 0)) opener.focus({ preventScroll: true });
+      else if (inline) {
+        // Beside the preview's week the list re-lays out when the panel closes (grouped rows back to the
+        // week), so the opener may be gone: the open task's card takes focus instead, where it now sits.
+        window.requestAnimationFrame(() => {
+          // Opened again meanwhile (another card, or React's dev double mount): the panel keeps focus.
+          if (document.querySelector(".tp-panel")) return;
+          const control = cardControl(taskIdRef.current);
+          control?.focus({ preventScroll: true });
+          control?.scrollIntoView({ block: "nearest" });
+        });
+      }
     };
     // Only when the panel opens and closes, not on each task.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -136,10 +241,11 @@ export function TaskPanel({
       const next = neighbourTaskId(current, taskId, direction);
       if (!next) return;
       openTask(next);
-      const card = document.querySelector(`.tp-reflow [data-task-open="${next}"]`);
+      // Beside the preview's week the board has a hidden copy (week / grouped rows): scroll the one shown.
+      const card = inline ? cardControl(next) : document.querySelector(`.tp-reflow [data-task-open="${next}"]`);
       card?.scrollIntoView({ block: "nearest" });
     },
-    [taskId, openTask]
+    [taskId, openTask, inline]
   );
 
   // Esc closes; ↑ ↓ move; [ ] nudge the width. Never while a field has focus or a dialog is up.
@@ -163,14 +269,16 @@ export function TaskPanel({
       } else {
         if (window.innerWidth < PANEL_DOCK_MIN_WINDOW) return;
         event.preventDefault();
-        const next = nudgePanelWidth(widthRef.current, action === "wider" ? "]" : "[", window.innerWidth);
+        const next = inline
+          ? clampInlinePanelWidth(nudgePanelWidth(shownWidth(), action === "wider" ? "]" : "[", Number.POSITIVE_INFINITY), rowWidth())
+          : nudgePanelWidth(widthRef.current, action === "wider" ? "]" : "[", window.innerWidth);
         setWidth(next);
         saveWidth(next);
       }
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [closeTask, move, saveWidth]);
+  }, [closeTask, move, saveWidth, inline, shownWidth, rowWidth]);
 
   // The grip: drag to resize (live reflow), double-click resets, arrow keys when it has focus.
   const onPointerDown = useCallback(
@@ -182,9 +290,12 @@ export function TaskPanel({
       setDragging(true);
       document.documentElement.classList.add("tp-resizing");
       let frame = 0;
-      let latest = widthRef.current;
+      let latest = shownWidth();
+      // Beside the preview's week the panel's right edge is the row's, not the window's.
+      const rightEdge = inline ? panelRef.current?.getBoundingClientRect().right ?? window.innerWidth : window.innerWidth;
+      const row = inline ? rowWidth() : 0;
       const onMove = (moveEvent: PointerEvent) => {
-        latest = widthFromPointer(moveEvent.clientX, window.innerWidth);
+        latest = inline ? clampInlinePanelWidth(rightEdge - moveEvent.clientX, row) : widthFromPointer(moveEvent.clientX, window.innerWidth);
         if (!frame) {
           frame = window.requestAnimationFrame(() => {
             frame = 0;
@@ -206,25 +317,28 @@ export function TaskPanel({
       grip.addEventListener("pointerup", onUp);
       grip.addEventListener("pointercancel", onUp);
     },
-    [saveWidth]
+    [saveWidth, inline, shownWidth, rowWidth]
   );
 
   const resetWidth = useCallback(() => {
-    const next = clampPanelWidth(PANEL_DEFAULT_WIDTH[screen], window.innerWidth);
+    // Inline, the default width means the reference's share again (inlinePanelCssWidth).
+    const next = inline ? PANEL_DEFAULT_WIDTH[screen] : clampPanelWidth(PANEL_DEFAULT_WIDTH[screen], window.innerWidth);
     setWidth(next);
     saveWidth(next);
-  }, [screen, saveWidth]);
+  }, [screen, saveWidth, inline]);
 
   const onGripKey = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault();
       event.stopPropagation();
-      const next = nudgePanelWidth(widthRef.current, event.key === "ArrowLeft" ? "]" : "[", window.innerWidth);
+      const next = inline
+        ? clampInlinePanelWidth(nudgePanelWidth(shownWidth(), event.key === "ArrowLeft" ? "]" : "[", Number.POSITIVE_INFINITY), rowWidth())
+        : nudgePanelWidth(widthRef.current, event.key === "ArrowLeft" ? "]" : "[", window.innerWidth);
       setWidth(next);
       saveWidth(next);
     },
-    [saveWidth]
+    [saveWidth, inline, shownWidth, rowWidth]
   );
 
   const index = order.indexOf(taskId);
@@ -238,18 +352,25 @@ export function TaskPanel({
   return (
     <>
       {/* Server-rendered with the panel, so the page is already narrowed on the first paint (no jump). */}
-      <style
-        // The id is a validated uuid; the width a clamped number.
-        dangerouslySetInnerHTML={{
-          __html: `@media (min-width:${PANEL_DOCK_MIN_WINDOW}px){.tp-reflow{padding-right:${css}}}.tp-reflow [data-task-open="${taskId}"]{outline:2px solid var(--ink);outline-offset:1px}`,
-        }}
-      />
+      {inline ? (
+        // Beside the preview's week: the page lays the panel out itself (nothing to pad). Its width is a share
+        // of the row (37% until a width is picked, at most 55%), also from the first paint. Numbers only.
+        <style dangerouslySetInnerHTML={{ __html: `@media (min-width:${PANEL_DOCK_MIN_WINDOW}px){.tp-panel[data-layout="inline"]{width:${inlinePanelCssWidth(width, screen)} !important}}` }} />
+      ) : (
+        <style
+          // The id is a validated uuid; the width a clamped number.
+          dangerouslySetInnerHTML={{
+            __html: `@media (min-width:${PANEL_DOCK_MIN_WINDOW}px){.tp-reflow{padding-right:${css}}}.tp-reflow [data-task-open="${taskId}"]{outline:2px solid var(--ink);outline-offset:1px}`,
+          }}
+        />
+      )}
       <aside
         ref={panelRef}
         className="tp-panel"
-        aria-label="Task"
-        data-task-panel={taskId}
+        aria-label={local ? local.label : "Task"}
+        data-task-panel={local ? undefined : taskId}
         data-screen={screen}
+        data-layout={inline ? "inline" : undefined}
         data-dragging={dragging ? "" : undefined}
         data-enter={animate ? "" : undefined}
         style={{ width: css }}
@@ -288,7 +409,7 @@ export function TaskPanel({
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
             </button>
           </div>
-          {onFullPage ? null : (
+          {onFullPage || local ? null : (
             <Link href={fullHref} className="tp-full">
               Open full page
             </Link>
@@ -298,7 +419,11 @@ export function TaskPanel({
           </button>
         </div>
 
-        <TaskPanelBody key={taskId} taskId={taskId} headingRef={headingRef} onClose={closeTask} deadlineMode={panelDeadlineMode(pathname)} />
+        {local ? (
+          local.body(headingRef, closeTask)
+        ) : (
+          <TaskPanelBody key={taskId} taskId={taskId} headingRef={headingRef} onClose={closeTask} deadlineMode={panelDeadlineMode(pathname)} />
+        )}
 
         <div className="tp-keys mono" aria-hidden="true">
           <span><kbd>↑</kbd><kbd>↓</kbd> next task</span>

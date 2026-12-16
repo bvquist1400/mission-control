@@ -43,6 +43,8 @@ export type PanelWidths = Record<PanelScreen, number>;
 export function panelScreenForPath(pathname: string | null | undefined): PanelScreen {
   const path = (pathname ?? "").split(/[?#]/)[0] || "/";
   if (path === "/" || path === "") return "today";
+  // The Today preview (baseline-redesign-v2 Slice B) is still Today: one remembered width for both.
+  if (path.replace(/\/+$/, "") === SAMPLE_WEEK_PATH) return "today";
   if (path === "/backlog" || path.startsWith("/backlog/")) return "tasks";
   return "other";
 }
@@ -103,6 +105,55 @@ export function panelCookie(screen: PanelScreen, width: number): string {
 /** CSS width of the panel: the stored width, never more than 70% of the window. */
 export function panelCssWidth(width: number): string {
   return `min(${Math.round(width)}px, ${PANEL_MAX_FRACTION * 100}vw)`;
+}
+
+// ── The panel beside the Today preview's week (baseline-redesign-v2 Slice B) ──
+//
+// On `/preview/today` the same panel (frame, body, keys, width) sits IN the
+// page beside the week, as in the design's today-panel.png, instead of fixed
+// to the window's right edge: the date strip stays full width and the panel
+// starts beside the board. It never takes more than 55% of the row, so the
+// board keeps room; until a width is picked it takes the reference's 37%.
+
+/** The most of the board's row the panel beside the preview's week may take. */
+export const INLINE_PANEL_MAX_SHARE = 0.55;
+/** The reference's share (today-panel.png: 37% of the row). */
+export const INLINE_PANEL_DEFAULT_SHARE = 0.37;
+/** The narrowest the panel beside the week gets. */
+export const INLINE_PANEL_MIN_WIDTH = 340;
+
+/**
+ * CSS width of the panel beside the preview's week. The screen's default
+ * width means "never picked": the reference's 37% of the row (at least
+ * 340 px). A picked width is used as is, never more than 55% of the row.
+ */
+export function inlinePanelCssWidth(width: number, screen: PanelScreen): string {
+  if (!Number.isFinite(width) || Math.round(width) === PANEL_DEFAULT_WIDTH[screen]) {
+    return `max(${INLINE_PANEL_MIN_WIDTH}px, ${Math.round(INLINE_PANEL_DEFAULT_SHARE * 100)}%)`;
+  }
+  return `min(${Math.round(Math.max(INLINE_PANEL_MIN_WIDTH, width))}px, ${Math.round(INLINE_PANEL_MAX_SHARE * 100)}%)`;
+}
+
+/** The widest the panel beside the week may be, for a row this wide (never under the minimum). */
+export function inlinePanelMaxWidth(rowWidth: number): number {
+  if (!Number.isFinite(rowWidth) || rowWidth <= 0) return PANEL_ABSOLUTE_MAX_WIDTH;
+  return Math.max(INLINE_PANEL_MIN_WIDTH, Math.floor(rowWidth * INLINE_PANEL_MAX_SHARE));
+}
+
+/** A width for the panel beside the week, from a drag or a nudge: between 340 px and 55% of the row. */
+export function clampInlinePanelWidth(width: number, rowWidth: number): number {
+  const value = Number.isFinite(width) ? Math.round(width) : INLINE_PANEL_MIN_WIDTH;
+  return Math.min(inlinePanelMaxWidth(rowWidth), Math.max(INLINE_PANEL_MIN_WIDTH, value));
+}
+
+/**
+ * Pages that draw the panel themselves, beside their own list, instead of the
+ * shell's host: the real Today preview. (Its sample week opens no real task at
+ * all; it uses the same frame with its own made-up body.)
+ */
+export function panelDocksInPage(pathname: string | null | undefined): boolean {
+  const path = (pathname ?? "").split(/[?#]/)[0].replace(/\/+$/, "");
+  return path === SAMPLE_WEEK_PATH;
 }
 
 // ── The URL ───────────────────────────────────────────────────────────────

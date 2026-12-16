@@ -7,6 +7,7 @@ import { useToast } from "@/components/ui/Toast";
 import { StatusSelector } from "@/components/ui/StatusSelector";
 import { TaskMetaEditor } from "@/components/tasks/TaskMetaEditor";
 import { ExplicitDueFact } from "@/components/tasks/panel/ExplicitDueFact";
+import { PreviewPlanDue } from "@/components/tasks/panel/PreviewPlanDue";
 import { TaskOwnerSection } from "@/components/tasks/TaskOwnerSection";
 import { TaskNotesPanel } from "@/components/tasks/TaskNotesPanel";
 import { ChecklistSection } from "@/components/tasks/ChecklistSection";
@@ -111,6 +112,14 @@ export const TaskPanelBody = memo(function TaskPanelBody({
   const [isDeleting, setIsDeleting] = useState(false);
   // "All fields" starts open (the body is keyed by task, so every task opens with it open).
   const [fieldsOpen, setFieldsOpen] = useState(true);
+  // Beside the Today preview's week it starts folded instead, so the panel reads like the design's
+  // today-panel.png (Slice B); one click opens it. Set during the first render (before anything is
+  // drawn, server included), so it never flashes open. Every other page is as before.
+  const [fieldsStart, setFieldsStart] = useState<"unset" | "set">("unset");
+  if (fieldsStart === "unset") {
+    setFieldsStart("set");
+    if (deadlineMode === "explicit") setFieldsOpen(false);
+  }
   const fieldsRef = useRef<HTMLDetailsElement>(null);
   const ownerRef = useRef<HTMLDivElement>(null);
 
@@ -314,6 +323,21 @@ export const TaskPanelBody = memo(function TaskPanelBody({
     (part): part is string => Boolean(part)
   );
   const errorText = detail.error || actionError;
+  const dueControl =
+    deadlineMode === "explicit" ? (
+      <ExplicitDueFact
+        task={task}
+        disabled={busy}
+        onSave={(value) => void save({ due_at: value ? localDateInputToEndOfDayIso(value) : null })}
+        onClear={() => void clearDueWithUndo()}
+      />
+    ) : (
+      <DueFact
+        task={task}
+        disabled={busy}
+        onSave={(value) => void save({ due_at: value ? localDateInputToEndOfDayIso(value) : null })}
+      />
+    );
 
   return (
     <div className="tp-body @container">
@@ -331,28 +355,20 @@ export const TaskPanelBody = memo(function TaskPanelBody({
         {view.title}
       </h2>
 
-      <div className="tp-facts">
+      {/* On the Today preview "Plan for" and "Due" are two fields under the title (Slice B); Plan for is off on real tasks. */}
+      {deadlineMode === "explicit" ? <PreviewPlanDue dueAt={task.due_at} due={dueControl} /> : null}
+
+      <div className="tp-facts" data-facts={deadlineMode === "explicit" ? "3" : undefined}>
         <div>
           <span>Status</span>
           <StatusSelector value={task.status} onChange={(status) => void save({ status })} />
         </div>
-        <div>
-          <span>Due</span>
-          {deadlineMode === "explicit" ? (
-            <ExplicitDueFact
-              task={task}
-              disabled={busy}
-              onSave={(value) => void save({ due_at: value ? localDateInputToEndOfDayIso(value) : null })}
-              onClear={() => void clearDueWithUndo()}
-            />
-          ) : (
-            <DueFact
-              task={task}
-              disabled={busy}
-              onSave={(value) => void save({ due_at: value ? localDateInputToEndOfDayIso(value) : null })}
-            />
-          )}
-        </div>
+        {deadlineMode === "explicit" ? null : (
+          <div>
+            <span>Due</span>
+            {dueControl}
+          </div>
+        )}
         <div>
           <span>Owner</span>
           <b>{mine ? "You" : `Agent: ${view.ownerLabel}`}</b>

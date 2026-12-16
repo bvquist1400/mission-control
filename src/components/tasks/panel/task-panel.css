@@ -546,7 +546,7 @@ html.tp-resizing .tp-reflow {
    * and the sheet with it, pushing × off screen. Closing puts the page back
    * at the same scroll position (TaskPanel).
    */
-  html:has(.tp-panel) .tp-reflow {
+  html:has(.tp-panel:not([data-layout="inline"])) .tp-reflow {
     display: none;
   }
 }
@@ -571,6 +571,24 @@ html.tp-resizing .tp-reflow {
 }
 .tp-due-explicit .tp-date {
   flex: 1 1 120px;
+}
+/*
+ * Moving it (Slice B, follow-up c): the date takes its own line and Move due
+ * date · Cancel · Clear due date sit together on the next, so the 44 px touch
+ * rows no longer leave a tall gap above a lone "Clear due date" at 390 px.
+ */
+.tp-due-explicit[role="group"] {
+  flex: 1 1 100%;
+  justify-content: flex-start;
+  column-gap: 14px;
+  row-gap: 0;
+}
+.tp-due-explicit[role="group"] .tp-date {
+  flex: 1 1 100%;
+  margin-bottom: 4px;
+}
+.tp-due-explicit[role="group"] .tp-due-clear {
+  margin-left: auto;
 }
 .tp-due-move,
 .tp-due-cancel {
