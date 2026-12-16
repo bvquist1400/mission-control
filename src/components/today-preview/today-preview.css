@@ -1420,28 +1420,20 @@
   line-height: 1.45;
   color: var(--ink-3);
 }
-/* The project on the header line, left of ↑ ↓ ×, as in the reference: the buttons sit in the top-right corner. */
+/* ↑ ↓, Open full page and × have their own row at the top right, as in the reference. It is outside the body,
+   so the body scrolls below the row and nothing ever passes behind the buttons (Slice B fix round 1). */
 .btp .tp-panel[data-layout="inline"] .tp-top {
-  position: absolute;
-  z-index: 2;
-  top: 10px;
-  right: 10px;
-  padding: 0;
-  border-radius: 9px;
-  background: var(--btp-card);
+  justify-content: flex-end;
+  padding: 10px 10px 2px 17px;
 }
 .btp .tp-panel[data-layout="inline"] .tp-nav {
   margin-right: 0;
 }
 .btp .tp-panel[data-layout="inline"] .tp-body {
-  padding-top: 16px;
+  padding-top: 2px;
 }
 .btp .tp-panel[data-layout="inline"] .tp-body > .tp-crumb:first-child {
   min-height: 22px;
-  padding-right: 104px;
-}
-.btp .tp-panel[data-layout="inline"]:has(.tp-full) .tp-body > .tp-crumb:first-child {
-  padding-right: 210px;
 }
 /* The sample body's own rhythm (the reference's panel). */
 .btp-panelbody .btp-desc {
@@ -1483,15 +1475,7 @@
     animation: tp-sheet-up 200ms ease-out;
   }
   .btp .tp-panel[data-layout="inline"] .tp-top {
-    top: calc(6px + env(safe-area-inset-top));
-    right: 6px;
-  }
-  .btp .tp-panel[data-layout="inline"] .tp-body > .tp-crumb:first-child {
-    min-height: 44px;
-    padding-right: 140px;
-  }
-  .btp .tp-panel[data-layout="inline"]:has(.tp-full) .tp-body > .tp-crumb:first-child {
-    padding-right: 250px;
+    padding: 6px 6px 0 16px;
   }
   .btp .tp-panel[data-layout="inline"] .tp-icon {
     width: 44px;

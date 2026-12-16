@@ -1114,6 +1114,14 @@ await test("Slice B fix 1: the panel's header never slides under the top bar, an
   assert.match(frame, /const height = inlinePanelHeight\(\{ viewport: window\.innerHeight, top: panel\.getBoundingClientRect\(\)\.top, stickyTop, room, below \}\);/);
   assert.match(frame, /panel\.style\.maxHeight = "0px";\s*panel\.style\.overflow = "hidden";\s*const rect = row\.getBoundingClientRect\(\);\s*room = rect\.height;/, "room is the row measured without the panel");
   assert.doesNotMatch(frame, /window\.innerHeight - top - 12/, "no longer grows with the scroll");
+  // Astra (fix round 1): the controls have their own row, as in today-panel.png; the body scrolls below it, never behind it.
+  const css = read(`${previewDir}/today-preview.css`).replace(/\/\*[\s\S]*?\*\//g, "");
+  const topRules = [...css.matchAll(/\.btp \.tp-panel\[data-layout="inline"\] \.tp-top\s*\{([^}]*)\}/g)].map((m) => m[1]).join(";");
+  assert.ok(topRules.length > 0, "the inline panel styles its controls row");
+  assert.doesNotMatch(topRules, /position:\s*(absolute|fixed|sticky)/, "the controls row is in the panel's flow, above the scrolling body");
+  assert.match(topRules, /justify-content:\s*flex-end/, "↑ ↓, Open full page and × at the right of their row");
+  assert.doesNotMatch(css, /\.tp-crumb:first-child\s*\{[^}]*padding-right/, "no room reserved beside the controls inside the body any more");
+  assert.match(frame, /<div className="tp-top">[\s\S]*?<\/div>\s*\{local \? \(/, "the controls row comes before the body, outside it");
 });
 
 await test("Slice B fix 3: a picked width of exactly 500 px is a picked width; the automatic share is its own state", () => {
