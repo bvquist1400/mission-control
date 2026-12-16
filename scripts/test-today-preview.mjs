@@ -695,5 +695,26 @@ await test("checklist ticks: the strip takes the row and the count sits at its r
   assert.match(card, /<div className="btp-ticks"[^>]*>\s*<span aria-hidden="true">[\s\S]*?<\/span>\s*<span aria-hidden="true">\{ticks\.text\}<\/span>\s*<\/div>/, "strip first, count last");
 });
 
+await test("small phones: the preview head fits a 320 px screen on one row (no sideways scroll)", () => {
+  const css = read(`${previewDir}/today-preview.css`).replace(/\/\*[\s\S]*?\*\//g, "");
+  const block = (query) => {
+    const start = css.indexOf(`@media (${query}) {`);
+    assert.ok(start >= 0, `@media (${query}) exists`);
+    let depth = 0;
+    for (let i = css.indexOf("{", start); i < css.length; i += 1) {
+      if (css[i] === "{") depth += 1;
+      else if (css[i] === "}" && --depth === 0) return css.slice(start, i + 1);
+    }
+    return "";
+  };
+  const narrow = block("max-width: 400px");
+  assert.match(narrow, /\.btp-head-row\s*\{[^}]*gap:\s*2px;/);
+  assert.match(narrow, /\.btp-head \.btp-ghost,\s*\.btp-head \.btp-link\s*\{[^}]*padding-inline:\s*7px;/);
+  assert.match(narrow, /\.btp-head \.btp-brief b\s*\{[^}]*position:\s*absolute;/, "the brief count adds no width");
+  assert.match(block("max-width: 352px"), /\.btp-head \.btp-word\s*\{\s*display:\s*none;/, "below 353 px the mark gives way");
+  const head = read(`${previewDir}/PreviewHead.tsx`);
+  assert.match(head, /Back to the current board/, "the way back stays in the Today menu without the mark");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;

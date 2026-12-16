@@ -1145,6 +1145,49 @@
     padding-inline: 2px;
   }
 }
+/*
+ * The smallest phones (fix round 1): the head's row (mark, Today menu, Work, Search, Daily brief,
+ * Add task, account) is about 372 px at its tightest above, so a 320 px phone zoomed out. Below
+ * 400 px the controls tighten; below 353 px the mark goes too (Back to the current board stays in
+ * the Today menu and the footer). Everything else stays on the one row.
+ */
+@media (max-width: 400px) {
+  .btp-head-row {
+    gap: 2px;
+    padding-inline: 6px;
+  }
+  .btp-head .btp-ghost,
+  .btp-head .btp-link {
+    padding-inline: 7px;
+  }
+  .btp-head .btp-primary {
+    padding-inline: 8px;
+  }
+  .btp-head .btp-scope select {
+    padding: 7px 20px 7px 7px;
+  }
+  .btp-head .btp-scope svg {
+    right: 4px;
+  }
+  /* The brief's open count rides on its icon's corner instead of widening the row. */
+  .btp-head .btp-brief {
+    position: relative;
+  }
+  .btp-head .btp-brief b {
+    position: absolute;
+    top: 3px;
+    right: 0;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3px;
+    font-size: 10px;
+  }
+}
+@media (max-width: 352px) {
+  .btp-head .btp-word {
+    display: none;
+  }
+}
 @media (pointer: coarse) {
   .btp button,
   .btp select,
