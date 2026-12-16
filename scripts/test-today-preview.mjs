@@ -1039,7 +1039,8 @@ await test("Slice B: the sample never mounts a real task; its panel is the share
   assert.match(frame, /data-task-panel=\{local \? undefined : taskId\}/, "no real task id on the sample's panel");
   const provider = read("src/components/tasks/panel/TaskPanelProvider.tsx");
   assert.match(provider, /export function LocalTaskPanel\([\s\S]*?<TaskPanel key="local" taskId=\{itemId\} screen="today" initialWidth=\{width\} initialAuto=\{auto\} onWidthSaved=\{saveWidth\} layout="inline" local=\{local\} \/>/);
-  assert.match(provider, /export function LocalTaskPanel\([\s\S]*?const saveWidth = useCallback\(\(next: number, nextAuto\?: boolean\) => \{\s*setWidth\(next\);\s*setAuto\(Boolean\(nextAuto\)\);\s*\}, \[\]\);/, "the sample's width stays in page memory");
+  assert.match(provider, /export function LocalTaskPanel\([\s\S]*?const saveWidth = useCallback\(\(next: number, nextAuto\?: boolean\) => saveSample\(\{ width: next, auto: Boolean\(nextAuto\) \}\), \[saveSample\]\);/, "the sample's width stays in page memory (the provider's, fix round b2)");
+  assert.doesNotMatch(provider, /document\.cookie|localStorage|sessionStorage/, "the provider writes no cookie or storage for it");
   assert.match(provider, /export function InlineTaskPanel\(\) \{[\s\S]*?const taskId = taskIdFromParams\(params, pathname\);[\s\S]*?if \(!panelDocksInPage\(pathname\)\) return null;\s*if \(!taskId\) return null;/, "the preview's inline panel resolves the task exactly as the host does (none on the sample)");
 });
 
@@ -1439,6 +1440,137 @@ await test("Slice B fix round b2: the fixed panel (/) adds no listener or observ
   const effect = frame.match(/\/\/ Beside the preview's week the list on screen changes[\s\S]*?\n  \}, \[inline\]\);/)?.[0] ?? "";
   assert.ok(effect, "the inline panel re-reads the order when the list on screen changes");
   assert.match(effect, /^[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*useEffect\(\(\) => \{\s*if \(!inline\) return;/, "inline only");
+});
+
+/** Components under the hook model with their own hooks each (an instance is a mounted component; drop it to unmount). */
+function hookRuntime() {
+  let dirty = false;
+  let current = null;
+  const values = new Map();
+  const same = (a, b) => a && b && a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+  const slot = () => [current.hooks, current.cursor++];
+  const react = {
+    createContext(init) {
+      const ctx = { init };
+      ctx.Provider = { ctx };
+      return ctx;
+    },
+    useContext: (ctx) => (values.has(ctx) ? values.get(ctx) : ctx.init),
+    useState(initial) {
+      const [hooks, i] = slot();
+      if (!(i in hooks)) hooks[i] = typeof initial === "function" ? initial() : initial;
+      return [hooks[i], (value) => {
+        const next = typeof value === "function" ? value(hooks[i]) : value;
+        if (!Object.is(next, hooks[i])) {
+          hooks[i] = next;
+          dirty = true;
+        }
+      }];
+    },
+    useRef(initial) {
+      const [hooks, i] = slot();
+      if (!(i in hooks)) hooks[i] = { current: initial };
+      return hooks[i];
+    },
+    useCallback(fn, deps) {
+      const [hooks, i] = slot();
+      if (!hooks[i] || !same(hooks[i].deps, deps)) hooks[i] = { value: fn, deps };
+      return hooks[i].value;
+    },
+    useMemo(fn, deps) {
+      const [hooks, i] = slot();
+      if (!hooks[i] || !same(hooks[i].deps, deps)) hooks[i] = { value: fn(), deps };
+      return hooks[i].value;
+    },
+    useEffect(fn, deps) {
+      const [hooks, i] = slot();
+      const instance = current;
+      if (!hooks[i] || !same(hooks[i].deps, deps)) {
+        const old = hooks[i];
+        hooks[i] = { deps };
+        instance.pending.push(() => {
+          old?.cleanup?.();
+          hooks[i].cleanup = fn();
+        });
+      }
+    },
+    Suspense: "Suspense",
+  };
+  const mount = (component, props) => {
+    const instance = { hooks: [], pending: [], cursor: 0, tree: null };
+    instance.render = () => {
+      current = instance;
+      instance.cursor = 0;
+      instance.tree = component(props);
+      current = null;
+      while (instance.pending.length) instance.pending.shift()();
+      return instance.tree;
+    };
+    instance.render();
+    return instance;
+  };
+  return { react, values, mount, takeDirty: () => [dirty, (dirty = false)][0] };
+}
+
+await test("Slice B fix round b2: the sample panel keeps a picked width when it is closed and opened again (page memory, no cookie)", () => {
+  const transpile = (s) => ts.transpileModule(s, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const rules = { exports: {} };
+  vm.runInNewContext(transpile(read("src/lib/task-panel.ts")), { exports: rules.exports, module: rules, require: createRequire(import.meta.url), URLSearchParams });
+  const rt = hookRuntime();
+  const mod = { exports: {} };
+  const cookies = [];
+  const jsx = (type, props) => ({ type, props });
+  vm.runInNewContext(transpile(read("src/components/tasks/panel/TaskPanelProvider.tsx")), {
+    exports: mod.exports,
+    module: mod,
+    document: { addEventListener() {}, removeEventListener() {}, set cookie(v) { cookies.push(v); } },
+    window: { setTimeout: () => 0, clearTimeout() {}, location: { pathname: "/preview/today", search: "?sample=1", hash: "" } },
+    require(name) {
+      if (name === "react") return rt.react;
+      if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
+      if (name === "next/navigation") return { useRouter: () => ({ refresh() {}, push() {} }), usePathname: () => "/preview/today", useSearchParams: () => new URLSearchParams("sample=1") };
+      if (name.endsWith("/TaskPanel")) return { TaskPanel: "TaskPanel" };
+      if (name === "@/lib/task-panel") return rules.exports;
+      return {};
+    },
+  });
+  const find = (node, test) => {
+    if (!node || typeof node !== "object") return null;
+    if (Array.isArray(node)) return node.map((child) => find(child, test)).find(Boolean) ?? null;
+    if (test(node)) return node;
+    return find(node.props?.children, test);
+  };
+  for (const [stored, picks, expected] of [
+    [540, [[420, false]], { width: 420, auto: false }],
+    [500, [[500, false]], { width: 500, auto: false }],
+    [500, [[620, false], [500, true]], { width: 500, auto: true }],
+  ]) {
+    const provider = rt.mount(mod.exports.TaskPanelProvider, { widths: { today: stored, tasks: 660, other: 560 }, children: null });
+    // The provider's widths context, given to what renders under it (as React does).
+    const provide = () => {
+      for (const node of [provider.tree, provider.tree.props.children]) if (node?.type?.ctx) rt.values.set(node.type.ctx, node.props.value);
+    };
+    provide();
+    const widthsCtx = provider.tree.props.children.type.ctx;
+    const before = rt.values.get(widthsCtx);
+    const open = () => find(rt.mount(mod.exports.LocalTaskPanel, { itemId: "s-export", local: {} }).tree, (n) => n.type === "TaskPanel").props;
+    let panel = open();
+    for (const [width, auto] of picks) {
+      panel.onWidthSaved(width, auto);
+      if (rt.takeDirty()) provider.render();
+      provide();
+      panel = open(); // the sample re-renders (or the panel was closed): read what it is given now
+    }
+    // Closed (the LocalTaskPanel unmounts with the panel) and opened again on another card: a fresh mount.
+    const reopened = open();
+    const label = `stored ${stored}, picked ${JSON.stringify(picks)}`;
+    assert.equal(reopened.initialWidth, expected.width, `${label}: opened again at the picked width (0c380e7: back to ${stored})`);
+    assert.equal(reopened.initialAuto, expected.auto, `${label}: and on the automatic share only if that was picked`);
+    const after = rt.values.get(widthsCtx);
+    assert.deepEqual(after.known, before.known, `${label}: the real panel's remembered widths are untouched`);
+    assert.equal(after.inlineAuto, before.inlineAuto, `${label}: and so is the real panel's automatic share`);
+  }
+  assert.deepEqual(cookies, [], "no cookie is written");
 });
 
 await test("Slice B follow-ups: Undo stays in reach, the Start date's Clear says so, Move due date sits on one line", async () => {

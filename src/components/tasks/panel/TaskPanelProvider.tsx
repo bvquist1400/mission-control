@@ -64,6 +64,9 @@ const PanelWidthsContext = createContext<{
   save: (screen: keyof PanelWidths, width: number, auto?: boolean) => void;
   /** The panel beside the Today preview's week is on its automatic width (37% of the row), not a picked one. */
   inlineAuto: boolean;
+  /** The sample week's own width, once one is picked there (page memory only, never a cookie). */
+  sample: { width: number; auto: boolean } | null;
+  saveSample: (sample: { width: number; auto: boolean }) => void;
 } | null>(null);
 
 export function useTaskPanel(): TaskPanelContextValue {
@@ -261,7 +264,13 @@ export function TaskPanelProvider({ widths, children }: { widths: PanelWidths; c
     setKnownWidths((current) => ({ ...current, [screen]: width }));
     if (screen === "today") setInlineAuto(auto ?? inlineWidthStartsAuto(width, "today"));
   }, []);
-  const widthsValue = useMemo(() => ({ known: knownWidths, save: saveKnownWidth, inlineAuto }), [knownWidths, saveKnownWidth, inlineAuto]);
+  // The sample week's panel saves nothing, but a width picked there lasts while the app stays loaded (closed and
+  // opened again, another scope), as the real panel's does. Kept apart from the real widths.
+  const [sampleWidth, setSampleWidth] = useState<{ width: number; auto: boolean } | null>(null);
+  const widthsValue = useMemo(
+    () => ({ known: knownWidths, save: saveKnownWidth, inlineAuto, sample: sampleWidth, saveSample: setSampleWidth }),
+    [knownWidths, saveKnownWidth, inlineAuto, sampleWidth]
+  );
 
   return (
     <TaskPanelContext.Provider value={value}>
@@ -331,13 +340,11 @@ export function InlineTaskPanel() {
  * and no save (the real editor body is never mounted; see LocalPanel).
  */
 export function LocalTaskPanel({ itemId, local }: { itemId: string; local: LocalPanel }) {
-  const { known, inlineAuto } = usePanelWidths();
-  // The sample saves nothing, its width included: resizing lasts until the page is left.
-  const [width, setWidth] = useState(known.today);
-  const [auto, setAuto] = useState(inlineAuto);
-  const saveWidth = useCallback((next: number, nextAuto?: boolean) => {
-    setWidth(next);
-    setAuto(Boolean(nextAuto));
-  }, []);
+  const { known, inlineAuto, sample, saveSample } = usePanelWidths();
+  // The sample saves nothing, its width included: a width picked here is held by the provider (page memory), so it
+  // survives the panel closing and opening again, until the app is reloaded.
+  const width = sample ? sample.width : known.today;
+  const auto = sample ? sample.auto : inlineAuto;
+  const saveWidth = useCallback((next: number, nextAuto?: boolean) => saveSample({ width: next, auto: Boolean(nextAuto) }), [saveSample]);
   return <TaskPanel key="local" taskId={itemId} screen="today" initialWidth={width} initialAuto={auto} onWidthSaved={saveWidth} layout="inline" local={local} />;
 }
