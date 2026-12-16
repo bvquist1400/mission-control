@@ -120,11 +120,13 @@ export function TaskPanel({
   onWidthSaved,
   layout = "fixed",
   local,
+  initialAuto = false,
 }: {
   taskId: string;
   screen: PanelScreen;
   initialWidth: number;
-  onWidthSaved: (width: number) => void;
+  /** `auto`: the panel beside the preview's week is back on its automatic width (double-click). */
+  onWidthSaved: (width: number, auto?: boolean) => void;
   /**
    * "fixed" (every page): docked to the window's right edge, the page narrows beside it.
    * "inline" (the Today preview, Slice B): drawn in the page beside the week; nothing else reflows.
@@ -132,6 +134,8 @@ export function TaskPanel({
   layout?: "fixed" | "inline";
   /** The sample week's panel: its own state and body (see LocalPanel). */
   local?: LocalPanel;
+  /** Inline: start on the automatic width (37% of the row) rather than `initialWidth`. */
+  initialAuto?: boolean;
 }) {
   const shared = useTaskPanel();
   const { getOpenContext } = shared;
@@ -142,6 +146,9 @@ export function TaskPanel({
   const pathname = usePathname() ?? "/";
   const searchParams = useSearchParams();
   const [width, setWidth] = useState(initialWidth);
+  // Beside the preview's week: on the automatic width (37% of the row) until a width is picked. Kept apart from
+  // the number, so a picked width equal to the default (500) is still a picked width.
+  const [autoWidth, setAutoWidth] = useState(inline && initialAuto);
   const [dragging, setDragging] = useState(false);
   // Opened by a click here: slide in and take focus. In the first HTML (a link, a reload): neither.
   const [animate] = useState(openedHere);
@@ -236,10 +243,11 @@ export function TaskPanel({
   }, [inline, rowWidth]);
 
   const saveWidth = useCallback(
-    (next: number) => {
+    (next: number, auto = false) => {
       // The sample week saves nothing, its panel width included.
       if (!local) document.cookie = panelCookie(screen, next);
-      onWidthSaved(next);
+      setAutoWidth(auto);
+      onWidthSaved(next, auto);
     },
     [screen, onWidthSaved, local]
   );
@@ -350,6 +358,11 @@ export function TaskPanel({
       document.documentElement.classList.add("tp-resizing");
       let frame = 0;
       let latest = shownWidth();
+      // From the automatic width: the drag starts at the width shown, no jump.
+      if (inline) {
+        setWidth(latest);
+        setAutoWidth(false);
+      }
       // Beside the preview's week the panel's right edge is the row's, not the window's.
       const rightEdge = inline ? panelRef.current?.getBoundingClientRect().right ?? window.innerWidth : window.innerWidth;
       const row = inline ? rowWidth() : 0;
@@ -380,10 +393,10 @@ export function TaskPanel({
   );
 
   const resetWidth = useCallback(() => {
-    // Inline, the default width means the reference's share again (inlinePanelCssWidth).
+    // Inline, back to the automatic width: the reference's share of the row (inlinePanelCssWidth).
     const next = inline ? PANEL_DEFAULT_WIDTH[screen] : clampPanelWidth(PANEL_DEFAULT_WIDTH[screen], window.innerWidth);
     setWidth(next);
-    saveWidth(next);
+    saveWidth(next, inline);
   }, [screen, saveWidth, inline]);
 
   const onGripKey = useCallback(
@@ -414,7 +427,7 @@ export function TaskPanel({
       {inline ? (
         // Beside the preview's week: the page lays the panel out itself (nothing to pad). Its width is a share
         // of the row (37% until a width is picked, at most 55%), also from the first paint. Numbers only.
-        <style dangerouslySetInnerHTML={{ __html: `@media (min-width:${PANEL_DOCK_MIN_WINDOW}px){.tp-panel[data-layout="inline"]{width:${inlinePanelCssWidth(width, screen)} !important}}` }} />
+        <style dangerouslySetInnerHTML={{ __html: `@media (min-width:${PANEL_DOCK_MIN_WINDOW}px){.tp-panel[data-layout="inline"]{width:${inlinePanelCssWidth(autoWidth ? null : width)} !important}}` }} />
       ) : (
         <style
           // The id is a validated uuid; the width a clamped number.

@@ -17,6 +17,7 @@ import {
   LEGACY_EXPAND_PARAM,
   TASK_PARAM,
   hrefWithTask,
+  inlineWidthStartsAuto,
   panelCloseMode,
   panelDocksInPage,
   panelScreenForPath,
@@ -58,7 +59,12 @@ interface TaskPanelContextValue {
 const TaskPanelContext = createContext<TaskPanelContextValue | null>(null);
 
 /** The remembered widths (from the cookies the server read; a resize updates them), shared by the host and a panel a page draws itself. */
-const PanelWidthsContext = createContext<{ known: PanelWidths; save: (screen: keyof PanelWidths, width: number) => void } | null>(null);
+const PanelWidthsContext = createContext<{
+  known: PanelWidths;
+  save: (screen: keyof PanelWidths, width: number, auto?: boolean) => void;
+  /** The panel beside the Today preview's week is on its automatic width (37% of the row), not a picked one. */
+  inlineAuto: boolean;
+} | null>(null);
 
 export function useTaskPanel(): TaskPanelContextValue {
   const ctx = useContext(TaskPanelContext);
@@ -248,8 +254,14 @@ export function TaskPanelProvider({ widths, children }: { widths: PanelWidths; c
   // Widths start from the cookies the server read; a resize updates them here too,
   // because the layout's props don't re-render on client navigation.
   const [knownWidths, setKnownWidths] = useState<PanelWidths>(widths);
-  const saveKnownWidth = useCallback((screen: keyof PanelWidths, width: number) => setKnownWidths((current) => ({ ...current, [screen]: width })), []);
-  const widthsValue = useMemo(() => ({ known: knownWidths, save: saveKnownWidth }), [knownWidths, saveKnownWidth]);
+  // The preview's panel beside the week says itself whether it went back to its automatic width; a save from
+  // Today's own panel (the same remembered width) is read as on a fresh page.
+  const [inlineAuto, setInlineAuto] = useState(() => inlineWidthStartsAuto(widths.today, "today"));
+  const saveKnownWidth = useCallback((screen: keyof PanelWidths, width: number, auto?: boolean) => {
+    setKnownWidths((current) => ({ ...current, [screen]: width }));
+    if (screen === "today") setInlineAuto(auto ?? inlineWidthStartsAuto(width, "today"));
+  }, []);
+  const widthsValue = useMemo(() => ({ known: knownWidths, save: saveKnownWidth, inlineAuto }), [knownWidths, saveKnownWidth, inlineAuto]);
 
   return (
     <TaskPanelContext.Provider value={value}>
@@ -306,11 +318,11 @@ export function InlineTaskPanel() {
   const pathname = usePathname() ?? "/";
   const taskId = taskIdFromParams(params, pathname);
   const screen = panelScreenForPath(pathname);
-  const { known, save } = usePanelWidths();
-  const saveWidth = useCallback((width: number) => save(screen, width), [save, screen]);
+  const { known, save, inlineAuto } = usePanelWidths();
+  const saveWidth = useCallback((width: number, auto?: boolean) => save(screen, width, Boolean(auto)), [save, screen]);
   if (!panelDocksInPage(pathname)) return null;
   if (!taskId) return null;
-  return <TaskPanel key={screen} taskId={taskId} screen={screen} initialWidth={known[screen]} onWidthSaved={saveWidth} layout="inline" />;
+  return <TaskPanel key={screen} taskId={taskId} screen={screen} initialWidth={known[screen]} initialAuto={inlineAuto} onWidthSaved={saveWidth} layout="inline" />;
 }
 
 /**
@@ -319,8 +331,13 @@ export function InlineTaskPanel() {
  * and no save (the real editor body is never mounted; see LocalPanel).
  */
 export function LocalTaskPanel({ itemId, local }: { itemId: string; local: LocalPanel }) {
-  const { known } = usePanelWidths();
+  const { known, inlineAuto } = usePanelWidths();
   // The sample saves nothing, its width included: resizing lasts until the page is left.
   const [width, setWidth] = useState(known.today);
-  return <TaskPanel key="local" taskId={itemId} screen="today" initialWidth={width} onWidthSaved={setWidth} layout="inline" local={local} />;
+  const [auto, setAuto] = useState(inlineAuto);
+  const saveWidth = useCallback((next: number, nextAuto?: boolean) => {
+    setWidth(next);
+    setAuto(Boolean(nextAuto));
+  }, []);
+  return <TaskPanel key="local" taskId={itemId} screen="today" initialWidth={width} initialAuto={auto} onWidthSaved={saveWidth} layout="inline" local={local} />;
 }

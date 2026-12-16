@@ -123,15 +123,27 @@ export const INLINE_PANEL_DEFAULT_SHARE = 0.37;
 export const INLINE_PANEL_MIN_WIDTH = 340;
 
 /**
- * CSS width of the panel beside the preview's week. The screen's default
- * width means "never picked": the reference's 37% of the row (at least
- * 340 px). A picked width is used as is, never more than 55% of the row.
+ * CSS width of the panel beside the preview's week. `null` is its automatic
+ * width: the reference's 37% of the row (at least 340 px), until a width is
+ * picked. A picked width is used as is (Today's default 500 px included;
+ * Slice B fix round 1), never more than 55% of the row.
  */
-export function inlinePanelCssWidth(width: number, screen: PanelScreen): string {
-  if (!Number.isFinite(width) || Math.round(width) === PANEL_DEFAULT_WIDTH[screen]) {
+export function inlinePanelCssWidth(width: number | null): string {
+  if (width === null || !Number.isFinite(width)) {
     return `max(${INLINE_PANEL_MIN_WIDTH}px, ${Math.round(INLINE_PANEL_DEFAULT_SHARE * 100)}%)`;
   }
   return `min(${Math.round(Math.max(INLINE_PANEL_MIN_WIDTH, width))}px, ${Math.round(INLINE_PANEL_MAX_SHARE * 100)}%)`;
+}
+
+/**
+ * Whether a remembered width starts the panel beside the week on its
+ * automatic width. Only a fresh page asks: the cookie is shared with Today's
+ * board, where 500 px is the default, so a stored 500 can't tell "never
+ * picked" from a picked 500. Within the page the choice is kept apart from
+ * any number (TaskPanelProvider's `inlineAuto`).
+ */
+export function inlineWidthStartsAuto(width: number, screen: PanelScreen): boolean {
+  return !Number.isFinite(width) || Math.round(width) === PANEL_DEFAULT_WIDTH[screen];
 }
 
 /** The least height the panel beside the week keeps (its header and a few lines, even in a very short window). */

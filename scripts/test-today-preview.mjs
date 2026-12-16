@@ -1037,7 +1037,8 @@ await test("Slice B: the sample never mounts a real task; its panel is the share
   assert.match(frame, /if \(!local\) document\.cookie = panelCookie\(screen, next\);/, "a sample resize saves nothing");
   assert.match(frame, /data-task-panel=\{local \? undefined : taskId\}/, "no real task id on the sample's panel");
   const provider = read("src/components/tasks/panel/TaskPanelProvider.tsx");
-  assert.match(provider, /export function LocalTaskPanel\([\s\S]*?<TaskPanel key="local" taskId=\{itemId\} screen="today" initialWidth=\{width\} onWidthSaved=\{setWidth\} layout="inline" local=\{local\} \/>/);
+  assert.match(provider, /export function LocalTaskPanel\([\s\S]*?<TaskPanel key="local" taskId=\{itemId\} screen="today" initialWidth=\{width\} initialAuto=\{auto\} onWidthSaved=\{saveWidth\} layout="inline" local=\{local\} \/>/);
+  assert.match(provider, /export function LocalTaskPanel\([\s\S]*?const saveWidth = useCallback\(\(next: number, nextAuto\?: boolean\) => \{\s*setWidth\(next\);\s*setAuto\(Boolean\(nextAuto\)\);\s*\}, \[\]\);/, "the sample's width stays in page memory");
   assert.match(provider, /export function InlineTaskPanel\(\) \{[\s\S]*?const taskId = taskIdFromParams\(params, pathname\);[\s\S]*?if \(!panelDocksInPage\(pathname\)\) return null;\s*if \(!taskId\) return null;/, "the preview's inline panel resolves the task exactly as the host does (none on the sample)");
 });
 
@@ -1070,15 +1071,15 @@ await test("Slice B: the panel sits beside the preview's week (never over it), 3
   assert.equal(t.panelDocksInPage("/preview/today/"), true);
   for (const other of ["/", "/backlog", "/portfolio", "/preview", "/preview/todayx"]) assert.equal(t.panelDocksInPage(other), false, `${other}: the shell's fixed panel as before`);
   assert.equal(t.panelScreenForPath("/preview/today"), "today", "the preview remembers Today's width");
-  assert.equal(t.inlinePanelCssWidth(t.PANEL_DEFAULT_WIDTH.today, "today"), "max(340px, 37%)", "never picked: the reference's 37%");
-  assert.equal(t.inlinePanelCssWidth(600, "today"), "min(600px, 55%)", "picked: that width, never over 55% of the row");
-  assert.equal(t.inlinePanelCssWidth(200, "today"), "min(340px, 55%)", "and never under 340 px");
+  assert.equal(t.inlinePanelCssWidth(null), "max(340px, 37%)", "never picked (automatic): the reference's 37%");
+  assert.equal(t.inlinePanelCssWidth(600), "min(600px, 55%)", "picked: that width, never over 55% of the row");
+  assert.equal(t.inlinePanelCssWidth(200), "min(340px, 55%)", "and never under 340 px");
   assert.equal(t.clampInlinePanelWidth(900, 1000), 550);
   assert.equal(t.clampInlinePanelWidth(100, 1000), 340);
   assert.equal(t.clampInlinePanelWidth(420, 1000), 420);
   assert.equal(t.inlinePanelMaxWidth(500), 340, "a narrow row still allows the minimum");
   const frame = read("src/components/tasks/panel/TaskPanel.tsx");
-  assert.match(frame, /\{inline \? \([\s\S]{0,260}<style dangerouslySetInnerHTML=\{\{ __html: `@media \(min-width:\$\{PANEL_DOCK_MIN_WINDOW\}px\)\{\.tp-panel\[data-layout="inline"\]\{width:\$\{inlinePanelCssWidth\(width, screen\)\} !important\}\}` \}\} \/>\s*\) : \(\s*<style/, "inline: only the panel's own width, no page padding or outline (the page lays the panel out itself)");
+  assert.match(frame, /\{inline \? \([\s\S]{0,260}<style dangerouslySetInnerHTML=\{\{ __html: `@media \(min-width:\$\{PANEL_DOCK_MIN_WINDOW\}px\)\{\.tp-panel\[data-layout="inline"\]\{width:\$\{inlinePanelCssWidth\(autoWidth \? null : width\)\} !important\}\}` \}\} \/>\s*\) : \(\s*<style/, "inline: only the panel's own width, no page padding or outline (the page lays the panel out itself)");
   const css = read(`${previewDir}/today-preview.css`).replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /\.btp-layout\[data-panel\]\s*\{[^}]*display:\s*flex;/, "board and panel side by side");
   assert.match(css, /\.btp \.tp-panel\[data-layout="inline"\]\s*\{[^}]*position:\s*sticky;/, "the panel scrolls with the page, then sticks");
@@ -1113,6 +1114,38 @@ await test("Slice B fix 1: the panel's header never slides under the top bar, an
   assert.match(frame, /const height = inlinePanelHeight\(\{ viewport: window\.innerHeight, top: panel\.getBoundingClientRect\(\)\.top, stickyTop, room, below \}\);/);
   assert.match(frame, /panel\.style\.maxHeight = "0px";\s*panel\.style\.overflow = "hidden";\s*const rect = row\.getBoundingClientRect\(\);\s*room = rect\.height;/, "room is the row measured without the panel");
   assert.doesNotMatch(frame, /window\.innerHeight - top - 12/, "no longer grows with the scroll");
+});
+
+await test("Slice B fix 3: a picked width of exactly 500 px is a picked width; the automatic share is its own state", () => {
+  const t = need(TP, "task-panel");
+  // bd28d5a: inlinePanelCssWidth(500) meant "never picked", so a drag or [ / ] landing on 500 snapped to 37% (Codex P3,
+  // Fable 4: at 1490 px the 37% share is 540, [ lands on 500, which showed 540 again: [ never narrowed).
+  // (The second argument is bd28d5a's signature, so the fail-before run exercises its "never picked" rule; it is ignored now.)
+  assert.equal(t.inlinePanelCssWidth(t.PANEL_DEFAULT_WIDTH.today, "today"), "min(500px, 55%)", "500 picked is 500");
+  assert.equal(t.inlinePanelCssWidth(null), "max(340px, 37%)", "the automatic share is null, not a number");
+  const row = 1460; // a 1490 px window
+  const share = Math.round(row * t.INLINE_PANEL_DEFAULT_SHARE);
+  let shown = share;
+  const seen = [shown];
+  for (let i = 0; i < 6; i += 1) {
+    const picked = t.clampInlinePanelWidth(t.nudgePanelWidth(shown, "[", Number.POSITIVE_INFINITY), row);
+    const css = t.inlinePanelCssWidth(picked, "today");
+    shown = Number(css.match(/min\((\d+)px/)[1]);
+    seen.push(shown);
+  }
+  assert.deepEqual(seen, [540, 500, 460, 420, 380, 360, 360], "each [ narrows the panel until the keys' limit, through 500");
+  assert.equal(t.inlineWidthStartsAuto(t.PANEL_DEFAULT_WIDTH.today, "today"), true, "a fresh page with no width picked (or Today's default) starts automatic");
+  assert.equal(t.inlineWidthStartsAuto(620, "today"), false, "a width picked on Today is used");
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  assert.match(frame, /const \[autoWidth, setAutoWidth\] = useState\(inline && initialAuto\);/, "the panel keeps 'automatic' apart from its width");
+  assert.match(frame, /setAutoWidth\(auto\);\s*onWidthSaved\(next, auto\);/, "every save says whether it is automatic (only the double-click is)");
+  assert.match(frame, /setWidth\(next\);\s*saveWidth\(next, inline\);\s*\}, \[screen, saveWidth, inline\]\);/, "double-click: back to automatic beside the week");
+  assert.match(frame, /if \(inline\) \{\s*setWidth\(latest\);\s*setAutoWidth\(false\);\s*\}/, "a drag starts from the width shown");
+  const provider = read("src/components/tasks/panel/TaskPanelProvider.tsx");
+  assert.match(provider, /const \[inlineAuto, setInlineAuto\] = useState\(\(\) => inlineWidthStartsAuto\(widths\.today, "today"\)\);/, "the page remembers it while open and closed again");
+  assert.match(provider, /if \(screen === "today"\) setInlineAuto\(auto \?\? inlineWidthStartsAuto\(width, "today"\)\);/, "Today's own panel keeps the old reading of its saves");
+  assert.match(provider, /initialAuto=\{inlineAuto\} onWidthSaved=\{saveWidth\} layout="inline" \/>/);
+  assert.match(provider, /<TaskPanel key=\{screen\} taskId=\{taskId\} screen=\{screen\} initialWidth=\{known\[screen\]\} onWidthSaved=\{saveWidth\} \/>/, "the fixed panel's host is unchanged");
 });
 
 await test("Slice B follow-ups: Undo stays in reach, the Start date's Clear says so, Move due date sits on one line", async () => {
