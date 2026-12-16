@@ -44,6 +44,7 @@
     "test:today-board": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-today-board.mjs",
     "test:today-past-weeks": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-today-past-weeks.mjs",
     "test:today-v2": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-today-v2.mjs",
+    "test:today-preview": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-today-preview.mjs",
     "test:tasks-list": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-tasks-list.mjs",
     "test:task-fields": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-task-fields.mjs",
     "test:launch-metrics-apple-setup": "node --test scripts/test-launch-metrics-apple-setup.mjs",

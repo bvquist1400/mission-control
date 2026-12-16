@@ -5,6 +5,7 @@ import { Markdown } from "@/components/markdown/Markdown";
 import { Button } from "@/components/ui/Button";
 import { StatusSelector } from "@/components/ui/StatusSelector";
 import { TaskMetaEditor } from "@/components/tasks/TaskMetaEditor";
+import { ExplicitDueFact } from "@/components/tasks/panel/ExplicitDueFact";
 import { TaskOwnerSection } from "@/components/tasks/TaskOwnerSection";
 import { TaskNotesPanel } from "@/components/tasks/TaskNotesPanel";
 import { ChecklistSection } from "@/components/tasks/ChecklistSection";
@@ -21,6 +22,7 @@ import { buildTaskPageView } from "@/lib/task-page";
 import { formatShortDate } from "@/lib/portfolio";
 import { localDateInputToEndOfDayIso, timestampToLocalDateInputValue } from "@/components/utils/dates";
 import type { CommitmentSummary, TaskComment, TaskUpdatePayload, TaskWithImplementation } from "@/types/database";
+import type { DeadlineMode } from "@/lib/explicit-due";
 
 function Section({ title, aside, children, id }: { title: string; aside?: ReactNode; children: ReactNode; id?: string }) {
   return (
@@ -85,10 +87,16 @@ export const TaskPanelBody = memo(function TaskPanelBody({
   taskId,
   headingRef,
   onClose,
+  deadlineMode = "inline",
 }: {
   taskId: string;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onClose: () => void;
+  /**
+   * "explicit" on the Today preview (baseline-redesign-v2 Slice A): the deadline is read-only
+   * until "Move due date"; everywhere else the usual inline box ("inline").
+   */
+  deadlineMode?: DeadlineMode;
 }) {
   const panel = useTaskPanel();
   const { getSeed, getSeedList, loadCommitments, emitUpdated, emitDeleted, emitDatesChanged, markChanged, openTask } = panel;
@@ -305,11 +313,19 @@ export const TaskPanelBody = memo(function TaskPanelBody({
         </div>
         <div>
           <span>Due</span>
-          <DueFact
-            task={task}
-            disabled={busy}
-            onSave={(value) => void save({ due_at: value ? localDateInputToEndOfDayIso(value) : null })}
-          />
+          {deadlineMode === "explicit" ? (
+            <ExplicitDueFact
+              task={task}
+              disabled={busy}
+              onSave={(value) => void save({ due_at: value ? localDateInputToEndOfDayIso(value) : null })}
+            />
+          ) : (
+            <DueFact
+              task={task}
+              disabled={busy}
+              onSave={(value) => void save({ due_at: value ? localDateInputToEndOfDayIso(value) : null })}
+            />
+          )}
         </div>
         <div>
           <span>Owner</span>
@@ -358,6 +374,7 @@ export const TaskPanelBody = memo(function TaskPanelBody({
           onUpdate={handleMetaUpdate}
           onReplaceTask={(updated) => onTaskUpdated(updated.id, updated as unknown as TaskUpdatePayload)}
           blocks={detail.blocks}
+          lockDue={deadlineMode === "explicit"}
         />
         <div className="tp-danger">
           <span>Deleting a task can&apos;t be undone.</span>

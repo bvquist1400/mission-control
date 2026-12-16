@@ -69,6 +69,11 @@ interface TaskMetaEditorProps {
   onReplaceTask: (task: TaskWithImplementation) => void;
   /** Tasks that wait on this one, for the "N tasks will follow" line under Due Date (cascade S2). */
   blocks?: TaskBlocksLink[] | null;
+  /**
+   * The Today preview (baseline-redesign-v2 Slice A): Due is read-only here; the deadline moves only
+   * through "Move due date" at the top of the panel. Off everywhere else.
+   */
+  lockDue?: boolean;
 }
 
 function isGeneratedRecurringInstance(task: TaskWithImplementation): boolean {
@@ -110,7 +115,7 @@ function getDayOfMonthFromDate(value: string): number {
   return Number.parseInt(normalized.slice(-2), 10);
 }
 
-export function TaskMetaEditor({ task, isSaving, onUpdate, onReplaceTask, blocks = null }: TaskMetaEditorProps) {
+export function TaskMetaEditor({ task, isSaving, onUpdate, onReplaceTask, blocks = null, lockDue = false }: TaskMetaEditorProps) {
   const { sprints, loading: sprintsLoading } = useSprints();
   const currentTags = task.tags ?? [];
   const generatedInstance = isGeneratedRecurringInstance(task);
@@ -654,11 +659,11 @@ export function TaskMetaEditor({ task, isSaving, onUpdate, onReplaceTask, blocks
                 event.currentTarget.blur();
               }
             }}
-            disabled={isMutating}
+            disabled={isMutating || lockDue}
             placeholder="YYYY-MM-DD or t+7"
             invalid={Boolean(dueDateResolution.error)}
             hintTone={dueDateResolution.error ? "danger" : "muted"}
-            hint={<>
+            hint={lockDue ? "Use Move due date at the top to change the deadline." : <>
               {dueDateResolution.error
                 ?? (dueLandsOn
                   ? <>Lands on <b className="font-semibold text-foreground">{dueLandsOn}</b>.</>

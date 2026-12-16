@@ -20,6 +20,7 @@ import { etDate, isPastDue } from "@/lib/task-range";
 import { buildRangeCardView, type RangeCardView } from "@/lib/task-range-view";
 import { progressRowsFor } from "@/lib/break-into-tasks";
 import { isTypingTarget, taskIdFromParams } from "@/lib/task-panel";
+import { previewHref } from "@/lib/today/today-preview";
 import type { TaskStatus } from "@/types/database";
 import {
   dayStrip,
@@ -1259,6 +1260,10 @@ export function WeekBoard({
             </span>
           </div>
         ) : null}
+        {/* The opt-in preview of the new Today (baseline-redesign-v2 Slice A). */}
+        <Link href={previewHref(mode)} className="tb-try">
+          Try the new Today
+        </Link>
       </div>
 
       {weekLoading ? (

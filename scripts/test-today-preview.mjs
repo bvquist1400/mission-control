@@ -1,0 +1,547 @@
+#!/usr/bin/env node
+// Baseline redesign v2, Slice A: the opt-in preview of the new Today at
+// /preview/today (and the labelled sample week at ?sample=1). Pins the pure
+// rules (column widths from the date, folding, one actionable home per task,
+// deadline labels, checklist ticks, the sample plan / Undo reducer, the
+// editor's explicit "Move due date" on the preview), that "Plan for" is never
+// bound to a due-date write, and that the current board and the CSS outside
+// the preview are left alone.
+// Offline (no database, network or browser). Run: npm run test:today-preview
+// TODAY_PREVIEW_TEST_ROOT=<checkout> runs it against another checkout (the fail-before run).
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { registerHooks } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+
+const root = path.resolve(process.env.TODAY_PREVIEW_TEST_ROOT || process.cwd());
+const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+const exists = (rel) => fs.existsSync(path.join(root, rel));
+const readIf = (rel) => (exists(rel) ? read(rel) : "");
+
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.startsWith("file:") && url.endsWith(".tsx")) {
+      const source = fs.readFileSync(fileURLToPath(url), "utf8");
+      const output = ts.transpileModule(source, {
+        compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, verbatimModuleSyntax: false },
+        fileName: fileURLToPath(url),
+      });
+      return { format: "module", source: output.outputText, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+let passed = 0;
+let failed = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`ok   ${name}`);
+  } catch (error) {
+    failed += 1;
+    console.log(`FAIL ${name}\n     ${String(error?.message ?? error).split("\n").slice(0, 6).join("\n     ")}`);
+  }
+}
+async function load(rel) {
+  if (!exists(rel)) {
+    console.log(`(${rel} does not exist)`);
+    return null;
+  }
+  try {
+    return await import(pathToFileURL(path.join(root, rel)).href);
+  } catch (error) {
+    console.log(`(${rel} did not load: ${String(error?.message ?? error).split("\n")[0]})`);
+    return null;
+  }
+}
+function need(mod, name) {
+  assert.ok(mod, `${name} exists and loads`);
+  return mod;
+}
+
+const P = await load("src/lib/today/today-preview.ts");
+const S = await load("src/lib/today/today-preview-sample.ts");
+const X = await load("src/lib/explicit-due.ts");
+const board = await load("src/lib/today/today-board.ts");
+const CardMod = await load("src/components/today-preview/PreviewCard.tsx");
+const DueMod = await load("src/components/tasks/panel/ExplicitDueFact.tsx");
+const { createElement: h } = await import("react");
+const { renderToStaticMarkup } = await import("react-dom/server");
+
+// Tuesday 15 Dec 2026, 9:05 AM ET. The week runs Mon 14 – Sun 20 Dec.
+const NOW = new Date("2026-12-15T14:05:00.000Z");
+const TODAY = "2026-12-15";
+const WEEK = "2026-12-14";
+const endOf = (date) => need(board, "today-board").dueAtForBoardDay(date);
+const task = (id, extra = {}) => ({ id, title: id, status: "Planned", due_at: endOf(TODAY), start_at: null, tags: [], project: null, priority_score: 50, ...extra });
+const inWeek = (t) => {
+  const due = t.due_at ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(t.due_at)) : null;
+  return Boolean(due && due >= WEEK && due <= "2026-12-20");
+};
+
+// ── 1. Way in and out ──────────────────────────────────────────────────
+
+await test("the preview lives at /preview/today; the sample week at ?sample=1", () => {
+  const p = need(P, "today-preview");
+  assert.equal(p.TODAY_PREVIEW_PATH, "/preview/today");
+  assert.equal(p.isTodayPreviewPath("/preview/today"), true);
+  assert.equal(p.isTodayPreviewPath("/preview/today/"), true);
+  assert.equal(p.isTodayPreviewPath("/preview/today?sample=1"), true);
+  assert.equal(p.isTodayPreviewPath("/"), false);
+  assert.equal(p.isTodayPreviewPath("/preview/todayx"), false);
+  assert.equal(p.isSampleRequest("1"), true);
+  assert.equal(p.isSampleRequest(["1"]), true);
+  assert.equal(p.isSampleRequest(["1", "1"]), false);
+  assert.equal(p.isSampleRequest("true"), false);
+  assert.equal(p.isSampleRequest(undefined), false);
+});
+
+await test("back to the current board and into the preview keep the scope", () => {
+  const p = need(P, "today-preview");
+  assert.equal(p.currentBoardHref("work"), "/");
+  assert.equal(p.currentBoardHref("personal"), "/?mode=personal");
+  assert.equal(p.currentBoardHref("all"), "/?mode=all");
+  assert.equal(p.previewHref("work"), "/preview/today");
+  assert.equal(p.previewHref("all"), "/preview/today?mode=all");
+  assert.equal(p.previewHref("work", true), "/preview/today?sample=1");
+});
+
+await test("the Work selector is the board's own scope (?mode, default work) and keeps the sample flag", () => {
+  const p = need(P, "today-preview");
+  const options = p.previewScopeOptions("?sample=1&task=0d127adc-0000-4000-8000-000000000001");
+  assert.deepEqual(options.map((o) => o.label), ["Work", "Personal", "All"]);
+  assert.deepEqual(options.map((o) => o.href), ["/preview/today?sample=1", "/preview/today?sample=1&mode=personal", "/preview/today?sample=1&mode=all"]);
+  assert.equal(options.find((o) => o.active).value, "work");
+  assert.equal(p.previewScopeOptions("mode=personal").find((o) => o.active).value, "personal");
+  assert.equal(p.previewScopeOptions("mode=bogus").find((o) => o.active).value, "work", "an unknown scope is the default, as on /");
+});
+
+await test("words: serif date, week picker, day labels", () => {
+  const p = need(P, "today-preview");
+  assert.equal(p.heroDateLabel("2026-12-15"), "Tuesday, December 15");
+  assert.equal(p.heroDateLabel("2027-01-01"), "Friday, January 1");
+  assert.equal(p.weekPickerLabel("2026-12-14"), "Dec 14 – 20");
+  assert.equal(p.weekPickerLabel("2026-11-30"), "Nov 30 – Dec 6");
+  assert.equal(p.weekPickerLabel("2026-12-28"), "Dec 28 – Jan 3");
+  assert.equal(p.previewDayLabel("2026-12-16"), "Wed 16");
+  assert.equal(p.previewLongDayLabel("2026-12-16"), "Wednesday 16");
+});
+
+// ── 2. Column widths from the date ─────────────────────────────────────
+
+await test("column widths come from the date: the reference's Tuesday is .79 / 1.25 / 1 / 1 / 1", () => {
+  const p = need(P, "today-preview");
+  assert.deepEqual(p.previewWeights(WEEK, "2026-12-15"), [0.79, 1.25, 1, 1, 1]);
+  assert.deepEqual(p.previewWeights(WEEK, "2026-12-14"), [1.25, 1, 1, 1, 1], "Monday");
+  assert.deepEqual(p.previewWeights(WEEK, "2026-12-17"), [0.79, 0.79, 0.79, 1.25, 1], "Thursday");
+  assert.deepEqual(p.previewWeights(WEEK, "2026-12-18"), [0.79, 0.79, 0.79, 0.79, 1.25], "Friday");
+  assert.deepEqual(p.previewWeights(WEEK, "2026-12-19"), [0.79, 0.79, 0.79, 0.79, 0.79], "Saturday: every weekday is behind");
+  assert.deepEqual(p.previewWeights("2026-12-07", "2026-12-15"), [1, 1, 1, 1, 1], "a past week is even");
+  assert.deepEqual(p.previewWeights("2026-12-21", "2026-12-15"), [1, 1, 1, 1, 1], "a later week is even");
+  assert.equal(p.previewGridTracks(WEEK, "2026-12-15"), "minmax(0,0.79fr) minmax(0,1.25fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)");
+});
+
+await test("day heads: Today on today, n open only when something is open", () => {
+  const p = need(P, "today-preview");
+  assert.deepEqual(p.previewColumnHead("2026-12-15", TODAY, 3), { date: "2026-12-15", tense: "today", heading: "Today", day: 15, openText: "3 open" });
+  assert.deepEqual(p.previewColumnHead("2026-12-14", TODAY, 0), { date: "2026-12-14", tense: "past", heading: "Mon", day: 14, openText: null });
+  assert.equal(p.previewColumnHead("2026-12-16", TODAY, 2).heading, "Wed");
+});
+
+// ── 3. Folding ─────────────────────────────────────────────────────────
+
+await test("earlier done work folds to 'n done' and expands; today's and later days' never fold", () => {
+  const p = need(P, "today-preview");
+  assert.deepEqual(p.doneFold("past", 2, false), { kind: "folded", count: 2, text: "2 done" });
+  assert.deepEqual(p.doneFold("past", 2, true), { kind: "shown", count: 2, canFold: true });
+  assert.deepEqual(p.doneFold("past", 0, false), { kind: "none" });
+  assert.deepEqual(p.doneFold("today", 1, false), { kind: "shown", count: 1, canFold: false });
+  assert.deepEqual(p.doneFold("future", 1, false), { kind: "shown", count: 1, canFold: false });
+});
+
+// ── 4. One actionable home per task ────────────────────────────────────
+
+await test("an overdue task has one actionable entry (Overdue) plus a faded copy on its day; never a card", () => {
+  const p = need(P, "today-preview");
+  const tasks = [
+    task("late-mon", { due_at: endOf("2026-12-14") }),
+    task("late-last-week", { due_at: endOf("2026-12-09") }),
+    task("today", { due_at: endOf(TODAY) }),
+    task("wed", { due_at: endOf("2026-12-16") }),
+    task("waits", { status: "Blocked/Waiting", due_at: endOf("2026-12-16") }),
+    task("range", { start_at: endOf("2026-12-14"), due_at: endOf("2026-12-17") }),
+    task("weekend-range", { start_at: endOf("2026-12-19"), due_at: endOf("2026-12-20") }),
+    task("sat", { due_at: endOf("2026-12-19") }),
+  ];
+  const done = [task("done-mon", { status: "Done", finished_at: "2026-12-14T15:00:00.000Z", due_at: endOf("2026-12-16") })];
+  const model = p.previewWeekModel({ tasks, waiting: [], done, weekStart: WEEK, todayDate: TODAY, now: NOW, isInWeek: inWeek });
+  assert.deepEqual(model.overdue.map((t) => t.id), ["late-last-week", "late-mon"], "oldest first");
+  assert.deepEqual(model.waiting.map((t) => t.id), ["waits"]);
+  const byDay = Object.fromEntries(model.days.map((day) => [day.date, day]));
+  assert.deepEqual(byDay["2026-12-14"].late.map((t) => t.id), ["late-mon"], "faded copy on Monday");
+  assert.equal(model.days.flatMap((day) => day.late).some((t) => t.id === "late-last-week"), false, "no copy outside the shown week");
+  assert.deepEqual(byDay[TODAY].open.map((t) => t.id), ["today"]);
+  assert.deepEqual(byDay["2026-12-16"].open.map((t) => t.id), ["wed"], "the waiting task is not on its day");
+  assert.deepEqual(byDay["2026-12-14"].done.map((t) => t.id), ["done-mon"], "done on the day it was finished");
+  assert.deepEqual(model.lane.map((item) => item.task.id), ["range"]);
+  assert.deepEqual(byDay["2026-12-16"].running.map((t) => t.id), ["range"]);
+  assert.deepEqual(byDay["2026-12-19"].running.map((t) => t.id), ["weekend-range"]);
+  assert.deepEqual(byDay["2026-12-19"].open.map((t) => t.id), ["sat"]);
+  const counts = p.actionableCounts(model);
+  for (const [id, count] of counts) assert.equal(count, 1, `${id} is actionable once`);
+  assert.deepEqual([...counts.keys()].sort(), ["late-last-week", "late-mon", "range", "sat", "today", "waits", "wed", "weekend-range"].sort());
+});
+
+await test("a waiting task stays in Waiting even when the board read carries it too; a reopened task is not also a done line", () => {
+  const p = need(P, "today-preview");
+  const waitingRow = task("w", { status: "Blocked/Waiting", due_at: endOf("2026-12-14") });
+  const reopened = task("again", { due_at: endOf("2026-12-17") });
+  const model = p.previewWeekModel({
+    tasks: [waitingRow, reopened],
+    waiting: [waitingRow],
+    done: [{ ...reopened, status: "Done", finished_at: "2026-12-14T15:00:00.000Z" }],
+    weekStart: WEEK,
+    todayDate: TODAY,
+    now: NOW,
+    isInWeek: inWeek,
+  });
+  assert.deepEqual(model.waiting.map((t) => t.id), ["w"]);
+  assert.deepEqual(model.overdue, [], "a waiting task is never Overdue");
+  assert.equal(model.days.some((day) => day.late.length > 0), false, "and leaves no late copy");
+  assert.equal(model.days.some((day) => day.done.some((t) => t.id === "again")), false);
+});
+
+// ── 5. Deadline labels ─────────────────────────────────────────────────
+
+await test("a deadline label shows only when it adds something", () => {
+  const p = need(P, "today-preview");
+  const at = (date, hhmm) => {
+    // 14:00 ET in December = 19:00Z
+    const [hh, mm] = hhmm.split(":").map(Number);
+    return new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10)), hh + 5, mm)).toISOString();
+  };
+  const label = (columnDate, dueAt, extra = {}) => p.deadlineLabel({ columnDate, dueAt, todayDate: TODAY, now: NOW, ...extra });
+  assert.equal(label(TODAY, endOf(TODAY)), null, "due at the end of the card's own day: nothing");
+  assert.deepEqual(label(TODAY, endOf("2026-12-17")), { text: "Due Thu", tone: "normal" }, "planned before the deadline");
+  assert.deepEqual(label(TODAY, at("2026-12-17", "14:00")), { text: "Due Thu 2 PM", tone: "normal" });
+  assert.deepEqual(label(TODAY, at(TODAY, "14:00")), { text: "Due 2 PM", tone: "normal" }, "timed today");
+  assert.deepEqual(label(TODAY, at(TODAY, "08:00")), { text: "Late · was due 8 AM", tone: "late" }, "passed earlier today");
+  assert.deepEqual(label("2026-12-14", endOf("2026-12-14")), { text: "Late · was due Mon", tone: "late" });
+  assert.deepEqual(label(TODAY, endOf("2026-11-30")), { text: "Late · was due Nov 30", tone: "late" });
+  assert.deepEqual(label(TODAY, endOf("2026-12-28")), { text: "Due Dec 28", tone: "normal" }, "more than a week out");
+  assert.deepEqual(label(TODAY, endOf(TODAY), { done: true }), { text: "Done", tone: "done" });
+  assert.equal(label(TODAY, null), null, "no deadline, no label");
+});
+
+// ── 6. Checklist ticks ─────────────────────────────────────────────────
+
+await test("ticks and counts only when a checklist really exists", () => {
+  const p = need(P, "today-preview");
+  assert.equal(p.progressTicks(null), null);
+  assert.equal(p.progressTicks([]), null, "no checklist, no ticks (no invented progress)");
+  assert.deepEqual(p.progressTicks([{ is_done: false }, { is_done: true }, { is_done: false }]), { ticks: [true, false, false], text: "1/3", label: "1 of 3 checklist items done" });
+  const long = Array.from({ length: 20 }, (_, i) => ({ is_done: i < 10 }));
+  const ticks = p.progressTicks(long);
+  assert.equal(ticks.ticks.length, 8, "a long checklist draws 8 ticks");
+  assert.equal(ticks.ticks.filter(Boolean).length, 4, "in proportion");
+  assert.equal(ticks.text, "10/20");
+});
+
+await test("the meeting line: under way or next, and how many more", () => {
+  const p = need(P, "today-preview");
+  const ev = (title, start, end) => ({ title, start, end });
+  const events = [ev("B", "2026-12-15T18:00:00Z", "2026-12-15T19:00:00Z"), ev("A", "2026-12-15T15:30:00Z", "2026-12-15T16:00:00Z"), ev("Early", "2026-12-15T13:00:00Z", "2026-12-15T13:30:00Z")];
+  const line = p.meetingLine(events, NOW.getTime());
+  assert.equal(line.next.title, "A");
+  assert.equal(line.now, false);
+  assert.equal(line.more, 1);
+  assert.equal(line.total, 3);
+  assert.equal(p.meetingLine(events, Date.parse("2026-12-15T15:40:00Z")).now, true);
+  assert.equal(p.meetingLine(events, Date.parse("2026-12-15T23:00:00Z")).next, null);
+});
+
+// ── 7. The sample week: plan / Undo ────────────────────────────────────
+
+await test("sample: plan Tue → Wed keeps Due Thu, moves nothing downstream, Undo restores", () => {
+  const s = need(S, "today-preview-sample");
+  const start = s.initialSampleState();
+  const before = JSON.stringify(start.tasks);
+  const exportTask = start.tasks.find((t) => t.id === "s-export");
+  assert.equal(s.sampleDayOf(exportTask), "2026-12-15");
+  assert.equal(exportTask.due, "2026-12-17");
+  const after = s.sampleReducer(start, { type: "plan", id: "s-export", date: "2026-12-16" });
+  const moved = after.tasks.find((t) => t.id === "s-export");
+  assert.equal(s.sampleDayOf(moved), "2026-12-16", "now on Wednesday");
+  assert.equal(moved.due, "2026-12-17", "still due Thursday");
+  assert.equal(after.message, "Planned for Wed 16 · Due Thu 17");
+  for (const t of after.tasks) {
+    const was = start.tasks.find((x) => x.id === t.id);
+    assert.equal(t.due, was.due, `${t.id}'s deadline is untouched`);
+    if (t.id !== "s-export") assert.deepEqual(t, was, `${t.id} is untouched`);
+  }
+  const downstream = after.tasks.find((t) => t.after === "s-export");
+  assert.ok(downstream, "the fixture has a task that waits on it");
+  assert.equal(downstream.due, "2026-12-18");
+  assert.equal(JSON.stringify(start.tasks), before, "the reducer never mutates");
+  const undone = s.sampleReducer(after, { type: "undo" });
+  assert.equal(JSON.stringify(undone.tasks), before, "Undo restores the week exactly");
+  assert.equal(undone.message, null);
+  assert.equal(undone.undo, null);
+});
+
+await test("sample: a plan past the deadline, into the past, or on a done / waiting / overdue task is refused and changes nothing", () => {
+  const s = need(S, "today-preview-sample");
+  const start = s.initialSampleState();
+  for (const [id, date, pattern] of [
+    ["s-export", "2026-12-18", /deadline \(Thu 17\)/],
+    ["s-export", "2026-12-14", /from today/],
+    ["s-agenda", "2026-12-16", /done task/],
+    ["s-roster", "2026-12-16", /waiting/],
+    ["s-access", "2026-12-15", /overdue/i],
+  ]) {
+    const next = s.sampleReducer(start, { type: "plan", id, date });
+    assert.equal(JSON.stringify(next.tasks), JSON.stringify(start.tasks), `${id} → ${date} changes nothing`);
+    assert.match(next.message, pattern);
+    assert.equal(next.undo, null);
+  }
+});
+
+await test("sample: no action can write a deadline", () => {
+  const s = need(S, "today-preview-sample");
+  let state = s.initialSampleState();
+  const dues = JSON.stringify(state.tasks.map((t) => [t.id, t.due]));
+  for (const action of [
+    { type: "plan", id: "s-export", date: "2026-12-17" },
+    { type: "toggleDone", id: "s-dates" },
+    { type: "toggleStep", id: "s-form", index: 3 },
+    { type: "toggleDone", id: "s-dates" },
+    { type: "plan", id: "s-update", date: "2026-12-18" },
+    { type: "undo" },
+    { type: "dismiss" },
+  ]) {
+    state = s.sampleReducer(state, action);
+    assert.equal(JSON.stringify(state.tasks.map((t) => [t.id, t.due])), dues, `${action.type} leaves every deadline`);
+  }
+  const src = read("src/lib/today/today-preview-sample.ts");
+  assert.doesNotMatch(src, /\bdue:\s*action\./, "no action's value becomes a due");
+  assert.doesNotMatch(src, /fetch\(|localStorage|sessionStorage|document\.cookie/, "client-side only, nothing saved");
+});
+
+await test("sample: done / reopen and checklist ticks, each with Undo; reset", () => {
+  const s = need(S, "today-preview-sample");
+  const start = s.initialSampleState();
+  const done = s.sampleReducer(start, { type: "toggleDone", id: "s-dates" });
+  assert.equal(done.tasks.find((t) => t.id === "s-dates").done, "2026-12-15");
+  assert.ok(done.undo);
+  assert.equal(s.sampleReducer(done, { type: "undo" }).tasks.find((t) => t.id === "s-dates").done, null);
+  const reopened = s.sampleReducer(start, { type: "toggleDone", id: "s-agenda" });
+  assert.equal(reopened.tasks.find((t) => t.id === "s-agenda").done, null);
+  const ticked = s.sampleReducer(start, { type: "toggleStep", id: "s-export", index: 1 });
+  assert.deepEqual(ticked.tasks.find((t) => t.id === "s-export").steps.map((x) => x.done), [true, true, false]);
+  assert.equal(s.sampleReducer(start, { type: "toggleDone", id: "s-roster" }), start, "a waiting task has no circle");
+  assert.equal(JSON.stringify(s.sampleReducer(ticked, { type: "reset" }).tasks), JSON.stringify(start.tasks));
+});
+
+await test("sample: the fixture reproduces the reference's week shape (Overdue 1, Waiting 2, Tue 3 open + 1 done, Mon 2 done)", () => {
+  const s = need(S, "today-preview-sample");
+  const tasks = s.sampleTasks().filter((t) => s.sampleInScope(t, "work"));
+  assert.equal(tasks.filter((t) => s.isLate(t)).length, 1);
+  assert.equal(tasks.filter((t) => t.waiting).length, 2);
+  const on = (date) => tasks.filter((t) => !t.waiting && !s.isLate(t) && s.sampleDayOf(t) === date);
+  assert.equal(on("2026-12-15").filter(s.isOpen).length, 3);
+  assert.equal(on("2026-12-15").filter((t) => t.done).length, 1);
+  assert.equal(on("2026-12-14").filter((t) => t.done).length, 2);
+  assert.equal(s.SAMPLE_TODAY, "2026-12-15");
+  assert.equal(s.SAMPLE_WEEK_START, "2026-12-14");
+  assert.equal(s.leadText(tasks.find((t) => t.id === "s-export")), "2 days before the deadline");
+});
+
+// ── 8. "Plan for" is never a due-date write ────────────────────────────
+
+const previewDir = "src/components/today-preview";
+const previewFiles = exists(previewDir) ? fs.readdirSync(path.join(root, previewDir)).filter((f) => /\.(tsx?|css)$/.test(f)).map((f) => `${previewDir}/${f}`) : [];
+
+await test("no preview component can reach the due-date path (cascade, Move to…, board day moves)", () => {
+  assert.ok(previewFiles.length >= 4, "the preview's components exist");
+  for (const file of previewFiles) {
+    const src = read(file);
+    assert.doesNotMatch(src, /useDateCascade|DateCascadeProvider|changeDueDate|dueAtForBoardDay|moveUpdates|moveToChoices|MoveToMenu|updateTaskWithUndo|updateTask\(/, `${file} has no due-date write`);
+    assert.doesNotMatch(src, /due_at\s*:/, `${file} never builds a due_at update`);
+    assert.doesNotMatch(src, /method:\s*["'](PATCH|POST|PUT|DELETE)["']/, `${file} sends no write of its own`);
+  }
+});
+
+await test("'Plan for' and dragging exist only in the sample week; the real preview has neither", () => {
+  const real = readIf(`${previewDir}/TodayPreview.tsx`);
+  assert.ok(real, "TodayPreview.tsx exists");
+  assert.doesNotMatch(real, /Plan for|draggable|onDragStart|onDrop|planDrag|plan=\{/, "real records: no planning, no drag");
+  for (const file of previewFiles) {
+    if (/Sample/.test(file)) continue;
+    assert.doesNotMatch(read(file).replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, ""), /"Plan for"|>Plan for</, `${file} has no Plan for control`);
+  }
+  const sample = readIf(`${previewDir}/SampleToday.tsx`) + readIf(`${previewDir}/SampleTaskSheet.tsx`);
+  assert.match(sample, /Plan for/, "the sample week has Plan for");
+  assert.match(sample, /type: "plan"/, "and it dispatches to the local reducer");
+  assert.doesNotMatch(sample, /fetch\(|useTaskMutation|useTaskPanel|localStorage|document\.cookie/, "the sample week never touches the network or real tasks");
+});
+
+await test("a card is draggable only when the sample hands it a plan handler", () => {
+  const mod = need(CardMod, "PreviewCard");
+  const item = { id: "t1", title: "Check the export", project: { name: "Reports", swatch: "#96592A" }, label: { text: "Due Thu", tone: "normal" }, ticks: { ticks: [true, false, false], text: "1/3", label: "1 of 3 checklist items done" }, done: false, canComplete: true, open: false };
+  const real = renderToStaticMarkup(h(mod.PreviewCard, { item, onOpen: () => {}, onToggleDone: () => {} }));
+  assert.doesNotMatch(real, /draggable="true"/);
+  assert.match(real, /aria-label="Complete Check the export"/);
+  assert.match(real, /Reports/);
+  assert.match(real, /Due Thu/);
+  assert.match(real, /1\/3/);
+  assert.match(real, /data-task-open="t1"/, "the panel's ↑ / ↓ can walk it");
+  const sample = renderToStaticMarkup(h(mod.PreviewCard, { item, onOpen: () => {}, onToggleDone: () => {}, plan: { onDragStart: () => {}, onDragEnd: () => {} } }));
+  assert.match(sample, /draggable="true"/);
+  const bare = renderToStaticMarkup(h(mod.PreviewCard, { item: { ...item, ticks: null, label: null }, onOpen: () => {} }));
+  assert.doesNotMatch(bare, /btp-ticks/, "no checklist, no ticks");
+  assert.doesNotMatch(bare, /btp-label/, "no label when it adds nothing");
+  const done = renderToStaticMarkup(h(mod.PreviewCard, { item: { ...item, done: true, canComplete: false }, onOpen: () => {} }));
+  assert.doesNotMatch(done, /<button[^>]*class="btp-check/, "a real done card's circle is a mark, not a button (reopen lives in the editor)");
+});
+
+// ── 9. The editor's deadline on the preview: explicit Move due date ────
+
+await test("the editor on the preview shows the deadline read-only; blur and Enter never save; only Move due date's confirm does", () => {
+  const x = need(X, "explicit-due");
+  assert.equal(x.panelDeadlineMode("/preview/today"), "explicit");
+  assert.equal(x.panelDeadlineMode("/"), "inline", "the current board's editor is unchanged");
+  assert.equal(x.panelDeadlineMode("/backlog"), "inline");
+  let step = x.explicitDueStep(x.EXPLICIT_DUE_CLOSED, { type: "blur" });
+  assert.equal(step.save, null);
+  step = x.explicitDueStep(x.EXPLICIT_DUE_CLOSED, { type: "enter" });
+  assert.equal(step.save, null);
+  step = x.explicitDueStep(x.EXPLICIT_DUE_CLOSED, { type: "change", value: "2026-12-18" });
+  assert.equal(step.state.editing, false, "typing needs Move due date first");
+  step = x.explicitDueStep(x.EXPLICIT_DUE_CLOSED, { type: "open", saved: "2026-12-17" });
+  assert.deepEqual(step.state, { editing: true, draft: "2026-12-17" });
+  step = x.explicitDueStep(step.state, { type: "change", value: "2026-12-18" });
+  for (const type of ["blur", "enter"]) {
+    const again = x.explicitDueStep(step.state, { type });
+    assert.equal(again.save, null, `${type} with a changed date writes nothing`);
+    assert.deepEqual(again.state, step.state, `${type} keeps the draft open`);
+  }
+  assert.equal(x.explicitDueStep(step.state, { type: "escape" }).save, null);
+  assert.equal(x.explicitDueStep(step.state, { type: "cancel" }).state.editing, false);
+  assert.equal(x.explicitDueStep(step.state, { type: "confirm", saved: "2026-12-17" }).save, "2026-12-18", "only the confirm saves");
+  assert.equal(x.explicitDueStep({ editing: true, draft: "2026-12-17" }, { type: "confirm", saved: "2026-12-17" }).save, null, "the same date saves nothing");
+});
+
+await test("the explicit Due control renders read-only, and its input never saves on blur or Enter", () => {
+  const mod = need(DueMod, "ExplicitDueFact");
+  const html = renderToStaticMarkup(h(mod.ExplicitDueFact, { task: { id: "t", due_at: endOf("2026-12-17") }, disabled: false, onSave: () => {} }));
+  assert.doesNotMatch(html, /<input/, "no date box until Move due date is picked");
+  assert.match(html, /Move due date/);
+  assert.match(html, /Dec 17|12\/17|2026-12-17/);
+  const src = read("src/components/tasks/panel/ExplicitDueFact.tsx");
+  assert.match(src, /explicitDueStep/);
+  assert.doesNotMatch(src, /onBlur=\{[^}]*onSave/, "blur never calls onSave");
+  const saves = src.match(/onSave\(/g) ?? [];
+  assert.equal(saves.length, 1, "one save call");
+  assert.match(src, /type: "confirm"[\s\S]{0,200}onSave\(/, "and it follows the confirm");
+});
+
+await test("the panel picks the mode from the page; the current board's inline Due box is exactly as before", () => {
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  assert.match(frame, /deadlineMode=\{panelDeadlineMode\(pathname\)\}/);
+  const body = read("src/components/tasks/panel/TaskPanelBody.tsx");
+  assert.match(body, /deadlineMode === "explicit" \? \(\s*<ExplicitDueFact/);
+  // The original box: saves on blur or Enter, through the same save (the cascade).
+  assert.match(body, /function DueFact\(\{ task, disabled, onSave \}[\s\S]*?onBlur=\{commit\}[\s\S]*?if \(event\.key === "Enter"\) \{\s*event\.preventDefault\(\);\s*commit\(\);/);
+  assert.match(body, /deadlineMode = "inline"/, "inline is the default");
+  // Both controls save through the one path (detail.updateTask → the date cascade).
+  const saves = body.match(/onSave=\{\(value\) => void save\(\{ due_at: value \? localDateInputToEndOfDayIso\(value\) : null \}\)\}/g) ?? [];
+  assert.equal(saves.length, 2, "the explicit Move due date saves exactly like the inline box");
+  const meta = read("src/components/tasks/TaskMetaEditor.tsx");
+  assert.match(meta, /lockDue\?: boolean/);
+  assert.match(body, /<TaskMetaEditor[\s\S]*?lockDue=\{deadlineMode === "explicit"\}/, "All fields' Due is locked on the preview too");
+  assert.match(meta, /disabled=\{isMutating \|\| lockDue\}/);
+});
+
+// ── 10. The current board and everything outside the preview ───────────
+
+await test("the preview route reads through the same query layer as / (ET day boundaries) and needs sign-in", () => {
+  const page = read("src/app/preview/today/page.tsx");
+  assert.match(page, /redirect\("\/login"\)/);
+  assert.match(page, /normalizeTaskScope\(/);
+  assert.match(page, /isSampleRequest\(/);
+  const section = read(`${previewDir}/TodayPreviewSection.tsx`);
+  for (const q of ["queryWeeklyBoardTasks", "queryWaitingSummary", "queryWeekDoneTasks", "queryTodayCalendar", "queryNeedsReviewCount"]) {
+    assert.match(section, new RegExp(`${q}\\(`), q);
+  }
+  assert.match(section, /from "@\/lib\/today\/queries"/);
+  assert.match(section, /DEFAULT_WORKDAY_CONFIG\.timezone/);
+});
+
+await test("the current board gets one quiet link in, the preview a link back", () => {
+  const weekBoard = read("src/components/today/sections/WeekBoard.tsx");
+  assert.match(weekBoard, /href=\{previewHref\(mode\)\}[\s\S]{0,120}Try the new Today/);
+  const all = previewFiles.map(read).join("\n");
+  assert.match(all, /Back to the current board/);
+  assert.match(all, /currentBoardHref\(/);
+  const shell = read("src/components/layout/AppShell.tsx");
+  assert.match(shell, /"\/preview\/today"/, "full width under the bar, like the v5 pages");
+});
+
+await test("the top bar keeps its usual header everywhere but the preview", () => {
+  const bar = read("src/components/layout/TopBar.tsx");
+  assert.match(bar, /isTodayPreviewPath\(pathname\) \? \(/);
+  assert.match(bar, /<header className="bar-surface sticky top-0 z-30 bg-bar pt-\[env\(safe-area-inset-top\)\] text-bar-ink">/, "the usual bar is still there");
+  assert.match(bar, /<TabBar pathname=\{pathname\} \/>/, "phone tabs on every page, the preview too");
+  assert.match(bar, /<UniversalSearchPalette/);
+  assert.match(bar, /<ShortcutsDialog/);
+  const head = read(`${previewDir}/PreviewHead.tsx`);
+  for (const piece of [/Daily brief/, /Add task/, /aria-label="Space"/, /onOpenSearch/, /<AccountMenu/, /PRIMARY_NAV/, /MORE_NAV/, /Back to the current board/]) assert.match(head, piece, String(piece));
+});
+
+await test("preview CSS is scoped to the preview, follows the app's theme choice and uses the reference tokens", () => {
+  const css = read(`${previewDir}/today-preview.css`);
+  // `:where(.btp, .btp-head)` (zero-specificity resets) counts as scoped: fold it before splitting on commas.
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/:where\(\.btp, \.btp-head\)/g, ".btp");
+  const selectors = [];
+  // Top-level rules and rules inside @media / @container blocks.
+  const re = /([^{}@]+)\{[^{}]*\}/g;
+  let match;
+  while ((match = re.exec(stripped))) {
+    for (const sel of match[1].split(",")) {
+      const s = sel.trim();
+      if (!s || /^(from|to|\d+%)$/.test(s)) continue;
+      selectors.push(s);
+    }
+  }
+  assert.ok(selectors.length > 40);
+  for (const s of selectors) assert.match(s, /^\.btp/, `scoped: ${s}`);
+  assert.doesNotMatch(stripped, /color-scheme/, "never sets color-scheme (the app's System · Light · Dark owns it)");
+  assert.doesNotMatch(stripped, /prefers-color-scheme/, "never reads the OS directly");
+  for (const token of ["#f6f6f1", "#fffefa", "#193c40", "#195862", "#e1eeea", "#dce0d8", "#192326", "#243034", "#edf6ef", "#a4d5d9", "#253e43", "#3a4c50"]) {
+    assert.match(stripped, new RegExp(token, "i"), token);
+  }
+  assert.match(stripped, /Georgia/, "serif date");
+  assert.match(stripped, /@media \(prefers-reduced-motion: reduce\)/);
+});
+
+await test("the Nashville art is local: river, bridge, skyline and sun, no network", () => {
+  const art = read(`${previewDir}/NashvilleArt.tsx`);
+  assert.match(art, /<circle cx="205" cy="56" r="32" fill="#e8a065"/, "sun");
+  assert.match(art, /M226 85q60-51 123 0 59-51 121 0/, "bridge arches");
+  assert.match(art, /M0 87Q51 56 86 61/, "river bank");
+  assert.match(art, /M359 85V41h5V26/, "skyline tower");
+  assert.doesNotMatch(art, /https?:\/\//);
+});
+
+await test("no user-facing text in the preview names the AI product", () => {
+  for (const file of [...previewFiles, "src/lib/today/today-preview.ts", "src/lib/today/today-preview-sample.ts", "src/components/tasks/panel/ExplicitDueFact.tsx"]) {
+    assert.doesNotMatch(readIf(file), /Claude|Anthropic/, file);
+  }
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed > 0) process.exitCode = 1;

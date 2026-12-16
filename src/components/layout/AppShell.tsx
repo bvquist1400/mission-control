@@ -7,9 +7,10 @@ import type { PanelWidths } from "@/lib/task-panel";
 
 /**
  * Pages that keep their own full-width layout under the top bar: the v5 pages
- * (brief pages, the Portfolio and record pages). They draw their own column.
+ * (brief pages, the Portfolio and record pages), and the Today preview
+ * (baseline-redesign-v2 Slice A). They draw their own column.
  */
-const FULL_BLEED_PREFIXES = ["/briefs/", "/portfolio", "/r/"];
+const FULL_BLEED_PREFIXES = ["/briefs/", "/portfolio", "/r/", "/preview/today"];
 
 /** Signed-out pages: no top bar (its links would only bounce to sign-in). */
 const BARE_PREFIXES = ["/login"];

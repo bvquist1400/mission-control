@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useTaskPanel } from "@/components/tasks/panel/TaskPanelProvider";
 import { TaskPanelBody } from "@/components/tasks/panel/TaskPanelBody";
+import { panelDeadlineMode } from "@/lib/explicit-due";
 import {
   PANEL_DEFAULT_WIDTH,
   PANEL_DOCK_MIN_WINDOW,
@@ -297,7 +298,7 @@ export function TaskPanel({
           </button>
         </div>
 
-        <TaskPanelBody key={taskId} taskId={taskId} headingRef={headingRef} onClose={closeTask} />
+        <TaskPanelBody key={taskId} taskId={taskId} headingRef={headingRef} onClose={closeTask} deadlineMode={panelDeadlineMode(pathname)} />
 
         <div className="tp-keys mono" aria-hidden="true">
           <span><kbd>↑</kbd><kbd>↓</kbd> next task</span>

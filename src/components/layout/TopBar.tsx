@@ -12,6 +12,8 @@ import { BriefReadyButton, useTodayBrief } from "@/components/layout/BriefReadyB
 import { scopeSwitchFor } from "@/lib/scope-switch";
 import type { TodayBriefStatus } from "@/lib/briefs/button";
 import type { ThemePreference } from "@/lib/theme";
+import { isTodayPreviewPath } from "@/lib/today/today-preview";
+import { PreviewHead } from "@/components/today-preview/PreviewHead";
 
 function SearchGlyph({ className = "h-4 w-4" }: { className?: string }) {
   return (
@@ -345,6 +347,12 @@ export function TopBar({
 
   return (
     <>
+      {/* The Today preview (baseline-redesign-v2 Slice A) draws its own head; every other page keeps this bar. */}
+      {isTodayPreviewPath(pathname) ? (
+        <Suspense fallback={null}>
+          <PreviewHead userEmail={userEmail} theme={theme} brief={brief} onOpenSearch={openSearch} onOpenShortcuts={openShortcuts} />
+        </Suspense>
+      ) : (
       <header className="bar-surface sticky top-0 z-30 bg-bar pt-[env(safe-area-inset-top)] text-bar-ink">
         <div className="flex h-[52px] items-stretch px-4 sm:px-6 lg:h-14">
           <Link
@@ -415,6 +423,7 @@ export function TopBar({
           </div>
         </div>
       </header>
+      )}
 
       <Suspense fallback={null}>
         <ScopeSwitch placement="row" />

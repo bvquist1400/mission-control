@@ -478,6 +478,13 @@ await test("rendered: a Missed line and a Moved line are faded copies that only 
 // The whole board for the CURRENT week, as Today renders it (Thu 5 Nov 2026, 3 PM ET), compared with the
 // markup origin/main 5d7b223 renders for the same fixture (UPDATE_SNAPSHOT=1 rewrites it, only on purpose).
 const SNAPSHOT = "scripts/fixtures/today-current-week.snapshot.html";
+// baseline-redesign-v2 Slice A adds exactly one thing to the current board: a quiet link into the Today
+// preview. The snapshots stay origin/main's markup; the link is checked to be there once, then set aside.
+const TRY_LINK = '<a class="tb-try" href="/preview/today">Try the new Today</a>';
+function withoutTryLink(html) {
+  assert.equal(html.split(TRY_LINK).length - 1, 1, "the board carries the one link into the Today preview");
+  return html.replace(TRY_LINK, "");
+}
 async function renderCurrentWeek(extraDone = []) {
   const NOW_S4 = new Date("2026-11-05T20:00:00.000Z");
   const WeekBoardMod = need(await load("src/components/today/sections/WeekBoard.tsx"), "WeekBoard");
@@ -528,7 +535,7 @@ async function renderCurrentWeek(extraDone = []) {
 }
 
 await test("rendered: the current week's whole board is byte-for-byte what origin/main renders (done, late, lane, weekend, rail)", async () => {
-  const html = await renderCurrentWeek();
+  const html = withoutTryLink(await renderCurrentWeek());
   if (process.env.UPDATE_SNAPSHOT === "1") fs.writeFileSync(path.join(root, SNAPSHOT), html);
   assert.ok(html.includes("Late from Monday") && html.includes("Done today") && html.includes("Range this week"), "the fixture drew");
   assert.doesNotMatch(html, /data-copy=|data-history/, "no missed / moved lines on the current week");
@@ -687,7 +694,7 @@ await test("rendered: the current week puts done lines on the day finished (Tue 
     day(59, "Finished early", "2026-11-06", { status: "Done", finished_at: at("2026-11-03", "10:00") }),
     day(60, "Due last week, finished Wed", "2026-10-29", { status: "Done", finished_at: at("2026-11-04", "09:00") }),
   ];
-  const html = await renderCurrentWeek(extra);
+  const html = withoutTryLink(await renderCurrentWeek(extra));
   if (process.env.UPDATE_SNAPSHOT === "1") fs.writeFileSync(path.join(root, SNAPSHOT_FINISHED), html);
   // A day: from its header ("Open Tuesday 3 Nov as a list") to the next day's header.
   const column = (name) => {

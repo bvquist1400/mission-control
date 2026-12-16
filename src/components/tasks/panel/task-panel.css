@@ -561,3 +561,31 @@ html.tp-resizing .tp-reflow {
     opacity: 1;
   }
 }
+
+/* The Due fact on the Today preview (baseline-redesign-v2 Slice A): read-only until "Move due date". */
+.tp-due-explicit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.tp-due-explicit .tp-date {
+  flex: 1 1 120px;
+}
+.tp-due-move,
+.tp-due-cancel {
+  font: 500 12px/1.2 var(--font-mono);
+  color: var(--accent-text, var(--ink));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  padding: 2px 0;
+}
+.tp-due-cancel {
+  color: var(--ink-3);
+}
+@media (pointer: coarse) {
+  .tp-due-move,
+  .tp-due-cancel {
+    min-height: 44px;
+  }
+}
