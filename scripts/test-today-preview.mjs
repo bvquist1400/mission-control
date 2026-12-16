@@ -11,7 +11,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { registerHooks } from "node:module";
+import { createRequire, registerHooks } from "node:module";
+import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
@@ -1168,6 +1169,276 @@ await test("Slice B fix 5: on phones a long Waiting / Overdue note wraps below t
   assert.ok(narrow, "the narrow (phone) block");
   assert.match(narrow, /\.btp-row\s*\{\s*flex-wrap:\s*wrap;/, "a row may take a second line");
   assert.match(narrow, /\.btp-row > \.btp-title\s*\{\s*min-width:\s*min\(100%, 8rem\);/, "the title keeps at least 8rem, so a long note goes below (Fable finding 2: 7 px at 320)");
+});
+
+/**
+ * The production TaskPanel run under a small hook and DOM model (no browser): React's hooks in call order, effects
+ * after each render, refs attached as React attaches them, and timers, frames, window/document listeners and
+ * ResizeObservers held here and fired by the test. The page has the preview's board twice under one list name
+ * (week columns and grouped rows), one of them shown at a time; `wide` says which, as the container rule does.
+ * Codex's header-order probe (fix round b2), widened to every way the shown list changes with the same task open.
+ */
+function panelUnderModel({ layout = "inline", taskId = "f2", wide: wideAtStart = true, openedIn = "week" } = {}) {
+  const transpile = (s) => ts.transpileModule(s, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const rules = { exports: {} };
+  vm.runInNewContext(transpile(read("src/lib/task-panel.ts")), { exports: rules.exports, module: rules, require: createRequire(import.meta.url), URLSearchParams });
+  const m = { wide: wideAtStart, opened: null, cookie: "" };
+  const hooks = [];
+  const pending = [];
+  const timers = [];
+  const frames = [];
+  const winEvents = new Map();
+  const docEvents = new Map();
+  const observers = [];
+  let dirty = false;
+  let cursor = 0;
+  let tree = null;
+  const listen = (map, name, fn) => (map.get(name) ?? map.set(name, new Set()).get(name)).add(fn);
+  const same = (a, b) => a && b && a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+  const react = {
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in hooks)) hooks[i] = typeof initial === "function" ? initial() : initial;
+      return [hooks[i], (value) => {
+        const next = typeof value === "function" ? value(hooks[i]) : value;
+        if (!Object.is(next, hooks[i])) {
+          hooks[i] = next;
+          dirty = true;
+        }
+      }];
+    },
+    useRef(initial) {
+      const i = cursor++;
+      if (!(i in hooks)) hooks[i] = { current: initial };
+      return hooks[i];
+    },
+    useCallback(fn, deps) {
+      const i = cursor++;
+      if (!hooks[i] || !same(hooks[i].deps, deps)) hooks[i] = { fn, deps };
+      return hooks[i].fn;
+    },
+    useEffect(fn, deps) {
+      const i = cursor++;
+      if (!hooks[i] || !same(hooks[i].deps, deps)) {
+        const old = hooks[i];
+        hooks[i] = { deps };
+        pending.push(() => {
+          old?.cleanup?.();
+          hooks[i].cleanup = fn();
+        });
+      }
+    },
+  };
+  // The board: Monday, an earlier Done row (grouped rows only), Friday's two cards, then the weekend (grouped rows only).
+  const card = (id, copy) => ({ getAttribute: () => id, getClientRects: () => ((copy === "week") === m.wide ? [{}] : []), querySelector: () => ({ scrollIntoView() {} }) });
+  const weekCards = ["m1", "f1", "f2"].map((id) => card(id, "week"));
+  const miniCards = ["m1", "m-done", "f1", "f2", "sat", "sun"].map((id) => card(id, "mini"));
+  const list = (cards) => ({ getAttribute: () => "board", querySelectorAll: () => cards, querySelector: () => cards[0], getClientRects: () => [{}] });
+  const mini = list(miniCards);
+  const week = list(weekCards);
+  const scope = { querySelectorAll: (selector) => (selector === "[data-task-list]" ? [mini, week] : [...miniCards, ...weekCards]), querySelector: () => null };
+  const context = { list: openedIn === "week" ? week : mini, opener: null, scrollY: 0 };
+  const shared = { getOpenContext: () => context, openTask: (id) => (m.opened = id), closeTask() {}, openedHere: () => false };
+  const row = { children: [], getBoundingClientRect: () => ({ height: 1400, width: 1880, bottom: 1500, top: 100, right: 1900 }) };
+  const board = { getBoundingClientRect: () => ({ height: 1400, width: 1380 }) };
+  const panelElement = { style: { removeProperty() {} }, parentElement: row, getBoundingClientRect: () => ({ top: 100, width: 500, right: 1900, bottom: 1000 }), contains: () => false };
+  row.children = [board, panelElement];
+  const documentModel = {
+    body: scope,
+    activeElement: null,
+    documentElement: { scrollHeight: 1600, classList: { add() {}, remove() {} } },
+    contains: () => true,
+    querySelector: (selector) => (selector === ".tp-reflow" ? scope : null),
+    addEventListener: (name, fn) => listen(docEvents, name, fn),
+    removeEventListener: (name, fn) => docEvents.get(name)?.delete(fn),
+    set cookie(value) { m.cookie = value; },
+    get cookie() { return m.cookie; },
+  };
+  const windowModel = {
+    innerWidth: 1920,
+    innerHeight: 1080,
+    scrollY: 0,
+    addEventListener: (name, fn) => listen(winEvents, name, fn),
+    removeEventListener: (name, fn) => winEvents.get(name)?.delete(fn),
+    setTimeout: (fn) => timers.push(fn),
+    clearTimeout() {},
+    requestAnimationFrame: (fn) => frames.push(fn),
+    cancelAnimationFrame() {},
+    matchMedia: () => ({ matches: false }),
+    scrollTo() {},
+  };
+  class ResizeObserverModel {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = new Set();
+      observers.push(this);
+    }
+    observe(target) { this.targets.add(target); }
+    disconnect() { this.targets.clear(); }
+  }
+  const jsx = (type, props) => ({ type, props });
+  const mod = { exports: {} };
+  vm.runInNewContext(transpile(read("src/components/tasks/panel/TaskPanel.tsx")), {
+    exports: mod.exports,
+    module: mod,
+    document: documentModel,
+    window: windowModel,
+    getComputedStyle: () => ({ top: "70px", display: "block" }),
+    ResizeObserver: ResizeObserverModel,
+    HTMLElement: class {},
+    CSS: { escape: (x) => x },
+    require(name) {
+      if (name === "react") return react;
+      if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
+      if (name === "next/navigation") return { usePathname: () => "/preview/today", useSearchParams: () => new URLSearchParams() };
+      if (name.endsWith("/TaskPanelProvider")) return { useTaskPanel: () => shared };
+      if (name === "@/lib/task-panel") return rules.exports;
+      if (name === "@/lib/explicit-due") return { panelDeadlineMode: () => "explicit" };
+      return {};
+    },
+  });
+  const find = (node, test) => {
+    if (!node || typeof node !== "object") return null;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const found = find(child, test);
+        if (found) return found;
+      }
+      return null;
+    }
+    if (node.props && test(node.props)) return node;
+    return find(node.props?.children, test);
+  };
+  const props = { taskId, screen: "today", initialWidth: 500, initialAuto: true, onWidthSaved() {}, layout };
+  const render = () => {
+    do {
+      dirty = false;
+      cursor = 0;
+      tree = mod.exports.TaskPanel(props);
+      // As React commits: the panel's own element is attached before effects run.
+      const aside = find(tree, (p) => p.className === "tp-panel");
+      if (aside?.props.ref) aside.props.ref.current = panelElement;
+      while (pending.length) pending.shift()();
+    } while (dirty);
+  };
+  const settle = () => {
+    for (let round = 0; round < 5 && (frames.length || timers.length); round += 1) {
+      while (frames.length) frames.shift()();
+      render();
+      while (timers.length) timers.shift()();
+      render();
+    }
+  };
+  render();
+  settle();
+  const button = (label) => find(tree, (p) => p["aria-label"] === label).props;
+  const key = (k) => {
+    const event = { key: k, target: { tagName: "DIV", isContentEditable: false, closest: () => null }, preventDefault() {} };
+    for (const fn of docEvents.get("keydown") ?? []) fn(event);
+    render();
+  };
+  return {
+    m,
+    windowModel,
+    observers,
+    resizeListeners: () => winEvents.get("resize")?.size ?? 0,
+    settle,
+    nextDisabled: () => button("Next task").disabled,
+    prevDisabled: () => button("Previous task").disabled,
+    clickNext: () => button("Next task").onClick(),
+    key,
+    /** The window is resized and the board flips between the week and the grouped rows. */
+    resizeWindow(width, wide) {
+      windowModel.innerWidth = width;
+      m.wide = wide;
+      for (const fn of winEvents.get("resize") ?? []) fn();
+      settle();
+    },
+    /** Only the board resizes (no window resize, no width set here): what a ResizeObserver on the row sees. */
+    boardResized(wide) {
+      m.wide = wide;
+      for (const observer of observers) if (observer.targets.has(board)) observer.callback([{ target: board }]);
+      settle();
+    },
+    /** Drag the grip to a new width; the container flips as the board narrows. */
+    drag(toX, wide) {
+      const grip = find(tree, (p) => p.className === "tp-grip").props;
+      const gripListeners = new Map();
+      const target = { setPointerCapture() {}, addEventListener: (name, fn) => gripListeners.set(name, fn), removeEventListener: (name) => gripListeners.delete(name) };
+      grip.onPointerDown({ button: 0, preventDefault() {}, currentTarget: target, pointerId: 1 });
+      render();
+      gripListeners.get("pointermove")?.({ clientX: toX });
+      while (frames.length) frames.shift()();
+      render();
+      m.wide = wide;
+      gripListeners.get("pointerup")?.({});
+      render();
+      settle();
+    },
+  };
+}
+
+// 0c380e7: the header's order was read when the task changed (and once 400 ms later), so after the board flipped
+// between the week and the grouped rows the buttons kept the old list's ends while the arrow keys walked the new
+// one (Opus re-check finding 1, Codex Sol P2). One test per way the shown list changes with the same task open.
+await test("Slice B fix round b2: window 1920 → 1440 (week → grouped rows): the header's Next turns on and opens Saturday, as ↓ does", () => {
+  const a = panelUnderModel();
+  assert.equal(a.nextDisabled(), true, "control: in the wide week Friday's last card is the last shown, Next is off");
+  a.resizeWindow(1440, false);
+  assert.equal(a.nextDisabled(), false, "after the resize the grouped rows show Saturday next: the header's Next is on");
+  a.clickNext();
+  assert.equal(a.m.opened, "sat", "and clicking it opens Saturday");
+  const keys = panelUnderModel();
+  keys.resizeWindow(1440, false);
+  keys.key("ArrowDown");
+  assert.equal(keys.m.opened, "sat", "↓ and the header agree");
+});
+
+await test("Slice B fix round b2: window 1440 → 1920 (grouped rows → week): Friday's last card ends the list, the header's Next turns off", () => {
+  const b = panelUnderModel({ wide: false, openedIn: "mini" });
+  assert.equal(b.nextDisabled(), false, "control: in the grouped rows Saturday follows Friday");
+  b.resizeWindow(1920, true);
+  assert.equal(b.nextDisabled(), true, "after widening into the week Friday's last card is the last shown: Next is off");
+  b.clickNext();
+  b.key("ArrowDown");
+  assert.equal(b.m.opened, null, "neither the button nor ↓ goes anywhere");
+});
+
+await test("Slice B fix round b2: ] and [ change the panel's width and the board flips: the header follows both ways", () => {
+  const c = panelUnderModel();
+  c.m.wide = false;
+  for (let i = 0; i < 3; i += 1) c.key("]");
+  c.settle();
+  assert.equal(c.nextDisabled(), false, "after ] the header follows the grouped rows (no window resize)");
+  c.m.wide = true;
+  c.key("[");
+  c.settle();
+  assert.equal(c.nextDisabled(), true, "after [ the week is back and Friday's last card is the end again");
+});
+
+await test("Slice B fix round b2: a grip drag that turns the week into grouped rows turns the header's Next on", () => {
+  const d = panelUnderModel();
+  d.drag(1200, false);
+  assert.equal(d.nextDisabled(), false);
+});
+
+await test("Slice B fix round b2: the board's own resize (no window resize, no width picked) is enough, both ways", () => {
+  const e = panelUnderModel();
+  e.boardResized(false);
+  assert.equal(e.nextDisabled(), false, "grouped rows: Saturday next");
+  e.boardResized(true);
+  assert.equal(e.nextDisabled(), true, "week again: the end");
+  assert.equal(e.prevDisabled(), false, "Previous stays on (Friday's first card is before it either way)");
+});
+
+await test("Slice B fix round b2: the fixed panel (/) adds no listener or observer for the header order", () => {
+  const fixed = panelUnderModel({ layout: "fixed" });
+  assert.equal(fixed.resizeListeners(), 1, "one window resize listener, as at 0c380e7 (its maximum width)");
+  assert.equal(fixed.observers.length, 0, "no ResizeObserver");
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  const effect = frame.match(/\/\/ Beside the preview's week the list on screen changes[\s\S]*?\n  \}, \[inline\]\);/)?.[0] ?? "";
+  assert.ok(effect, "the inline panel re-reads the order when the list on screen changes");
+  assert.match(effect, /^[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*useEffect\(\(\) => \{\s*if \(!inline\) return;/, "inline only");
 });
 
 await test("Slice B follow-ups: Undo stays in reach, the Start date's Clear says so, Move due date sits on one line", async () => {

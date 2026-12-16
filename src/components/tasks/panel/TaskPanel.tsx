@@ -302,6 +302,38 @@ export function TaskPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskId]);
 
+  /** Re-reads the header arrows' order on the next frame (inline; set by the effect below). */
+  const refreshOrderRef = useRef<() => void>(() => {});
+  // Beside the preview's week the list on screen changes while the same task stays open: a window resize, the
+  // panel's width ([ ], the grip) or the board's own size flips the week and its grouped rows. The header ↑ ↓
+  // then follow the list shown, as the arrow keys do (move reads the order live).
+  useEffect(() => {
+    if (!inline) return;
+    let frame = 0;
+    const read = () => {
+      frame = 0;
+      const next = taskOrder(taskIdRef.current, listRootRef.current, true);
+      setOrder((current) => (current.length === next.length && current.every((id, i) => id === next[i]) ? current : next));
+    };
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(read);
+    };
+    refreshOrderRef.current = schedule;
+    window.addEventListener("resize", schedule);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    const panel = panelRef.current;
+    for (const sibling of Array.from(panel?.parentElement?.children ?? [])) if (sibling !== panel) observer?.observe(sibling);
+    return () => {
+      refreshOrderRef.current = () => {};
+      if (frame) window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener("resize", schedule);
+    };
+  }, [inline]);
+  useEffect(() => {
+    if (inline) refreshOrderRef.current();
+  }, [inline, width, autoWidth]);
+
   const move = useCallback(
     (direction: "up" | "down") => {
       const current = taskOrder(taskId, listRootRef.current, inline);
