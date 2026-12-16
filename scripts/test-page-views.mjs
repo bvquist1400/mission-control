@@ -60,6 +60,7 @@ const PAGES = {
   "/login": ["/login", "/login"],
   "/planner": ["/planner", "/planner"],
   "/portfolio": ["/portfolio", "/portfolio"],
+  "/preview/today": ["/preview/today", "/preview/today"],
   "/projects": ["/projects", "/projects"],
   "/projects/[id]": [`/projects/${UUID}`, "/projects/[id]"],
   "/projects/templates": ["/projects/templates", "/projects/templates"],
@@ -90,6 +91,9 @@ for (const [route, [sample, expected]] of Object.entries(PAGES)) {
     `page ${route}: absolute url`
   );
 }
+
+// The Today preview's sample flag, scope and an open task stay out of the report.
+eq(toRoutePattern(`/preview/today?sample=1&mode=personal&task=${UUID}`), "/preview/today", "preview: query dropped");
 
 // Route handlers (api, oauth, auth callback, well-known) are never reported.
 const handlers = found.filter((f) => f.kind === "route");
