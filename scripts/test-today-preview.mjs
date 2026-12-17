@@ -1694,7 +1694,7 @@ await test("Slice C: the quick add line says what it sets (\"Due Wed 16\"), neve
   assert.match(src, /event\.key === "Escape"[\s\S]{0,120}onCancel\("escape"\)/, "Esc cancels");
   assert.match(src, /onSubmit=\{\(event\) => \{\s*event\.preventDefault\(\);\s*void submit\(\);/, "Enter submits the form (no page reload)");
   const real = read(`${previewDir}/TodayPreview.tsx`);
-  assert.match(real, /setQuick\(null\);\s*focusAddControl\(date\);/, "after an add the line closes and focus goes back to the day's add control");
+  assert.match(real, /setQuick\(null\);\s*\}\);\s*focusAddControl\(date\);/, "after an add the line closes and focus goes back to the day's add control");
   assert.match(real, /if \(reason === "escape"\) focusAddControl\(date\);/, "after Esc too");
   assert.match(real, /setTasks\(\(current\) => \[task, \.\.\.current\.filter/, "the new card shows at once, no reload");
   assert.match(real, /action: \{ label: "Undo", onClick: \(\) => undoQuickAdd\(task\) \}/, "and Undo is offered");
@@ -1916,6 +1916,46 @@ await test("Slice C fix 1: a save and its cascade in the same batch both land (t
   events.onTaskDeleted("dependent");
   const both = queue.reduce((current, apply) => apply(current), initial);
   assert.deepEqual(both.tasks.map((task) => [task.id, (task.checklist_rows ?? []).length]), [["root", 1]], "the tick and the delete both land");
+});
+
+await test("Slice C fix 2: after a quick add saves, focus lands on the day's Add task once React has put it back", () => {
+  const boardSource = read(`${previewDir}/PreviewBoard.tsx`);
+  const file = ts.createSourceFile("PreviewBoard.tsx", boardSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const fn = file.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "focusAddControl");
+  assert.ok(fn, "focusAddControl exists");
+  const source = fn.getText(file).replace(/^export /, "");
+  // A page where the saved line goes away a little later than the next frame (a production build renders an
+  // update made after an await on its own schedule): frames 0 and 1 still show the line, frame 2 the Add task.
+  const run = ({ active = "input", frameShown = 2, frames = 40 } = {}) => {
+    let frame = 0;
+    const pending = [];
+    const focused = [];
+    const body = { id: "body", closest: () => null };
+    const input = { id: "input", closest: (sel) => (sel.includes("data-add-form") ? {} : null) };
+    const elsewhere = { id: "elsewhere", closest: () => null };
+    const control = { id: "add", getClientRects: () => [{}], focus() { focused.push(frame); doc.activeElement = control; }, closest: () => null };
+    const doc = {
+      body,
+      activeElement: active === "input" ? input : active === "body" ? body : elsewhere,
+      querySelector: (sel) => (sel.startsWith("[data-add-form") && frame < frameShown ? {} : null),
+      querySelectorAll: (sel) => (sel.startsWith("[data-add-day") && frame >= frameShown ? [control] : []),
+    };
+    const context = { document: doc, CSS: { escape: (v) => v }, window: { requestAnimationFrame: (cb) => pending.push(cb) } };
+    runSlice(`${source}\nthis.focusAddControl = focusAddControl;`, context);
+    context.focusAddControl("2026-12-16");
+    while (pending.length && frame < frames) {
+      frame += 1;
+      if (frame === frameShown && doc.activeElement === input) doc.activeElement = body; // the focused box went with the line
+      pending.splice(0).forEach((cb) => cb());
+    }
+    return focused;
+  };
+  assert.deepEqual(run(), [2], "focus goes to Add task on the first frame it is back (not lost on the frame before)");
+  assert.deepEqual(run({ frameShown: 0, active: "body" }), [0], "already back (flushed): focused at once");
+  assert.deepEqual(run({ active: "elsewhere" }), [], "never takes focus from something the person moved to meanwhile");
+  assert.deepEqual(run({ frameShown: 1000 }), [], "and gives up after a short while");
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /flushSync\(\(\) => \{\s*setTasks\(\(current\) => \[task, \.\.\.current\.filter\(\(item\) => item\.id !== task\.id\)\]\);\s*setError\(null\);\s*setQuick\(null\);\s*\}\);\s*focusAddControl\(date\);/, "the real add closes its line in the DOM first, then focuses Add task");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

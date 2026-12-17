@@ -79,12 +79,24 @@ export interface BoardQuickAdd {
   onCancel: (date: string, reason: "escape" | "blur") => void;
 }
 
-/** Puts focus on a day's add control (after a quick add closes), on the next frame, once the line is gone. */
-export function focusAddControl(date: string): void {
-  window.requestAnimationFrame(() => {
-    const controls = Array.from(document.querySelectorAll<HTMLElement>(`[data-add-day="${CSS.escape(date)}"]`));
-    controls.find((control) => control.getClientRects().length > 0)?.focus();
-  });
+/**
+ * Puts focus on a day's add control after its quick add line closes (a save, Esc): at once if the line is
+ * already gone, else on the first frame React has taken the line away and put the control back (an update made
+ * after an awaited save can render after the next frame on a production build). It gives up after about half a
+ * second, and never takes focus from something the person has moved to meanwhile.
+ */
+export function focusAddControl(date: string, frames = 30): void {
+  const day = CSS.escape(date);
+  const attempt = (left: number) => {
+    const active = document.activeElement;
+    const free = !active || active === document.body || Boolean(active.closest("[data-add-form]"));
+    if (!free) return;
+    const lineOpen = Boolean(document.querySelector(`[data-add-form="${day}"]`));
+    const control = lineOpen ? undefined : Array.from(document.querySelectorAll<HTMLElement>(`[data-add-day="${day}"]`)).find((element) => element.getClientRects().length > 0);
+    if (control) control.focus();
+    else if (left > 0) window.requestAnimationFrame(() => attempt(left - 1));
+  };
+  attempt(frames);
 }
 
 const svg = (d: string, size = 16) => (

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Modal } from "@/components/ui/Modal";
@@ -341,9 +342,13 @@ export function TodayPreview({
     try {
       const options = mode === "personal" ? [] : await ensureImplementations();
       const task = await postManualTask(quickAddTaskBody({ title, dueDate: date, scope: mode, implementations: options }));
-      setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
-      setError(null);
-      setQuick(null);
+      // Close the line in the DOM now (this runs after an await, outside React's event batching), so focus can go
+      // straight back to the day's Add task; Enter there opens a fresh line.
+      flushSync(() => {
+        setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
+        setError(null);
+        setQuick(null);
+      });
       focusAddControl(date);
       toast({
         tone: "success",
