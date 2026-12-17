@@ -32,6 +32,17 @@ export interface TaskPanelEvents {
   onTaskUpdated?: (taskId: string, updates: TaskUpdatePayload) => void;
   onTaskDeleted?: (taskId: string) => void;
   onDatesChanged?: (changes: Array<{ task_id: string; due_at: string | null }>) => void;
+  /** The panel changed a task's checklist (tick, add, edit, delete): its rows now (a card's ticks follow at once). */
+  onChecklistChanged?: (taskId: string, rows: Array<{ is_done: boolean; unit_count?: number | null }>) => void;
+}
+
+/** What the last task card click recorded (see TaskPanelProvider). */
+export interface TaskOpenContext {
+  list: Element | null;
+  opener: HTMLElement | null;
+  scrollY: number;
+  /** The task of the card that was clicked (Slice C: a panel opened another way, e.g. from search, doesn't take this click's place). */
+  cardId?: string | null;
 }
 
 interface TaskPanelContextValue {
@@ -48,10 +59,12 @@ interface TaskPanelContextValue {
   emitUpdated: (taskId: string, updates: TaskUpdatePayload) => void;
   emitDeleted: (taskId: string) => void;
   emitDatesChanged: (changes: Array<{ task_id: string; due_at: string | null }>) => void;
+  /** The checklist's rows after a change in the panel (pages that draw progress follow; the save is the panel's own). */
+  emitChecklistChanged: (taskId: string, rows: Array<{ is_done: boolean; unit_count?: number | null }>) => void;
   /** Checklist ticks, comments, links: no row change for the page, but it re-reads on close. */
   markChanged: () => void;
   /** The list the last task card was clicked in (↑ / ↓ stay in it) and the control clicked (focus returns there). */
-  getOpenContext: () => { list: Element | null; opener: HTMLElement | null; scrollY: number };
+  getOpenContext: () => TaskOpenContext;
   /** True right after openTask ran in this browser: that panel slides in and takes focus; one from the first HTML doesn't. */
   openedHere: () => boolean;
 }
@@ -88,6 +101,7 @@ export function useTaskPanelEvents(events: TaskPanelEvents) {
         onTaskUpdated: (taskId, updates) => latest.current.onTaskUpdated?.(taskId, updates),
         onTaskDeleted: (taskId) => latest.current.onTaskDeleted?.(taskId),
         onDatesChanged: (changes) => latest.current.onDatesChanged?.(changes),
+        onChecklistChanged: (taskId, rows) => latest.current.onChecklistChanged?.(taskId, rows),
       }),
     [subscribe]
   );
@@ -124,7 +138,7 @@ export function TaskPanelProvider({ widths, children }: { widths: PanelWidths; c
   const refreshTimer = useRef<number | null>(null);
   const commitmentsRef = useRef<Promise<CommitmentSummary[]> | null>(null);
 
-  const openContext = useRef<{ list: Element | null; opener: HTMLElement | null; scrollY: number }>({ list: null, opener: null, scrollY: 0 });
+  const openContext = useRef<TaskOpenContext>({ list: null, opener: null, scrollY: 0, cardId: null });
 
   // A click on a task card (anything carrying data-task-open, outside the panel) records its list
   // and the control clicked, before the panel exists.
@@ -138,6 +152,7 @@ export function TaskPanelProvider({ widths, children }: { widths: PanelWidths; c
         list: card.closest("[data-task-list]"),
         opener: control instanceof HTMLElement ? control : null,
         scrollY: openContext.current.scrollY,
+        cardId: card.getAttribute("data-task-open"),
       };
     }
     document.addEventListener("click", onClick, true);
@@ -246,6 +261,10 @@ export function TaskPanelProvider({ widths, children }: { widths: PanelWidths; c
       emitDatesChanged: (changes) => {
         listeners.current.forEach((listener) => listener.onDatesChanged?.(changes));
         scheduleRefresh();
+      },
+      // The checklist's own save already scheduled the refresh (markChanged); this only tells the page.
+      emitChecklistChanged: (taskId, rows) => {
+        listeners.current.forEach((listener) => listener.onChecklistChanged?.(taskId, rows));
       },
       markChanged: () => scheduleRefresh(),
       getOpenContext: () => openContext.current,

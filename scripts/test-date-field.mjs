@@ -452,8 +452,10 @@ await test("wiring: new task and Quick capture Due use the shared field, no text
   assert.doesNotMatch(form, /currentTarget\.type = "date"/, "the focus flip that brings up the keyboard on an iPhone");
   assert.doesNotMatch(form, /type=\{(draft|qcDraft)\.dueDate \? "date" : "text"\}/);
   assert.equal((form.match(/<DateField\b/g) ?? []).length, 2);
-  // The save rule is unchanged: end of the local day, or no date.
-  assert.match(form, /due_at: draft\.dueDate \? localDateInputToEndOfDayIso\(draft\.dueDate\) : null/);
+  // The save rule is unchanged: end of the local day, or no date. (Slice C: the New Task form's request is built in
+  // src/lib/task-create.ts, shared with the Today preview's quick add; the form sends exactly that body.)
+  assert.match(read("src/lib/task-create.ts"), /due_at: draft\.dueDate \? localDateInputToEndOfDayIso\(draft\.dueDate\) : null/);
+  assert.match(form, /await postManualTask\(manualTaskCreateBody\(draft, defaultTags\)\)/);
   assert.match(form, /due_at: qcDraft\.dueDate \? localDateInputToEndOfDayIso\(qcDraft\.dueDate\) : null/);
 });
 

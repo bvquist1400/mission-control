@@ -357,7 +357,9 @@ export function progressTicks(rows: ReadonlyArray<{ is_done: boolean }> | null |
   if (!rows || total === 0) return null;
   const done = rows.filter((row) => row.is_done).length;
   const count = Math.min(total, max);
-  const filled = total <= max ? done : Math.round((done / total) * max);
+  // A long checklist is drawn as `max` ticks in proportion (Slice C): any progress shows at least one tick, and
+  // only a finished list fills them all, so "1/20" never reads as nothing done and "19/20" never as finished.
+  const filled = total <= max ? done : done === 0 ? 0 : done === total ? max : Math.min(max - 1, Math.max(1, Math.round((done / total) * max)));
   const ticks = Array.from({ length: count }, (_, index) => (total <= max ? Boolean(rows[index]?.is_done) : index < filled));
   // Ticks show how far along it is, left to right.
   if (total <= max) ticks.sort((a, b) => Number(b) - Number(a));

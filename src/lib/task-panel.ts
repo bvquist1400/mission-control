@@ -119,12 +119,17 @@ export function panelCssWidth(width: number): string {
 export const INLINE_PANEL_MAX_SHARE = 0.55;
 /** The reference's share (today-panel.png: 37% of the row). */
 export const INLINE_PANEL_DEFAULT_SHARE = 0.37;
-/** The narrowest the panel beside the week gets. */
-export const INLINE_PANEL_MIN_WIDTH = 340;
+/**
+ * The narrowest the panel beside the week gets: the panel's own minimum (360 px) for every way of sizing it
+ * (drag, [ ], the grip's arrow keys) and for the automatic share. Slice C (Slice B follow-up): the drag stopped
+ * at 340 while the keys stopped at 360, and the remembered width (a cookie shared with Today's board, never
+ * under 360) brought a 340 back as 360 after a reload; one minimum now.
+ */
+export const INLINE_PANEL_MIN_WIDTH = PANEL_MIN_WIDTH;
 
 /**
  * CSS width of the panel beside the preview's week. `null` is its automatic
- * width: the reference's 37% of the row (at least 340 px), until a width is
+ * width: the reference's 37% of the row (at least 360 px), until a width is
  * picked. A picked width is used as is (Today's default 500 px included;
  * Slice B fix round 1), never more than 55% of the row.
  */
@@ -177,7 +182,7 @@ export function inlinePanelMaxWidth(rowWidth: number): number {
   return Math.max(INLINE_PANEL_MIN_WIDTH, Math.floor(rowWidth * INLINE_PANEL_MAX_SHARE));
 }
 
-/** A width for the panel beside the week, from a drag or a nudge: between 340 px and 55% of the row. */
+/** A width for the panel beside the week, from a drag or a nudge: between 360 px and 55% of the row. */
 export function clampInlinePanelWidth(width: number, rowWidth: number): number {
   const value = Number.isFinite(width) ? Math.round(width) : INLINE_PANEL_MIN_WIDTH;
   return Math.min(inlinePanelMaxWidth(rowWidth), Math.max(INLINE_PANEL_MIN_WIDTH, value));
@@ -361,6 +366,54 @@ export function inlinePanelOrder(lists: ReadonlyArray<TaskListSnapshot>, opening
   }
   if (!root) root = lists.find(shows) ?? lists.find(holds) ?? null;
   return root ? listOrder(root.items, taskId) : null;
+}
+
+// ── Return to place (baseline-redesign-v2 Slice C) ────────────────────────
+
+/** Where focus goes when the panel beside the Today preview's week closes. */
+export type InlineReturnTarget =
+  | { kind: "card"; taskId: string }
+  | { kind: "add"; date: string }
+  | { kind: "day"; date: string }
+  | { kind: "opener" }
+  | { kind: "none" };
+
+/**
+ * Closing the panel beside the Today preview's week (×, Esc, Back, or a
+ * `?task=` link closed) puts focus back where you were: on the card of the
+ * task the panel showed last (after ↑ ↓ or Next, the last one shown, not the
+ * one first clicked), wherever it now sits. If that card is gone (deleted,
+ * done and folded away, moved off the week) focus goes to the day it was on:
+ * that day's quick add, else the day's own heading (a past day has no add).
+ * With neither (it was never on the week: a search result, a link to another
+ * week), back to the control it was opened from when that is still shown (the
+ * search button, a queue); else nowhere in particular.
+ */
+export function inlineReturnTarget(input: {
+  taskId: string | null;
+  cardShown: boolean;
+  day: string | null;
+  addShown: boolean;
+  dayShown: boolean;
+  openerShown: boolean;
+}): InlineReturnTarget {
+  if (input.taskId && input.cardShown) return { kind: "card", taskId: input.taskId };
+  if (input.day && input.addShown) return { kind: "add", date: input.day };
+  if (input.day && input.dayShown) return { kind: "day", date: input.day };
+  if (input.openerShown) return { kind: "opener" };
+  return { kind: "none" };
+}
+
+/**
+ * The open task's own new due date among the dates a save, a "How far"
+ * switch or a cascade Undo changed (the last one listed wins), or null when
+ * it isn't among them. Slice C follow-up (a): after a cascade Undo the panel
+ * kept showing the moved date until it was opened again.
+ */
+export function ownDateChange(changes: ReadonlyArray<{ task_id: string; due_at: string | null }>, taskId: string): { due_at: string | null } | null {
+  let found: { due_at: string | null } | null = null;
+  for (const change of changes) if (change.task_id === taskId) found = { due_at: change.due_at };
+  return found;
 }
 
 /** The previous / next task in the list, or null at either end (no wrap) or when it isn't in the list. */

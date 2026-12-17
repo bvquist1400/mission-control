@@ -5,6 +5,7 @@ import { doneFold, previewDayLabel, previewLongDayLabel, type PreviewColumnHead 
 import { dayKeyAction } from "@/lib/today/today-day";
 import { cardKeyTarget, previewBoardLayout } from "@/lib/today/today-preview-nav";
 import { PreviewCard, PreviewRow, type PlanDrag, type PreviewItem } from "@/components/today-preview/PreviewCard";
+import { QuickAddRow } from "@/components/today-preview/PreviewQuickAdd";
 
 /** A faded copy: an overdue task on its original day, or (past weeks) a missed or moved one. It only opens the task. */
 export interface FadedItem {
@@ -61,6 +62,30 @@ export interface BoardPlan {
 
 export type BoardMode = "week" | "day";
 export type Drawer = "overdue" | "waiting" | null;
+
+/**
+ * Quick add on a day (Slice C): which day's line is open, and the page's handlers. The real preview saves
+ * through the New Task form's own request; the sample week into its page memory (`sample`).
+ */
+export interface BoardQuickAdd {
+  /** The day whose quick add line is open, or null. */
+  date: string | null;
+  sample?: boolean;
+  busy?: boolean;
+  error?: string | null;
+  onOpen: (date: string) => void;
+  /** Resolves true when the task was added (the page closes the line and puts focus back on the add control). */
+  onSubmit: (date: string, title: string) => Promise<boolean> | boolean;
+  onCancel: (date: string, reason: "escape" | "blur") => void;
+}
+
+/** Puts focus on a day's add control (after a quick add closes), on the next frame, once the line is gone. */
+export function focusAddControl(date: string): void {
+  window.requestAnimationFrame(() => {
+    const controls = Array.from(document.querySelectorAll<HTMLElement>(`[data-add-day="${CSS.escape(date)}"]`));
+    controls.find((control) => control.getClientRects().length > 0)?.focus();
+  });
+}
 
 const svg = (d: string, size = 16) => (
   <svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -147,6 +172,7 @@ export function PreviewBoard({
   loading,
   plan,
   panel,
+  quickAdd,
 }: {
   view: PreviewBoardView;
   mode: BoardMode;
@@ -173,6 +199,8 @@ export function PreviewBoard({
   plan?: BoardPlan;
   /** The task panel, drawn beside the board (today-panel.png). */
   panel?: ReactNode;
+  /** Quick add on a day (Slice C); without it "Add task" calls `onAdd`. */
+  quickAdd?: BoardQuickAdd;
 }) {
   const drawerId = useId();
   const dayIndex = Math.max(0, view.days.findIndex((item) => item.date === day));
@@ -242,13 +270,29 @@ export function PreviewBoard({
     </button>
   );
 
-  const addButton = (date: string) =>
-    onAdd ? (
-      <button type="button" className="btp-add" onClick={() => onAdd(date)} aria-label={`Add task for ${previewLongDayLabel(date)}`}>
-        {ICON.plus}
-        Add task
-      </button>
+  const quickRow = (date: string) =>
+    quickAdd && quickAdd.date === date ? (
+      <QuickAddRow
+        key={`qadd-${date}`}
+        date={date}
+        sample={quickAdd.sample}
+        busy={quickAdd.busy}
+        error={quickAdd.error}
+        onSubmit={(title) => quickAdd.onSubmit(date, title)}
+        onCancel={(reason) => quickAdd.onCancel(date, reason)}
+      />
     ) : null;
+
+  const openAdd = quickAdd ? quickAdd.onOpen : onAdd;
+  const addButton = (date: string) =>
+    quickAdd && quickAdd.date === date
+      ? quickRow(date)
+      : openAdd ? (
+          <button type="button" className="btp-add" data-add-day={date} onClick={() => openAdd(date)} aria-label={`Add task for ${previewLongDayLabel(date)}`}>
+            {ICON.plus}
+            Add task
+          </button>
+        ) : null;
 
   const shownDay = view.days[dayIndex];
   const toolbar = (
@@ -371,10 +415,11 @@ export function PreviewBoard({
           const fold = doneFold(column.head.tense, column.done.length, expandedDone.has(column.date));
           const canDrop = column.head.tense !== "past";
           return (
-            <section key={column.date} className="btp-col" data-tense={column.head.tense} aria-label={previewLongDayLabel(column.date)} {...dropProps(column.date, canDrop)}>
+            <section key={column.date} className="btp-col" data-day={column.date} data-tense={column.head.tense} aria-label={previewLongDayLabel(column.date)} {...dropProps(column.date, canDrop)}>
               <button
                 type="button"
                 className="btp-dh"
+                data-day-head={column.date}
                 onClick={() => onDay(column.date)}
                 aria-label={`Open ${previewLongDayLabel(column.date)}${column.head.openText ? `, ${column.head.openText}` : ""}`}
               >
@@ -412,12 +457,28 @@ export function PreviewBoard({
         {view.days.slice(5).map((weekendDay) => {
           const count = weekendDay.cards.length + weekendDay.running.length + weekendDay.done.length;
           return (
-            <button key={weekendDay.date} type="button" onClick={() => onDay(weekendDay.date)} aria-label={`Open ${previewLongDayLabel(weekendDay.date)}, ${count} ${count === 1 ? "task" : "tasks"}`} {...dropProps(weekendDay.date, weekendDay.head.tense !== "past")}>
-              <b>{previewDayLabel(weekendDay.date)}</b> {count} {count === 1 ? "task" : "tasks"} {ICON.next}
-            </button>
+            <span key={weekendDay.date} className="btp-wkday" data-day={weekendDay.date}>
+              <button type="button" data-day-head={weekendDay.date} onClick={() => onDay(weekendDay.date)} aria-label={`Open ${previewLongDayLabel(weekendDay.date)}, ${count} ${count === 1 ? "task" : "tasks"}`} {...dropProps(weekendDay.date, weekendDay.head.tense !== "past")}>
+                <b>{previewDayLabel(weekendDay.date)}</b> {count} {count === 1 ? "task" : "tasks"} {ICON.next}
+              </button>
+              {weekendDay.canAdd && openAdd ? (
+                <button
+                  type="button"
+                  className="btp-wkadd"
+                  data-add-day={weekendDay.date}
+                  aria-expanded={quickAdd ? quickAdd.date === weekendDay.date : undefined}
+                  onClick={() => openAdd(weekendDay.date)}
+                  aria-label={`Add task for ${previewLongDayLabel(weekendDay.date)}`}
+                  title={`Add task for ${previewLongDayLabel(weekendDay.date)}`}
+                >
+                  {ICON.plus}
+                </button>
+              ) : null}
+            </span>
           );
         })}
       </div>
+      {view.days.slice(5).map((weekendDay) => quickRow(weekendDay.date))}
     </div>
   );
 
@@ -443,7 +504,7 @@ export function PreviewBoard({
         const items = [...column.cards, ...column.done];
         if (items.length === 0) return null;
         return (
-          <section key={column.date} aria-labelledby={`${drawerId}-${column.date}`}>
+          <section key={column.date} data-day={column.date} aria-labelledby={`${drawerId}-${column.date}`}>
             <h2 id={`${drawerId}-${column.date}`} className="btp-mini-h">
               {previewLongDayLabel(column.date)}
               {column.head.tense === "today" ? <span className="btp-mini-today"> · Today</span> : null}
@@ -464,12 +525,13 @@ export function PreviewBoard({
   const shown = shownDay;
   const dayRows = [...shown.running, ...shown.cards];
   const dayView = (
-    <div>
+    <div data-day={shown.date}>
       <div className="btp-days" role="group" aria-label="Days">
         {view.days.map((item) => (
           <button
             key={item.date}
             type="button"
+            data-day-head={item.date}
             aria-pressed={item.date === shown.date}
             data-today={item.head.tense === "today" ? "" : undefined}
             onClick={() => onDay(item.date)}

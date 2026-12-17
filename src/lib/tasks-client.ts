@@ -1,5 +1,6 @@
 import type { CascadeReply } from "@/lib/task-date-cascade";
 import type { TaskUpdatePayload, TaskWithImplementation } from "@/types/database";
+import type { ManualTaskCreateBody } from "@/lib/task-create";
 
 /**
  * Single client-side entry point for task PATCHes. Previously each panel
@@ -78,4 +79,35 @@ function readErrorText(body: Record<string, unknown> | null, status: number): st
     return body.error;
   }
   return `Request failed (${status})`;
+}
+
+/**
+ * The manual New Task create (POST /api/tasks), shared by the New Task form
+ * and the Today preview's quick add (baseline-redesign-v2 Slice C), so both
+ * write through the one path. Throws the server's error text, else "Create failed".
+ */
+export async function postManualTask(body: ManualTaskCreateBody, doFetch: typeof fetch = fetch): Promise<TaskWithImplementation> {
+  const response = await doFetch("/api/tasks", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({ error: "Create failed" }));
+    throw new Error(typeof data.error === "string" ? data.error : "Create failed");
+  }
+  return (await response.json()) as TaskWithImplementation;
+}
+
+/**
+ * Deletes a task (DELETE /api/tasks/{id}, the panel's own Delete, never forced):
+ * the Today preview's quick add offers it as the Undo of an add. Throws the
+ * server's error text, else "Failed to delete task".
+ */
+export async function deleteTaskRequest(taskId: string, doFetch: typeof fetch = fetch): Promise<void> {
+  const response = await doFetch(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({ error: "Failed to delete task" }));
+    throw new Error(typeof payload.error === "string" ? payload.error : "Failed to delete task");
+  }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useReducer, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import Link from "next/link";
 import { colorPairCss } from "@/lib/project-colors";
 import type { TaskScope } from "@/lib/personal-exclusion";
@@ -30,13 +30,13 @@ import {
   shortDay,
   type SampleTask,
 } from "@/lib/today/today-preview-sample";
-import { PreviewBoard, PREVIEW_ICONS, type Drawer, type PreviewBoardView } from "@/components/today-preview/PreviewBoard";
+import { PreviewBoard, PREVIEW_ICONS, focusAddControl, type BoardQuickAdd, type Drawer, type PreviewBoardView } from "@/components/today-preview/PreviewBoard";
 import type { PreviewItem } from "@/components/today-preview/PreviewCard";
 import { PreviewHero } from "@/components/today-preview/PreviewHero";
 import { SampleTaskSheet } from "@/components/today-preview/SampleTaskSheet";
 import { PREVIEW_ADD_TASK_EVENT } from "@/components/today-preview/PreviewHead";
 import { LocalTaskPanel } from "@/components/tasks/panel/TaskPanelProvider";
-import { SAMPLE_PANEL_CLOSED, dayToOpen, previewStepDay, samplePanelReducer, type DayBounds } from "@/lib/today/today-preview-nav";
+import { SAMPLE_PANEL_CLOSED, canQuickAdd, dayToOpen, previewStepDay, samplePanelReducer, type DayBounds } from "@/lib/today/today-preview-nav";
 import { usePreviewDay } from "@/components/today-preview/usePreviewDay";
 import "@/components/today-preview/today-preview.css";
 
@@ -62,10 +62,18 @@ export function SampleToday({ mode, phoneHint = false }: { mode: TaskScope; phon
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropDate, setDropDate] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  // Quick add (Slice C): the open day's line. A sample add goes into this page's memory only (the reducer).
+  const [quickDate, setQuickDate] = useState<string | null>(null);
+  const addCount = useRef(0);
 
-  // "Add task" in the top bar: the sample saves nothing, so it says so.
+  // "Add task" in the top bar: today's quick add (the sample saves nothing; the line says so).
+  const [topAdd, setTopAdd] = useState(0);
   useEffect(() => {
-    const onAdd = () => setInfo("Adding is off in the sample week (nothing here is saved). Use my tasks to add a real one.");
+    const onAdd = () => {
+      setInfo(null);
+      setQuickDate(SAMPLE_TODAY);
+      setTopAdd((count) => count + 1);
+    };
     window.addEventListener(PREVIEW_ADD_TASK_EVENT, onAdd);
     return () => window.removeEventListener(PREVIEW_ADD_TASK_EVENT, onAdd);
   }, []);
@@ -77,6 +85,33 @@ export function SampleToday({ mode, phoneHint = false }: { mode: TaskScope; phon
     panelDispatch({ type: "visible", ids: shownIds });
   }, [shownIds]);
   const viewDay = shownView.day ?? dayToOpen(SAMPLE_WEEK_START, SAMPLE_TODAY);
+  // The top bar's add on a phone's Day view of another day: show today, where its line opens.
+  const awayFromToday = shownView.mode === "day" && viewDay !== SAMPLE_TODAY;
+  useEffect(() => {
+    if (topAdd > 0 && awayFromToday) goToDay(SAMPLE_TODAY);
+    // Only for a new top bar add, not every day change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [topAdd]);
+
+  const quickAdd: BoardQuickAdd = {
+    date: quickDate,
+    sample: true,
+    onOpen: (date) => {
+      setInfo(null);
+      setQuickDate(date);
+    },
+    onSubmit: (date, title) => {
+      addCount.current += 1;
+      dispatch({ type: "add", title, date, scope: mode, id: `s-new-${addCount.current}` });
+      setQuickDate(null);
+      focusAddControl(date);
+      return true;
+    },
+    onCancel: (date, reason) => {
+      setQuickDate((current) => (current === date ? null : current));
+      if (reason === "escape") focusAddControl(date);
+    },
+  };
 
   const itemOf = (task: SampleTask, columnDate: string): PreviewItem => ({
     id: task.id,
@@ -115,7 +150,7 @@ export function SampleToday({ mode, phoneHint = false }: { mode: TaskScope; phon
           .map((task) => ({ id: task.id, title: task.title, tag: "Overdue ↗", label: lateCopyLabel(task.title, sampleDueAt(task), SAMPLE_TODAY), kind: "late" as const })),
         history: [],
         running: [],
-        canAdd: date >= SAMPLE_TODAY,
+        canAdd: canQuickAdd(date, SAMPLE_TODAY),
       };
     }),
   };
@@ -174,7 +209,7 @@ export function SampleToday({ mode, phoneHint = false }: { mode: TaskScope; phon
           dispatch({ type: "toggleDone", id });
           setInfo(null);
         }}
-        onAdd={() => setInfo("Adding is off in the sample week (nothing here is saved). Use my tasks to add a real one.")}
+        quickAdd={quickAdd}
         onToggleFold={(date) =>
           setExpandedDone((current) => {
             const next = new Set(current);
@@ -226,6 +261,7 @@ export function SampleToday({ mode, phoneHint = false }: { mode: TaskScope; phon
             onClick={() => {
               dispatch({ type: "reset" });
               panelDispatch({ type: "close" });
+              setQuickDate(null);
               setInfo(null);
             }}
           >

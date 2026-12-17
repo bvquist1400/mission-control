@@ -16,12 +16,13 @@ import { TaskDependencies } from "@/components/tasks/TaskDependencies";
 import { BreakIntoTasksDialog, TaskStepsPanel, useBreakIntoTasks, useTaskSteps } from "@/components/tasks/BreakIntoTasks";
 import { NowUnblockedPill } from "@/components/tasks/task-state";
 import { ProjectSquare } from "@/components/project-colors/ProjectSquare";
-import { useTaskPanel } from "@/components/tasks/panel/TaskPanelProvider";
+import { useTaskPanel, useTaskPanelEvents } from "@/components/tasks/panel/TaskPanelProvider";
 import { useTaskDetail } from "@/hooks/useTaskDetail";
 import { canBreakIntoTasks } from "@/lib/break-into-tasks";
 import { handBackTask } from "@/lib/task-handoff";
 import { buildTaskPageView } from "@/lib/task-page";
 import { formatShortDate } from "@/lib/portfolio";
+import { ownDateChange } from "@/lib/task-panel";
 import { localDateInputToEndOfDayIso, timestampToLocalDateInputValue } from "@/components/utils/dates";
 import type { CommitmentSummary, TaskComment, TaskUpdatePayload, TaskWithImplementation } from "@/types/database";
 import type { DeadlineMode } from "@/lib/explicit-due";
@@ -102,7 +103,7 @@ export const TaskPanelBody = memo(function TaskPanelBody({
 }) {
   const panel = useTaskPanel();
   const { toast } = useToast();
-  const { getSeed, getSeedList, loadCommitments, emitUpdated, emitDeleted, emitDatesChanged, markChanged, openTask } = panel;
+  const { getSeed, getSeedList, loadCommitments, emitUpdated, emitDeleted, emitDatesChanged, emitChecklistChanged, markChanged, openTask } = panel;
   const [task, setTask] = useState<TaskWithImplementation | null>(() => getSeed(taskId));
   const [loadError, setLoadError] = useState<string | null>(null);
   const [commitments, setCommitments] = useState<CommitmentSummary[]>([]);
@@ -122,6 +123,8 @@ export const TaskPanelBody = memo(function TaskPanelBody({
   }
   const fieldsRef = useRef<HTMLDetailsElement>(null);
   const ownerRef = useRef<HTMLDivElement>(null);
+  // A re-read of the task (bumped when another save changed its dates: a cascade Undo or a "How far" switch).
+  const [reloadKey, setReloadKey] = useState(0);
 
   // Always read the task fresh: a seed from the page may be a lighter row.
   useEffect(() => {
@@ -136,7 +139,8 @@ export const TaskPanelBody = memo(function TaskPanelBody({
         if (live) setTask(body as TaskWithImplementation);
       })
       .catch((error: unknown) => {
-        if (live) setLoadError(error instanceof Error ? error.message : "Couldn't load the task.");
+        // A re-read that fails keeps the task as shown (only the first read shows the error).
+        if (live && reloadKey === 0) setLoadError(error instanceof Error ? error.message : "Couldn't load the task.");
       });
     void loadCommitments().then((rows) => {
       if (live) setCommitments(rows);
@@ -144,7 +148,19 @@ export const TaskPanelBody = memo(function TaskPanelBody({
     return () => {
       live = false;
     };
-  }, [taskId, loadCommitments]);
+  }, [taskId, loadCommitments, reloadKey]);
+
+  // Slice C follow-up (a): a cascade's Undo (or a "How far" switch) in the toast puts this task's own date back
+  // through the provider's date changes, not through this body's save. Show that date at once, then read the
+  // task again, so every field (the Due box, Move due date, All fields) follows without reopening the panel.
+  useTaskPanelEvents({
+    onDatesChanged: (changes) => {
+      const own = ownDateChange(changes, taskId);
+      if (!own) return;
+      setTask((current) => (current && current.id === taskId ? { ...current, due_at: own.due_at } : current));
+      setReloadKey((key) => key + 1);
+    },
+  });
 
   const onTaskUpdated = useCallback(
     (id: string, updates: TaskUpdatePayload) => {
@@ -155,6 +171,19 @@ export const TaskPanelBody = memo(function TaskPanelBody({
   );
 
   const detail = useTaskDetail({ taskId, onTaskUpdated, onDatesChanged: emitDatesChanged });
+  // Slice C: a checklist change made here (tick, add, edit, delete) tells the page its rows as they now stand
+  // (the optimistic tick, then a revert if the save failed), so a card's ticks and count follow at once.
+  const checklistTouched = useRef(false);
+  const touchChecklist = useCallback(() => {
+    checklistTouched.current = true;
+  }, []);
+  useEffect(() => {
+    if (!checklistTouched.current) return;
+    emitChecklistChanged(
+      taskId,
+      detail.checklist.map((item) => ({ is_done: Boolean(item.is_done), unit_count: item.unit_count ?? null }))
+    );
+  }, [detail.checklist, taskId, emitChecklistChanged]);
   const { steps, reload: reloadSteps } = useTaskSteps(taskId);
   const breakInto = useBreakIntoTasks({
     task,
@@ -456,10 +485,22 @@ export const TaskPanelBody = memo(function TaskPanelBody({
         ) : (
           <ChecklistSection
             checklist={detail.checklist}
-            onToggle={(item) => void detail.toggleChecklistItem(item).then(markChanged)}
-            onAdd={(text) => void detail.addChecklistItem(text).then(markChanged)}
-            onUpdate={(itemId, text) => void detail.updateChecklistItem(itemId, text).then(markChanged)}
-            onDelete={(itemId) => void detail.deleteChecklistItem(itemId).then(markChanged)}
+            onToggle={(item) => {
+              touchChecklist();
+              void detail.toggleChecklistItem(item).then(markChanged);
+            }}
+            onAdd={(text) => {
+              touchChecklist();
+              void detail.addChecklistItem(text).then(markChanged);
+            }}
+            onUpdate={(itemId, text) => {
+              touchChecklist();
+              void detail.updateChecklistItem(itemId, text).then(markChanged);
+            }}
+            onDelete={(itemId) => {
+              touchChecklist();
+              void detail.deleteChecklistItem(itemId).then(markChanged);
+            }}
             note={isUmbrella ? "Kept for the record. This task's progress now counts its steps (above)." : null}
             headingAction={
               showBreak ? (

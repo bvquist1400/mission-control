@@ -159,6 +159,8 @@ export type SampleAction =
   | { type: 'plan'; id: string; date: string }
   | { type: 'toggleDone'; id: string }
   | { type: 'toggleStep'; id: string; index: number }
+  /** Quick add on a day (Slice C): a made-up task in page memory, due that day; never a real write. */
+  | { type: 'add'; title: string; date: string; scope: TaskScope; id: string }
   | { type: 'undo' }
   | { type: 'dismiss' }
   | { type: 'reset' };
@@ -205,6 +207,25 @@ export function sampleReducer(state: SampleState, action: SampleAction): SampleS
           item.id === task.id ? { ...item, steps: item.steps.map((step, index) => (index === action.index ? { ...step, done: !step.done } : step)) } : item
         )
       );
+    }
+    case 'add': {
+      const title = action.title.trim().slice(0, 500);
+      if (!title || action.date < SAMPLE_TODAY || state.tasks.some((item) => item.id === action.id)) return state;
+      // As the real quick add: only a due date (the day it was added on), no plan of its own beyond that day.
+      const scope = action.scope === 'personal' ? 'personal' : 'work';
+      const task: SampleTask = {
+        id: action.id,
+        title,
+        project: scope === 'personal' ? 'home' : 'team',
+        scope,
+        plan: action.date,
+        due: action.date,
+        done: null,
+        waiting: false,
+        steps: [],
+        note: 'Added to the sample week. Nothing here is saved.',
+      };
+      return change(state, `Added to the sample · Due ${shortDay(action.date)} · nothing is saved`, (tasks) => [...tasks, task]);
     }
     case 'undo':
       return state.undo ? { tasks: snapshot(state.undo), undo: null, message: null } : state;

@@ -14,6 +14,8 @@ import type {
 import { Button } from "@/components/ui/Button";
 import { fieldClasses } from "@/components/ui/Field";
 import { DateField } from "@/components/ui/DateField";
+import { initialManualTaskDraft, manualTaskCreateBody, type ManualTaskDraft } from "@/lib/task-create";
+import { postManualTask } from "@/lib/tasks-client";
 
 interface TaskCreateFormProps {
   implementations: ImplementationSummary[];
@@ -27,19 +29,8 @@ interface TaskCreateFormProps {
   onRequestClose?: () => void;
 }
 
-interface TaskDraft {
-  title: string;
-  description: string;
-  implementationId: string;
-  sprintId: string;
-  estimatedMinutes: number;
-  dueDate: string;
-  status: TaskStatus;
-  taskType: TaskType;
-  blocker: boolean;
-  sendToTriage: boolean;
-  waitingOn: string;
-}
+// The manual draft and its POST body are shared with the Today preview's quick add (src/lib/task-create.ts).
+type TaskDraft = ManualTaskDraft;
 
 type ActiveTab = "manual" | "quick_capture";
 type ParseState = "idle" | "parsing" | "parsed" | "error";
@@ -79,31 +70,7 @@ const TASK_TYPES: { value: TaskType; label: string }[] = [
   { value: "Build", label: "Build" },
 ];
 
-function findAdminImplId(implementations: ImplementationSummary[]): string {
-  const match = implementations.find((impl) => impl.name.toLowerCase() === "admin");
-  return match?.id ?? "";
-}
-
-function createInitialDraft(
-  defaultNeedsReview: boolean,
-  implementations: ImplementationSummary[],
-  defaultDueDate = "",
-  personal = false
-): TaskDraft {
-  return {
-    title: "",
-    description: "",
-    implementationId: personal ? "" : findAdminImplId(implementations),
-    sprintId: "",
-    estimatedMinutes: 30,
-    dueDate: defaultDueDate,
-    status: "Backlog",
-    taskType: "Task",
-    blocker: false,
-    sendToTriage: defaultNeedsReview,
-    waitingOn: "",
-  };
-}
+const createInitialDraft = initialManualTaskDraft;
 
 function createInitialQcDraft(defaultDueDate = ""): QuickCaptureDraft {
   return {
@@ -251,33 +218,7 @@ export function TaskCreateForm({
     setError(null);
 
     try {
-      const response = await fetch("/api/tasks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title,
-          description: draft.description.trim() || null,
-          implementation_id: draft.implementationId || null,
-          sprint_id: draft.sprintId || null,
-          estimated_minutes: draft.estimatedMinutes,
-          estimate_source: "manual",
-          due_at: draft.dueDate ? localDateInputToEndOfDayIso(draft.dueDate) : null,
-          status: draft.status,
-          blocker: draft.blocker,
-          needs_review: draft.sendToTriage,
-          task_type: draft.taskType,
-          waiting_on: draft.status === "Blocked/Waiting" ? draft.waitingOn.trim() : null,
-          tags: defaultTags,
-          source_type: "Manual",
-        }),
-      });
-
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({ error: "Create failed" }));
-        throw new Error(typeof data.error === "string" ? data.error : "Create failed");
-      }
-
-      const createdTask = (await response.json()) as TaskWithImplementation;
+      const createdTask = await postManualTask(manualTaskCreateBody(draft, defaultTags));
       onTaskCreated?.(createdTask);
       setDraft(createInitialDraft(defaultNeedsReview, implementations, defaultDueDate, personalByDefault));
       setIsOpen(false);

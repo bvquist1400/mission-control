@@ -1,11 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Modal } from "@/components/ui/Modal";
 import { TaskCreateForm } from "@/components/tasks/TaskCreateForm";
-import { InlineTaskPanel, useTaskPanel } from "@/components/tasks/panel/TaskPanelProvider";
+import { InlineTaskPanel, useTaskPanel, useTaskPanelEvents } from "@/components/tasks/panel/TaskPanelProvider";
+import { useToast } from "@/components/ui/Toast";
+import { deleteTaskRequest, postManualTask } from "@/lib/tasks-client";
+import { quickAddTaskBody } from "@/lib/task-create";
 import { useTaskMutation } from "@/hooks/useTaskMutation";
 import { useSprints } from "@/hooks/useSprints";
 import { useProjectColors } from "@/components/project-colors/ProjectColorsProvider";
@@ -23,7 +26,17 @@ import { taskIdFromParams } from "@/lib/task-panel";
 import { missedCopyLabel, movedCopyLabel, movedToText, weekHistoryDays } from "@/lib/today/week-history";
 import type { WeekHistory } from "@/lib/today/week-history-queries";
 import { weekOffsetOf } from "@/lib/today/today-day";
-import { dayToOpen, previewStepDay } from "@/lib/today/today-preview-nav";
+import {
+  canQuickAdd,
+  dayToOpen,
+  listsAfterDateChanges,
+  listsAfterPanelSave,
+  listsWithoutTask,
+  previewStepDay,
+  quickAddDueText,
+  withChecklistRows,
+  type PreviewLists,
+} from "@/lib/today/today-preview-nav";
 import { usePreviewDay } from "@/components/today-preview/usePreviewDay";
 import {
   currentBoardHref,
@@ -36,7 +49,7 @@ import {
   progressTicks,
   weekPickerLabel,
 } from "@/lib/today/today-preview";
-import { PreviewBoard, type Drawer, type FadedItem, type PreviewBoardView } from "@/components/today-preview/PreviewBoard";
+import { PreviewBoard, focusAddControl, type BoardQuickAdd, type Drawer, type FadedItem, type PreviewBoardView } from "@/components/today-preview/PreviewBoard";
 import type { PreviewItem } from "@/components/today-preview/PreviewCard";
 import { PreviewHero, type HeroMeeting } from "@/components/today-preview/PreviewHero";
 import { PREVIEW_ADD_TASK_EVENT } from "@/components/today-preview/PreviewHead";
@@ -121,7 +134,8 @@ export function TodayPreview({
   const router = useRouter();
   const params = useSearchParams();
   const openTaskId = taskIdFromParams(params, "/preview/today");
-  const { openTask, seedTasks } = useTaskPanel();
+  const { openTask, closeTask, seedTasks } = useTaskPanel();
+  const { toast } = useToast();
   const { completeTask } = useTaskMutation();
   const { sprints } = useSprints();
   const colors = useProjectColors();
@@ -144,6 +158,9 @@ export function TodayPreview({
   const [implementationsLoading, setImplementationsLoading] = useState(false);
   const [implementationsLoadRequest, setImplementationsLoadRequest] = useState(0);
   const [implementationsError, setImplementationsError] = useState<string | null>(null);
+  // Quick add on a day (Slice C): the open line, and whether it is saving or was refused.
+  const [quick, setQuick] = useState<{ date: string; busy: boolean; error: string | null } | null>(null);
+  const implementationsRequest = useRef<Promise<ImplementationSummary[]> | null>(null);
 
   // Fresh server props (a save refreshed the page): this week follows them; tasks loaded for other weeks stay.
   const [seen, setSeen] = useState({ weekBoardTasks, waitingTasks, doneTasks });
@@ -171,6 +188,22 @@ export function TodayPreview({
   useEffect(() => {
     seedTasks([...tasks, ...waiting, ...done]);
   }, [tasks, waiting, done, seedTasks]);
+
+  // Saves made in the task panel show on the board at once (Slice C): a tick moves the card's checklist count,
+  // a new due date moves the card (off the week too), a delete or Done takes it away, before the page re-reads.
+  const applyLists = (change: (lists: PreviewLists<TaskWithImplementation>) => PreviewLists<TaskWithImplementation>) => {
+    const next = change({ tasks, waiting, done });
+    if (next.tasks !== tasks) setTasks(next.tasks);
+    if (next.waiting !== waiting) setWaiting(next.waiting);
+    if (next.done !== done) setDone(next.done);
+  };
+  useTaskPanelEvents({
+    onTaskUpdated: (taskId, updates) => applyLists((lists) => listsAfterPanelSave(lists, taskId, updates as Partial<TaskWithImplementation>, new Date().toISOString())),
+    onTaskDeleted: (taskId) => applyLists((lists) => listsWithoutTask(lists, taskId)),
+    onDatesChanged: (changes) => applyLists((lists) => listsAfterDateChanges(lists, changes)),
+    onChecklistChanged: (taskId, rows) =>
+      applyLists((lists) => ({ tasks: withChecklistRows(lists.tasks, taskId, rows), waiting: withChecklistRows(lists.waiting, taskId, rows), done: withChecklistRows(lists.done, taskId, rows) })),
+  });
 
   const now = new Date(nowMs);
   const todayDate = dateInZone(now);
@@ -253,6 +286,80 @@ export function TodayPreview({
       });
     return () => controller.abort();
   }, [createDueDate, implementations.length, implementationsLoadRequest]);
+
+  /** The applications list (the New Task form's "Admin" default outside Personal), read once. */
+  const ensureImplementations = useCallback((): Promise<ImplementationSummary[]> => {
+    if (implementations.length > 0) return Promise.resolve(implementations);
+    if (!implementationsRequest.current) {
+      implementationsRequest.current = fetch("/api/applications", { cache: "no-store" })
+        .then(async (response) => {
+          if (!response.ok) throw new Error("Couldn't load the task options. Try again.");
+          const rows = (await response.json()) as ImplementationSummary[];
+          const list = Array.isArray(rows) ? rows : [];
+          setImplementations(list);
+          return list;
+        })
+        .finally(() => {
+          implementationsRequest.current = null;
+        });
+    }
+    return implementationsRequest.current;
+  }, [implementations]);
+
+  /** Undo of a quick add: the panel's own Delete (never forced). */
+  const undoQuickAdd = useCallback(
+    async (task: TaskWithImplementation) => {
+      try {
+        await deleteTaskRequest(task.id);
+        setTasks((current) => current.filter((item) => item.id !== task.id));
+        if (taskIdFromParams(new URLSearchParams(window.location.search), "/preview/today") === task.id) closeTask();
+        router.refresh();
+      } catch (undoError) {
+        toast({ tone: "danger", message: `Couldn't undo the add: ${undoError instanceof Error ? undoError.message : "the task is still there"}.` });
+      }
+    },
+    [closeTask, router, toast]
+  );
+
+  /**
+   * Quick add (Slice C): the board's own day add with only a name typed. The request is the New Task form's
+   * (quickAddTaskBody: Backlog, Task, 30 min, due that day, the scope's tags, Admin outside Personal), sent
+   * through its own create call; nothing else is written. The new card shows at once, focus goes back to the
+   * day's add control, and a toast offers Undo (which deletes it).
+   */
+  const quickAddSubmit = async (date: string, title: string): Promise<boolean> => {
+    setQuick((current) => (current && current.date === date ? { ...current, busy: true, error: null } : current));
+    try {
+      const options = mode === "personal" ? [] : await ensureImplementations();
+      const task = await postManualTask(quickAddTaskBody({ title, dueDate: date, scope: mode, implementations: options }));
+      setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
+      setError(null);
+      setQuick(null);
+      focusAddControl(date);
+      toast({
+        tone: "success",
+        message: `Added “${title.length > 48 ? `${title.slice(0, 47)}…` : title}” · ${quickAddDueText(date)}`,
+        action: { label: "Undo", onClick: () => undoQuickAdd(task) },
+      });
+      router.refresh();
+      return true;
+    } catch (addError) {
+      setQuick((current) => (current && current.date === date ? { ...current, busy: false, error: addError instanceof Error ? addError.message : "Couldn't add the task." } : current));
+      return false;
+    }
+  };
+
+  const quickAdd: BoardQuickAdd = {
+    date: quick?.date ?? null,
+    busy: quick?.busy ?? false,
+    error: quick?.error ?? null,
+    onOpen: (date) => setQuick({ date, busy: false, error: null }),
+    onSubmit: quickAddSubmit,
+    onCancel: (date, reason) => {
+      setQuick((current) => (current && current.date === date && !current.busy ? null : current));
+      if (reason === "escape") focusAddControl(date);
+    },
+  };
 
   const openCreate = useCallback(
     (date: string) => {
@@ -385,7 +492,7 @@ export function TodayPreview({
         running: modelDay.running.map((task) => itemOf(task, etDate(task.due_at) ?? modelDay.date, { note: `through ${previewDayLabel(etDate(task.due_at) ?? modelDay.date)}` })),
         late,
         history: [...missed, ...moved],
-        canAdd: modelDay.date >= todayDate,
+        canAdd: canQuickAdd(modelDay.date, todayDate),
       };
     }),
   };
@@ -421,7 +528,7 @@ export function TodayPreview({
         panel={openTaskId ? <InlineTaskPanel /> : null}
         onOpen={handleOpen}
         onToggleDone={(id) => void handleComplete(id)}
-        onAdd={openCreate}
+        quickAdd={quickAdd}
         onToggleFold={(date) =>
           setExpandedDone((current) => {
             const next = new Set(current);

@@ -24,9 +24,11 @@ import {
   fullPageFromFor,
   fullPageHref,
   inlinePanelCssWidth,
+  INLINE_PANEL_MIN_WIDTH,
   inlinePanelHeight,
   inlinePanelMaxWidth,
   inlinePanelOrder,
+  inlineReturnTarget,
   listOrder,
   neighbourTaskId,
   nudgePanelWidth,
@@ -113,6 +115,42 @@ function cardControl(taskId: string): HTMLElement | null {
   return null;
 }
 
+/** The first shown element for a selector beside the preview's week (the board is in the page twice, one copy shown). */
+function shownElement(selector: string): HTMLElement | null {
+  const scope = document.querySelector(".tp-reflow") ?? document.body;
+  for (const element of Array.from(scope.querySelectorAll<HTMLElement>(selector))) if (element.getClientRects().length > 0) return element;
+  return null;
+}
+
+/** The day (YYYY-MM-DD) the task's shown card sits on beside the preview's week (its column, grouped rows or day list). */
+function cardDay(taskId: string): string | null {
+  const control = cardControl(taskId);
+  return control?.closest("[data-day]")?.getAttribute("data-day") ?? null;
+}
+
+/**
+ * Slice C, return to place: the element to focus when the panel beside the preview's week closes
+ * (`inlineReturnTarget` has the rule: the last task's card, else its day's quick add or heading, else the opener).
+ */
+function inlineReturnElement(taskId: string, day: string | null, opener: HTMLElement | null): HTMLElement | null {
+  const card = cardControl(taskId);
+  const add = day ? shownElement(`[data-add-day="${CSS.escape(day)}"]`) : null;
+  const head = day ? shownElement(`[data-day-head="${CSS.escape(day)}"]`) : null;
+  const openerShown = Boolean(opener && document.contains(opener) && opener.getClientRects().length > 0);
+  const target = inlineReturnTarget({ taskId, cardShown: Boolean(card), day, addShown: Boolean(add), dayShown: Boolean(head), openerShown });
+  if (target.kind === "card") return card;
+  if (target.kind === "add") return add;
+  if (target.kind === "day") return head;
+  if (target.kind === "opener") return opener;
+  return null;
+}
+
+/** Wholly inside the window (so focusing it needs no scroll). */
+function inView(element: HTMLElement): boolean {
+  const rect = element.getBoundingClientRect();
+  return rect.top >= 0 && rect.bottom <= window.innerHeight;
+}
+
 export function TaskPanel({
   taskId,
   screen,
@@ -157,6 +195,8 @@ export function TaskPanel({
   useEffect(() => {
     taskIdRef.current = taskId;
   }, [taskId]);
+  // Beside the preview's week: the day the shown task's card was last seen on (focus goes to that day if the card is gone on close).
+  const dayRef = useRef<string | null>(null);
   const [order, setOrder] = useState<string[]>([]);
   const panelRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -256,28 +296,37 @@ export function TaskPanel({
   // A panel opened by a link has neither: ↑ / ↓ use the first list showing the task.
   useEffect(() => {
     const context = getOpenContext();
+    // Beside the preview's week, a card click counts only for the task it opened: a panel opened another way
+    // (search, a link, Back / Forward) must not take an older click's list or opener (Slice C).
+    const fresh = !inline || !context.cardId || context.cardId === taskId;
     openContextRef.current = context;
-    listRootRef.current = context.list;
-    const opener = context.opener ?? (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
+    listRootRef.current = fresh ? context.list : null;
+    const active = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    const opener = fresh ? context.opener ?? active : active;
     if (animate) headingRef.current?.focus({ preventScroll: true });
     const scrollY = context.scrollY;
+    if (inline) dayRef.current = cardDay(taskId);
     return () => {
+      if (inline) {
+        // Slice C, return to place. Beside the preview's week the list re-lays out when the panel closes (grouped
+        // rows back to the week; below 1024 px the sheet gives the page back): on the next frame, put the page
+        // back where it was when the panel opened here, then focus the card of the task shown last (after ↑ ↓,
+        // the last one), or its day if the card is gone, or the opener (inlineReturnTarget).
+        window.requestAnimationFrame(() => {
+          // Opened again meanwhile (another card, or React's dev double mount): the panel keeps focus.
+          if (document.querySelector(".tp-panel")) return;
+          if (animate) window.scrollTo(0, scrollY);
+          const target = inlineReturnElement(taskIdRef.current, dayRef.current, opener);
+          target?.focus({ preventScroll: true });
+          if (target && !inView(target)) target.scrollIntoView({ block: "nearest" });
+        });
+        return;
+      }
       // Phone: the page was hidden under the sheet, so it lost its place; put it back first.
       if (window.matchMedia(`(max-width: ${PANEL_DOCK_MIN_WINDOW - 1}px)`).matches && scrollY > 0) {
         window.requestAnimationFrame(() => window.scrollTo(0, scrollY));
       }
-      if (opener && document.contains(opener) && (!inline || opener.getClientRects().length > 0)) opener.focus({ preventScroll: true });
-      else if (inline) {
-        // Beside the preview's week the list re-lays out when the panel closes (grouped rows back to the
-        // week), so the opener may be gone: the open task's card takes focus instead, where it now sits.
-        window.requestAnimationFrame(() => {
-          // Opened again meanwhile (another card, or React's dev double mount): the panel keeps focus.
-          if (document.querySelector(".tp-panel")) return;
-          const control = cardControl(taskIdRef.current);
-          control?.focus({ preventScroll: true });
-          control?.scrollIntoView({ block: "nearest" });
-        });
-      }
+      if (opener && document.contains(opener)) opener.focus({ preventScroll: true });
     };
     // Only when the panel opens and closes, not on each task.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -294,7 +343,12 @@ export function TaskPanel({
         listRootRef.current = context.list;
       }
     }
-    const read = () => setOrder(taskOrder(taskId, listRootRef.current, inline));
+    if (inline) dayRef.current = cardDay(taskId);
+    const read = () => {
+      setOrder(taskOrder(taskId, listRootRef.current, inline));
+      // The day its card sits on (kept from the last time it was seen, so a deleted card still has a day).
+      if (inline) dayRef.current = cardDay(taskId) ?? dayRef.current;
+    };
     read();
     const timer = window.setTimeout(read, 400);
     return () => window.clearTimeout(timer);
@@ -313,6 +367,7 @@ export function TaskPanel({
     const read = () => {
       frame = 0;
       const next = taskOrder(taskIdRef.current, listRootRef.current, true);
+      dayRef.current = cardDay(taskIdRef.current) ?? dayRef.current;
       setOrder((current) => (current.length === next.length && current.every((id, i) => id === next[i]) ? current : next));
     };
     const schedule = () => {
@@ -484,7 +539,7 @@ export function TaskPanel({
           role="separator"
           aria-orientation="vertical"
           aria-label="Panel width. Drag, or use the arrow keys; double-click resets."
-          aria-valuemin={PANEL_MIN_WIDTH}
+          aria-valuemin={inline ? INLINE_PANEL_MIN_WIDTH : PANEL_MIN_WIDTH}
           aria-valuemax={maxWidth}
           aria-valuenow={width}
           tabIndex={0}

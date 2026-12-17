@@ -66,10 +66,10 @@ export function ProjectName({ project }: { project: PreviewItem["project"] }) {
   );
 }
 
-export function Ticks({ ticks }: { ticks: PreviewItem["ticks"] }) {
+export function Ticks({ ticks, inRow = false }: { ticks: PreviewItem["ticks"]; inRow?: boolean }) {
   if (!ticks) return null;
   return (
-    <div className="btp-ticks" role="img" aria-label={ticks.label}>
+    <div className="btp-ticks" data-in-row={inRow ? "" : undefined} role="img" aria-label={ticks.label}>
       <span aria-hidden="true">
         {ticks.ticks.map((on, index) => (
           <i key={index} data-on={on ? "" : undefined} />
@@ -149,7 +149,10 @@ export function PreviewCard({
   );
 }
 
-/** A row in a list (Overdue, Waiting, the Day view; reference `.row`). */
+/**
+ * A row in a list (Overdue, Waiting, grouped rows, the Day view; reference `.row`). Like a card it shows the
+ * checklist's ticks and "3/5" only when a checklist really exists (Slice C; phone rows too), at the row's end.
+ */
 export function PreviewRow({
   item,
   onOpen,
@@ -175,6 +178,7 @@ export function PreviewRow({
           {item.label.text}
         </span>
       ) : null}
+      <Ticks ticks={item.ticks} inRow />
     </div>
   );
 }

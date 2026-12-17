@@ -1580,3 +1580,111 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* ══ Slice C: quick add on a day, checklist progress on rows ═══════════ */
+
+/* The quick add line sits where the day's "Add task" was (reference .add): a name box and, below it, what the
+   new task gets ("Due Wed 16"; the create path sets only a due date) and the keys. */
+.btp-qadd {
+  margin: 2px 0 8px;
+}
+.btp-qadd-input {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--btp-ink);
+  background: var(--btp-card);
+  border: 1px solid color-mix(in srgb, var(--btp-brand) 55%, var(--btp-rule));
+  border-radius: 9px;
+}
+.btp-qadd-input::placeholder {
+  color: var(--btp-soft);
+}
+.btp-qadd-input:focus-visible {
+  outline: 2px solid var(--btp-brand);
+  outline-offset: 1px;
+}
+.btp-qadd-hint {
+  margin: 5px 2px 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--btp-soft);
+  overflow-wrap: anywhere;
+}
+.btp-qadd-due {
+  color: var(--btp-ink);
+  font-weight: 550;
+}
+.btp-qadd-error {
+  margin: 5px 2px 0;
+  font-size: 12px;
+  color: var(--btp-rust);
+}
+/* Below the weekend row a weekend day's line takes the row's width (it can't sit inside a 108 px day). */
+.btp-weekend + .btp-qadd,
+.btp-weekend ~ .btp-qadd {
+  margin-top: 10px;
+  max-width: 420px;
+}
+
+/* Weekend: each day's own small add, beside its day. */
+.btp-wkday {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.btp-weekend .btp-wkadd {
+  min-width: 0;
+  padding: 6px;
+  color: var(--btp-soft);
+}
+.btp-weekend .btp-wkadd:hover {
+  color: var(--btp-ink);
+}
+@container (max-width: 460px) {
+  .btp-wkday {
+    flex: 1;
+    min-width: 0;
+  }
+  .btp-weekend .btp-wkday > button:first-child {
+    flex: 1;
+  }
+  .btp-weekend .btp-wkadd {
+    flex: none;
+  }
+}
+@media (pointer: coarse) {
+  /* Touch: the weekend add is a whole 44 px square, the quick add box 44 px tall (and 16 px text, so no zoom). */
+  .btp .btp-weekend .btp-wkadd {
+    min-width: 44px;
+  }
+  .btp .btp-qadd-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}
+
+/* A row's checklist ticks (Slice C, phone rows too): a short strip and the count, after the row's words. */
+.btp-ticks[data-in-row] {
+  margin: 0 0 0 auto;
+  flex: none;
+  gap: 5px;
+}
+.btp-ticks[data-in-row] > span:first-child {
+  flex: none;
+  width: 44px;
+  gap: 2px;
+}
+.btp-ticks[data-in-row] i {
+  height: 3px;
+}
+@media (forced-colors: active) {
+  .btp-ticks i[data-on] {
+    background: CanvasText;
+  }
+  .btp-ticks i {
+    border: 1px solid CanvasText;
+  }
+}

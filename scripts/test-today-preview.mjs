@@ -327,8 +327,12 @@ await test("sample: no action can write a deadline", () => {
     state = s.sampleReducer(state, action);
     assert.equal(JSON.stringify(state.tasks.map((t) => [t.id, t.due])), dues, `${action.type} leaves every deadline`);
   }
+  // Slice C: a quick add makes a NEW sample task due on the day it was added on; it still moves no existing deadline.
+  const added = s.sampleReducer(state, { type: "add", title: "A sample add", date: "2026-12-16", scope: "work", id: "s-new-1" });
+  assert.equal(JSON.stringify(added.tasks.filter((t) => t.id !== "s-new-1").map((t) => [t.id, t.due])), dues, "add leaves every existing deadline");
   const src = read("src/lib/today/today-preview-sample.ts");
-  assert.doesNotMatch(src, /\bdue:\s*action\./, "no action's value becomes a due");
+  const addCase = src.slice(src.indexOf("case 'add':"), src.indexOf("case 'undo':"));
+  assert.doesNotMatch(src.replace(addCase, ""), /\bdue:\s*action\./, "no action's value becomes a due (outside a new task's own)");
   assert.doesNotMatch(src, /fetch\(|localStorage|sessionStorage|document\.cookie/, "client-side only, nothing saved");
 });
 
@@ -1073,13 +1077,14 @@ await test("Slice B: the panel sits beside the preview's week (never over it), 3
   assert.equal(t.panelDocksInPage("/preview/today/"), true);
   for (const other of ["/", "/backlog", "/portfolio", "/preview", "/preview/todayx"]) assert.equal(t.panelDocksInPage(other), false, `${other}: the shell's fixed panel as before`);
   assert.equal(t.panelScreenForPath("/preview/today"), "today", "the preview remembers Today's width");
-  assert.equal(t.inlinePanelCssWidth(null), "max(340px, 37%)", "never picked (automatic): the reference's 37%");
+  // Slice C (Slice B follow-up b): one minimum, the panel's own 360 px (was 340 for a drag, 360 for the keys).
+  assert.equal(t.inlinePanelCssWidth(null), "max(360px, 37%)", "never picked (automatic): the reference's 37%");
   assert.equal(t.inlinePanelCssWidth(600), "min(600px, 55%)", "picked: that width, never over 55% of the row");
-  assert.equal(t.inlinePanelCssWidth(200), "min(340px, 55%)", "and never under 340 px");
+  assert.equal(t.inlinePanelCssWidth(200), "min(360px, 55%)", "and never under 360 px");
   assert.equal(t.clampInlinePanelWidth(900, 1000), 550);
-  assert.equal(t.clampInlinePanelWidth(100, 1000), 340);
+  assert.equal(t.clampInlinePanelWidth(100, 1000), 360);
   assert.equal(t.clampInlinePanelWidth(420, 1000), 420);
-  assert.equal(t.inlinePanelMaxWidth(500), 340, "a narrow row still allows the minimum");
+  assert.equal(t.inlinePanelMaxWidth(500), 360, "a narrow row still allows the minimum");
   const frame = read("src/components/tasks/panel/TaskPanel.tsx");
   assert.match(frame, /\{inline \? \([\s\S]{0,260}<style dangerouslySetInnerHTML=\{\{ __html: `@media \(min-width:\$\{PANEL_DOCK_MIN_WINDOW\}px\)\{\.tp-panel\[data-layout="inline"\]\{width:\$\{inlinePanelCssWidth\(autoWidth \? null : width\)\} !important\}\}` \}\} \/>\s*\) : \(\s*<style/, "inline: only the panel's own width, no page padding or outline (the page lays the panel out itself)");
   const css = read(`${previewDir}/today-preview.css`).replace(/\/\*[\s\S]*?\*\//g, "");
@@ -1132,7 +1137,7 @@ await test("Slice B fix 3: a picked width of exactly 500 px is a picked width; t
   // Fable 4: at 1490 px the 37% share is 540, [ lands on 500, which showed 540 again: [ never narrowed).
   // (The second argument is bd28d5a's signature, so the fail-before run exercises its "never picked" rule; it is ignored now.)
   assert.equal(t.inlinePanelCssWidth(t.PANEL_DEFAULT_WIDTH.today, "today"), "min(500px, 55%)", "500 picked is 500");
-  assert.equal(t.inlinePanelCssWidth(null), "max(340px, 37%)", "the automatic share is null, not a number");
+  assert.equal(t.inlinePanelCssWidth(null), "max(360px, 37%)", "the automatic share is null, not a number");
   const row = 1460; // a 1490 px window
   const share = Math.round(row * t.INLINE_PANEL_DEFAULT_SHARE);
   let shown = share;
@@ -1231,7 +1236,7 @@ function panelUnderModel({ layout = "inline", taskId = "f2", wide: wideAtStart =
     },
   };
   // The board: Monday, an earlier Done row (grouped rows only), Friday's two cards, then the weekend (grouped rows only).
-  const card = (id, copy) => ({ getAttribute: () => id, getClientRects: () => ((copy === "week") === m.wide ? [{}] : []), querySelector: () => ({ scrollIntoView() {} }) });
+  const card = (id, copy) => ({ getAttribute: () => id, getClientRects: () => ((copy === "week") === m.wide ? [{}] : []), querySelector: () => ({ scrollIntoView() {}, closest: () => null }) });
   const weekCards = ["m1", "f1", "f2"].map((id) => card(id, "week"));
   const miniCards = ["m1", "m-done", "f1", "f2", "sat", "sun"].map((id) => card(id, "mini"));
   const list = (cards) => ({ getAttribute: () => "board", querySelectorAll: () => cards, querySelector: () => cards[0], getClientRects: () => [{}] });
@@ -1621,6 +1626,235 @@ await test("Slice B: grouped rows render beside the panel, the open row is marke
   const dayHtml = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "day", panelOpen: false, dayNav: { onPrev() {}, onNext() {} } }));
   assert.match(dayHtml, /role="group" aria-label="Day"><button type="button" aria-label="Previous day">[\s\S]*?Tue 15[\s\S]*?aria-label="Next day"/, "Day view: ‹ Tue 15 › in the toolbar (today-phone.png)");
   assert.match(dayHtml, /aria-label="Tuesday 15, today"/, "the strip names today in words");
+});
+
+
+// ══ Slice C: quick add, checklist progress, return to place, one editor, follow-ups ══════════════
+
+const Create = await load("src/lib/task-create.ts");
+const Dates = await load("src/components/utils/dates.ts");
+const APPS = [{ id: "app-other", name: "Epic" }, { id: "app-admin", name: "Admin" }];
+
+await test("Slice C: quick add sends the New Task form's own request with the board's day defaults, and never a plan", () => {
+  const c = need(Create, "task-create");
+  const endOfDay = need(Dates, "dates").localDateInputToEndOfDayIso("2026-12-16");
+  const expected = (tags, app) => ({
+    title: "Call the vendor",
+    description: null,
+    implementation_id: app,
+    sprint_id: null,
+    estimated_minutes: 30,
+    estimate_source: "manual",
+    due_at: endOfDay,
+    status: "Backlog",
+    blocker: false,
+    needs_review: false,
+    task_type: "Task",
+    waiting_on: null,
+    tags,
+    source_type: "Manual",
+  });
+  // What dac9338's TaskCreateForm posted for a board day add with only the name typed, per scope.
+  assert.deepEqual(c.quickAddTaskBody({ title: "  Call the vendor ", dueDate: "2026-12-16", scope: "work", implementations: APPS }), expected([], "app-admin"), "Work: no tags, the Admin application");
+  assert.deepEqual(c.quickAddTaskBody({ title: "Call the vendor", dueDate: "2026-12-16", scope: "all", implementations: APPS }), expected([], "app-admin"), "All: the same as Work (the board's form)");
+  assert.deepEqual(c.quickAddTaskBody({ title: "Call the vendor", dueDate: "2026-12-16", scope: "personal", implementations: APPS }), expected(["personal"], null), "Personal: the personal tag, no application");
+  assert.deepEqual(c.quickAddTaskBody({ title: "Call the vendor", dueDate: "2026-12-16", scope: "work", implementations: [] }), expected([], null), "no Admin application: none (as the form)");
+  // The same builder the form itself uses, so the two can never drift apart.
+  const draft = { ...c.initialManualTaskDraft(false, APPS, "2026-12-16", false), title: "Call the vendor" };
+  assert.deepEqual(c.manualTaskCreateBody(draft, []), c.quickAddTaskBody({ title: "Call the vendor", dueDate: "2026-12-16", scope: "work", implementations: APPS }));
+  const body = c.quickAddTaskBody({ title: "x", dueDate: "2026-12-16", scope: "work", implementations: APPS });
+  assert.deepEqual(Object.keys(body).filter((key) => /plan/i.test(key) || key === "start_at"), [], "no plan (or start) field: the create path only sets a due date");
+  const form = read("src/components/tasks/TaskCreateForm.tsx");
+  assert.match(form, /const createdTask = await postManualTask\(manualTaskCreateBody\(draft, defaultTags\)\);/, "the New Task form posts through the shared builder and create call");
+  assert.match(form, /const createInitialDraft = initialManualTaskDraft;/, "and starts from the shared defaults");
+  const client = read("src/lib/tasks-client.ts");
+  assert.match(client, /export async function postManualTask\([\s\S]{0,200}doFetch\("\/api\/tasks", \{\s*method: "POST"/, "one create call: POST /api/tasks");
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /await postManualTask\(quickAddTaskBody\(\{ title, dueDate: date, scope: mode, implementations: options \}\)\)/, "the preview's quick add uses that same call and builder, with the page's scope");
+  assert.match(real, /const options = mode === "personal" \? \[\] : await ensureImplementations\(\);/, "it waits for the applications list (the Admin default) outside Personal and never posts without it");
+  assert.doesNotMatch(real, /fetch\("\/api\/tasks"/, "no create request of its own");
+});
+
+await test("Slice C: the quick add line says what it sets (\"Due Wed 16\"), never \"Plan for\"; Enter adds, Esc cancels", async () => {
+  const n = need(Nav, "today-preview-nav");
+  assert.equal(n.quickAddDueText("2026-12-16"), "Due Wed 16");
+  assert.equal(n.quickAddDueText("2026-12-19"), "Due Sat 19");
+  assert.equal(n.canQuickAdd("2026-12-15", "2026-12-15"), true, "today");
+  assert.equal(n.canQuickAdd("2026-12-19", "2026-12-15"), true, "a later day, the weekend too");
+  assert.equal(n.canQuickAdd("2026-12-14", "2026-12-15"), false, "not an earlier day (as the board's + add)");
+  const Row = need(await load(`${previewDir}/PreviewQuickAdd.tsx`), "PreviewQuickAdd");
+  const html = renderToStaticMarkup(h(Row.QuickAddRow, { date: "2026-12-16", onSubmit: () => true, onCancel() {} }));
+  assert.match(html, /<span class="btp-qadd-due">Due Wed 16<\/span>/, "the line names the due date");
+  assert.match(html, /New task, due Wednesday 16/, "and the box's name says it too");
+  assert.match(html, /Enter adds · Esc cancels/);
+  assert.doesNotMatch(html, /Plan/i, "never Plan for");
+  const sampleHtml = renderToStaticMarkup(h(Row.QuickAddRow, { date: "2026-12-16", sample: true, onSubmit: () => true, onCancel() {} }));
+  assert.match(sampleHtml, /sample, nothing is saved/, "the sample's line is labelled");
+  const src = read(`${previewDir}/PreviewQuickAdd.tsx`);
+  assert.match(src, /event\.key === "Escape"[\s\S]{0,120}onCancel\("escape"\)/, "Esc cancels");
+  assert.match(src, /onSubmit=\{\(event\) => \{\s*event\.preventDefault\(\);\s*void submit\(\);/, "Enter submits the form (no page reload)");
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /setQuick\(null\);\s*focusAddControl\(date\);/, "after an add the line closes and focus goes back to the day's add control");
+  assert.match(real, /if \(reason === "escape"\) focusAddControl\(date\);/, "after Esc too");
+  assert.match(real, /setTasks\(\(current\) => \[task, \.\.\.current\.filter/, "the new card shows at once, no reload");
+  assert.match(real, /action: \{ label: "Undo", onClick: \(\) => undoQuickAdd\(task\) \}/, "and Undo is offered");
+  assert.match(real, /await deleteTaskRequest\(task\.id\);/, "Undo deletes it through the panel's own Delete request");
+});
+
+await test("Slice C: every day offers quick add on the board (columns, weekend, Day view) and the open line replaces its add", async () => {
+  const Board = need(await load(`${previewDir}/PreviewBoard.tsx`), "PreviewBoard");
+  const head = (date, tense) => ({ heading: "Day", day: Number(date.slice(-2)), tense, openText: null });
+  const dates = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"];
+  const days = dates.map((date, i) => ({ date, head: head(date, i < 1 ? "past" : i === 1 ? "today" : "future"), cards: [], done: [], late: [], history: [], running: [], canAdd: i >= 1 }));
+  const view = { weekStart: WEEK, todayDate: TODAY, tracks: "1fr", days, lane: [], overdue: [], waiting: [], weekLabel: "Dec 14 – 20", isCurrentWeek: true };
+  const quick = (date) => ({ date, onOpen() {}, onSubmit: () => true, onCancel() {} });
+  const props = { view, day: TODAY, drawer: null, expandedDone: new Set(), onDrawer() {}, onMode() {}, onDay() {}, onOpen() {}, onToggleFold() {}, pager: {}, panelOpen: false };
+  const week = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "week", quickAdd: quick(null) }));
+  for (const date of dates.slice(1, 5)) assert.match(week, new RegExp(`data-add-day="${date}"`), `${date}: Add task in its column`);
+  assert.doesNotMatch(week, /data-add-day="2026-12-14"/, "no add on an earlier day");
+  assert.match(week, /class="btp-wkadd" data-add-day="2026-12-19"[^>]*aria-label="Add task for Saturday 19"/, "the weekend has its own small add");
+  assert.match(week, /data-add-day="2026-12-20"/);
+  const open = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "week", quickAdd: quick("2026-12-16") }));
+  assert.match(open, /<form class="btp-qadd" data-add-form="2026-12-16">/, "the open line sits in Wednesday's column");
+  assert.doesNotMatch(open, /<button[^>]*data-add-day="2026-12-16"/, "in place of its Add task");
+  const weekend = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "week", quickAdd: quick("2026-12-19") }));
+  assert.match(weekend, /<\/div><form class="btp-qadd" data-add-form="2026-12-19">/, "a weekend day's line opens under the weekend row");
+  const day = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "day", day: "2026-12-17", quickAdd: quick(null) }));
+  assert.match(day, /data-add-day="2026-12-17"/, "phone Day: Add task under the day's list");
+  assert.match(day, /<div data-day="2026-12-17">/, "the day list says which day it is (focus returns there)");
+  assert.match(week, /class="btp-col" data-day="2026-12-16"/, "columns say their day");
+  assert.match(week, /class="btp-dh" data-day-head="2026-12-16"/, "and their heading is the day's own control");
+});
+
+await test("Slice C: the sample week's quick add stays in page memory (labelled, with Undo) and never writes", () => {
+  const s = need(S, "today-preview-sample");
+  const start = s.initialSampleState();
+  const added = s.sampleReducer(start, { type: "add", title: "Water the plants", date: "2026-12-16", scope: "personal", id: "s-new-1" });
+  const task = added.tasks.find((t) => t.id === "s-new-1");
+  assert.ok(task, "added to the fixture");
+  assert.deepEqual([task.title, task.plan, task.due, task.scope, task.done, task.waiting], ["Water the plants", "2026-12-16", "2026-12-16", "personal", null, false], "due (and shown) on that day, in the page's scope");
+  assert.equal(added.message, "Added to the sample · Due Wed 16 · nothing is saved", "labelled");
+  assert.equal(s.sampleReducer(added, { type: "undo" }).tasks.some((t) => t.id === "s-new-1"), false, "Undo takes it away");
+  assert.equal(s.sampleReducer(start, { type: "add", title: "  ", date: "2026-12-16", scope: "work", id: "s-new-2" }), start, "an empty name adds nothing");
+  assert.equal(s.sampleReducer(start, { type: "add", title: "Late", date: "2026-12-14", scope: "work", id: "s-new-3" }), start, "nor an earlier day");
+  assert.equal(s.sampleReducer(start, { type: "add", title: "x", date: "2026-12-16", scope: "all", id: "s-new-4" }).tasks.at(-1).scope, "work", "All adds a work task (as the real form)");
+  const sample = read(`${previewDir}/SampleToday.tsx`);
+  assert.match(sample, /dispatch\(\{ type: "add", title, date, scope: mode, id: `s-new-\$\{addCount\.current\}` \}\)/, "the sample's quick add dispatches to the local reducer");
+  assert.match(sample, /sample: true,/, "and its line is the labelled sample one");
+  assert.doesNotMatch(sample, /postManualTask|deleteTaskRequest|quickAddTaskBody|fetch\(|useTaskMutation|useTaskPanel\b/, "no request, no real task");
+});
+
+await test("Slice C: real checklist progress on cards and rows, only with checklist items; long lists capped at 8 ticks", async () => {
+  const p = need(P, "today-preview");
+  const rows = (done, total) => Array.from({ length: total }, (_, i) => ({ is_done: i < done }));
+  assert.equal(p.progressTicks([]), null, "no items: nothing (no fake progress)");
+  assert.deepEqual(p.progressTicks(rows(3, 5)), { ticks: [true, true, true, false, false], text: "3/5", label: "3 of 5 checklist items done" });
+  const filled = (done, total) => p.progressTicks(rows(done, total)).ticks.filter(Boolean).length;
+  assert.equal(p.progressTicks(rows(1, 20)).ticks.length, 8, "a long list draws 8 ticks");
+  assert.equal(filled(0, 20), 0, "none done: none filled");
+  assert.equal(filled(1, 20), 1, "1 of 20 still shows a tick (round would show none)");
+  assert.equal(filled(10, 20), 4, "half: half");
+  assert.equal(filled(19, 20), 7, "19 of 20 is not drawn as finished");
+  assert.equal(filled(20, 20), 8, "only a finished list fills every tick");
+  assert.equal(p.progressTicks(rows(1, 20)).text, "1/20", "the count is always the real done/total");
+  const mod = need(CardMod, "PreviewCard");
+  const item = (ticks) => ({ id: "t1", title: "Check the export", project: null, label: null, ticks, done: false, canComplete: true, open: false });
+  const withTicks = renderToStaticMarkup(h(mod.PreviewRow, { item: item(p.progressTicks(rows(3, 5))), onOpen() {} }));
+  assert.match(withTicks, /class="btp-ticks" data-in-row="" role="img" aria-label="3 of 5 checklist items done"/, "a row (phone Day, grouped rows) shows the ticks too");
+  assert.match(withTicks, /<span aria-hidden="true">3\/5<\/span>/);
+  assert.doesNotMatch(renderToStaticMarkup(h(mod.PreviewRow, { item: item(null), onOpen() {} })), /btp-ticks/, "and nothing without a checklist");
+  assert.match(renderToStaticMarkup(h(mod.PreviewCard, { item: item(p.progressTicks(rows(3, 5))), onOpen() {} })), /class="btp-ticks" role="img"/, "cards as before");
+});
+
+await test("Slice C: a tick in the panel moves the card's ticks at once (the panel tells the page its rows)", () => {
+  const n = need(Nav, "today-preview-nav");
+  const tasks = [{ id: "a", checklist_rows: [{ is_done: false, unit_count: null }] }, { id: "b" }];
+  const next = n.withChecklistRows(tasks, "a", [{ is_done: true, unit_count: null }, { is_done: false }]);
+  assert.deepEqual(next[0].checklist_rows, [{ is_done: true, unit_count: null }, { is_done: false, unit_count: null }], "the open task's rows are the panel's");
+  assert.equal(next[1], tasks[1], "others untouched");
+  assert.equal(n.withChecklistRows(tasks, "zzz", []), tasks, "a task the page doesn't show: the same array");
+  const body = read("src/components/tasks/panel/TaskPanelBody.tsx");
+  assert.match(body, /useEffect\(\(\) => \{\s*if \(!checklistTouched\.current\) return;\s*emitChecklistChanged\(\s*taskId,\s*detail\.checklist\.map/, "after a change made here the panel sends the checklist as it stands (the optimistic tick, or its revert)");
+  for (const action of ["toggleChecklistItem", "addChecklistItem", "updateChecklistItem", "deleteChecklistItem"]) {
+    assert.match(body, new RegExp(`touchChecklist\\(\\);\\s*void detail\\.${action}\\(`), `${action} marks the checklist changed`);
+  }
+  const provider = read("src/components/tasks/panel/TaskPanelProvider.tsx");
+  assert.match(provider, /emitChecklistChanged: \(taskId, rows\) => \{\s*listeners\.current\.forEach\(\(listener\) => listener\.onChecklistChanged\?\.\(taskId, rows\)\);/, "the provider passes it to the page");
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /onChecklistChanged: \(taskId, rows\) =>\s*applyLists\(\(lists\) => \(\{ tasks: withChecklistRows\(lists\.tasks, taskId, rows\)/, "the preview redraws the card's ticks from them");
+  assert.match(read("src/lib/today/queries.ts"), /checklist_rows:task_checklist_items\(is_done, unit_count\)/, "and a reload reads the same rows (the board's read)");
+});
+
+await test("Slice C: the board follows panel saves at once (moved due date, Done, deleted, reopened)", () => {
+  const n = need(Nav, "today-preview-nav");
+  const lists = { tasks: [{ id: "a", status: "Planned", due_at: "2026-12-16T04:59:59.999Z" }, { id: "b", status: "Planned" }], waiting: [{ id: "w", status: "Blocked/Waiting" }], done: [{ id: "d", status: "Done", finished_at: "x" }] };
+  const now = "2026-12-15T15:00:00.000Z";
+  assert.equal(n.listsAfterPanelSave(lists, "a", { due_at: "2026-12-24T04:59:59.999Z" }, now).tasks[0].due_at, "2026-12-24T04:59:59.999Z", "a new due date moves the card");
+  const done = n.listsAfterPanelSave(lists, "a", { status: "Done" }, now);
+  assert.deepEqual([done.tasks.map((t) => t.id), done.done.map((t) => [t.id, t.finished_at])], [["b"], [["d", "x"], ["a", now]]], "Done: a done line on today");
+  assert.deepEqual(n.listsAfterPanelSave(lists, "a", { status: "Parked" }, now).tasks.map((t) => t.id), ["b"], "Parked leaves the board");
+  assert.deepEqual(n.listsAfterPanelSave(lists, "d", { status: "Planned" }, now).tasks.map((t) => t.id), ["d", "a", "b"], "a reopened done line is open again");
+  assert.equal(n.listsAfterPanelSave(lists, "zzz", { status: "Done" }, now), lists, "a task the page doesn't hold: unchanged");
+  assert.deepEqual(n.listsWithoutTask(lists, "w").waiting, [], "deleted: gone at once");
+  assert.equal(n.listsAfterDateChanges(lists, [{ task_id: "b", due_at: "2026-12-18T04:59:59.999Z" }]).tasks[1].due_at, "2026-12-18T04:59:59.999Z", "cascade moves and their Undo");
+  assert.equal(n.listsAfterDateChanges(lists, [{ task_id: "zzz", due_at: null }]), lists);
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /useTaskPanelEvents\(\{\s*onTaskUpdated: \(taskId, updates\) => applyLists\(\(lists\) => listsAfterPanelSave\(/, "the preview listens");
+  assert.match(real, /onTaskDeleted: \(taskId\) => applyLists\(\(lists\) => listsWithoutTask\(lists, taskId\)\)/);
+  assert.match(real, /onDatesChanged: \(changes\) => applyLists\(\(lists\) => listsAfterDateChanges\(lists, changes\)\)/);
+});
+
+await test("Slice C: closing the panel returns focus to the last card shown, else its day, else where it was opened from", () => {
+  const t = need(TP, "task-panel");
+  const base = { taskId: "b", cardShown: true, day: "2026-12-16", addShown: true, dayShown: true, openerShown: true };
+  assert.deepEqual(t.inlineReturnTarget(base), { kind: "card", taskId: "b" }, "the card of the task shown last");
+  assert.deepEqual(t.inlineReturnTarget({ ...base, cardShown: false }), { kind: "add", date: "2026-12-16" }, "card gone (deleted, moved off the week): its day's add control");
+  assert.deepEqual(t.inlineReturnTarget({ ...base, cardShown: false, addShown: false }), { kind: "day", date: "2026-12-16" }, "an earlier day has no add: its heading");
+  assert.deepEqual(t.inlineReturnTarget({ ...base, cardShown: false, day: null }), { kind: "opener" }, "never on the week (search, a link to another week): the control it came from");
+  assert.deepEqual(t.inlineReturnTarget({ ...base, cardShown: false, day: null, openerShown: false }), { kind: "none" });
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  assert.match(frame, /if \(inline\) \{[\s\S]{0,700}window\.requestAnimationFrame\(\(\) => \{\s*\/\/[^\n]*\n\s*if \(document\.querySelector\("\.tp-panel"\)\) return;\s*if \(animate\) window\.scrollTo\(0, scrollY\);\s*const target = inlineReturnElement\(taskIdRef\.current, dayRef\.current, opener\);/, "inline: page back where it was, then the LAST task's target (after ↑ ↓ / Next), not the first opener");
+  assert.match(frame, /if \(inline\) dayRef\.current = cardDay\(taskId\);/, "the day is read when each task shows (kept for a card that later goes)");
+  assert.match(frame, /\/\/ Phone: the page was hidden under the sheet[\s\S]{0,260}if \(opener && document\.contains\(opener\)\) opener\.focus\(\{ preventScroll: true \}\);/, "the fixed panel (/) is exactly as before");
+});
+
+await test("Slice C: search opens the task in the preview's own panel, in place, and an older card click doesn't take over", () => {
+  const top = read("src/components/layout/TopBar.tsx");
+  assert.match(top, /const openTaskFromSearch = useCallback\(\(taskId: string\) => openTask\(taskId\), \[openTask\]\);/, "a task picked in search opens in the panel on the page you're on");
+  assert.match(read("src/components/layout/UniversalSearchPalette.tsx"), /if \(result\.entity === "task" && result\.recordId\) \{\s*onOpenTask\(result\.recordId\);/);
+  const t = need(TP, "task-panel");
+  assert.equal(t.hrefWithTask("/preview/today", "?mode=personal&day=2026-12-16", "11111111-1111-4111-8111-111111111111"), "/preview/today?mode=personal&day=2026-12-16&task=11111111-1111-4111-8111-111111111111", "the same page, its scope and day kept");
+  assert.equal(t.panelDocksInPage("/preview/today"), true, "where the page draws the panel beside its week (InlineTaskPanel), not the shell's");
+  const provider = read("src/components/tasks/panel/TaskPanelProvider.tsx");
+  assert.match(provider, /cardId: card\.getAttribute\("data-task-open"\),/, "a card click records which task it was for");
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  assert.match(frame, /const fresh = !inline \|\| !context\.cardId \|\| context\.cardId === taskId;\s*openContextRef\.current = context;\s*listRootRef\.current = fresh \? context\.list : null;/, "beside the week, an older click (another task) gives neither its list nor its opener to a panel opened from search");
+});
+
+await test("Slice C follow-up (a): a cascade Undo with the panel open shows the restored date at once (/ and the preview)", () => {
+  const t = need(TP, "task-panel");
+  assert.deepEqual(t.ownDateChange([{ task_id: "x", due_at: "a" }, { task_id: "me", due_at: "2026-12-17T04:59:59.999Z" }], "me"), { due_at: "2026-12-17T04:59:59.999Z" }, "the open task's own date among the changes");
+  assert.deepEqual(t.ownDateChange([{ task_id: "me", due_at: "a" }, { task_id: "me", due_at: null }], "me"), { due_at: null }, "the last one wins; a cleared date counts");
+  assert.equal(t.ownDateChange([{ task_id: "x", due_at: "a" }], "me"), null, "only other tasks: nothing for the panel");
+  const body = read("src/components/tasks/panel/TaskPanelBody.tsx");
+  assert.match(body, /useTaskPanelEvents\(\{\s*onDatesChanged: \(changes\) => \{\s*const own = ownDateChange\(changes, taskId\);\s*if \(!own\) return;\s*setTask\(\(current\) => \(current && current\.id === taskId \? \{ \.\.\.current, due_at: own\.due_at \} : current\)\);\s*setReloadKey\(\(key\) => key \+ 1\);/, "the panel's body hears date changes (the toast's Undo) and shows its own at once, then reads the task again");
+  assert.match(body, /\}, \[taskId, loadCommitments, reloadKey\]\);/, "the read runs again for that");
+  const cascade = read("src/components/tasks/DateCascadeProvider.tsx");
+  assert.match(cascade, /report\(datesChangedBy\(\{\s*restored: result\.reply\.cascade\?\.restored,\s*root: result\.reply\.root\.restored \? \{ task_id: session\.request\.taskId, due_at: result\.reply\.root\.due_at \} : null,/, "Undo reports the task's own restored date");
+  assert.match(read("src/hooks/useTaskDetail.ts"), /onDatesChanged: \(changes\) => \{\s*onDatesChanged\?\.\(changes\);/, "through the panel's date changes (emitDatesChanged)");
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  assert.match(frame, /<TaskPanelBody key=\{taskId\} taskId=\{taskId\} headingRef=\{headingRef\} onClose=\{closeTask\} deadlineMode=\{panelDeadlineMode\(pathname\)\} \/>/, "one body for both layouts: / (inline Due box) and the preview (Move due date)");
+});
+
+await test("Slice C follow-up (b): the panel beside the week has one minimum width, 360 px, for drag, keys and the grip", () => {
+  const t = need(TP, "task-panel");
+  assert.equal(t.INLINE_PANEL_MIN_WIDTH, t.PANEL_MIN_WIDTH, "one minimum");
+  assert.equal(t.INLINE_PANEL_MIN_WIDTH, 360);
+  const row = 1000;
+  assert.equal(t.clampInlinePanelWidth(300, row), 360, "a drag stops at 360");
+  assert.equal(t.clampInlinePanelWidth(t.nudgePanelWidth(380, "[", Number.POSITIVE_INFINITY), row), 360, "[ stops at 360");
+  assert.match(t.panelCookie("today", t.clampInlinePanelWidth(300, row)), /=360;/, "and the remembered width is what was shown (no 340 coming back as 360)");
+  assert.match(read("src/components/tasks/panel/TaskPanel.tsx"), /aria-valuemin=\{inline \? INLINE_PANEL_MIN_WIDTH : PANEL_MIN_WIDTH\}/, "the grip says so");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

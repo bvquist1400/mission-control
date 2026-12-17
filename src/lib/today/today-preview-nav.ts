@@ -19,6 +19,7 @@
 import { neighbourTaskId } from '../task-panel';
 import { addDateOnlyDays } from './week-board';
 import { stepDay, viewedDay } from './today-day';
+import { previewDayLabel } from './today-preview';
 
 /** Phones get the day list first (the current board's breakpoint). */
 export const PREVIEW_PHONE_QUERY = '(max-width: 767px)';
@@ -108,4 +109,102 @@ export function samplePanelReducer(state: SamplePanelState, action: SamplePanelA
     case 'visible':
       return state.open !== null && !action.ids.includes(state.open) ? SAMPLE_PANEL_CLOSED : state;
   }
+}
+
+// ── Slice C: quick add, checklist progress on cards ──────────────────────
+
+/**
+ * What the quick add line says the new task gets: "Due Wed 16". The app's
+ * create path can only set a due date (no plan date exists), so the words are
+ * never "Plan for".
+ */
+export function quickAddDueText(date: string): string {
+  return `Due ${previewDayLabel(date)}`;
+}
+
+/** Whether a day offers quick add: today and later (as the board's "+ add"). */
+export function canQuickAdd(date: string, todayDate: string): boolean {
+  return date >= todayDate;
+}
+
+/** A checklist row as a card counts it (the board's read: `task_checklist_items(is_done, unit_count)`). */
+export interface ChecklistRowLike {
+  is_done: boolean;
+  unit_count?: number | null;
+}
+
+/**
+ * The page's tasks after the panel changed one task's checklist (a tick, an
+ * add, an edit, a delete): that task's `checklist_rows` become the panel's
+ * rows, so its card's ticks and "3/5" follow at once (the save itself is the
+ * panel's own; a reload reads the same rows). Other tasks, and a task the
+ * page doesn't show, are left as they are (the same array back when nothing
+ * changed).
+ */
+export function withChecklistRows<T extends { id: string; checklist_rows?: ReadonlyArray<ChecklistRowLike> | null }>(
+  tasks: T[],
+  taskId: string,
+  rows: ReadonlyArray<ChecklistRowLike>
+): T[] {
+  if (!tasks.some((task) => task.id === taskId)) return tasks;
+  const next = rows.map((row) => ({ is_done: Boolean(row.is_done), unit_count: row.unit_count ?? null }));
+  return tasks.map((task) => (task.id === taskId ? { ...task, checklist_rows: next } : task));
+}
+
+/** The real preview's own rows (the board read, Waiting, this week's done lines). */
+export interface PreviewLists<T> {
+  tasks: T[];
+  waiting: T[];
+  done: T[];
+}
+
+type ListTask = { id: string; status: string; finished_at?: string | null; due_at?: string | null };
+
+function replaceIn<T extends { id: string }>(list: T[], id: string, next: T): T[] {
+  return list.map((task) => (task.id === id ? next : task));
+}
+
+/**
+ * The preview's rows after a save in the task panel (Slice C), so the board
+ * shows it at once instead of after the page re-reads: a changed due date
+ * moves the card (off the week too), Done makes it a done line on today
+ * (as the card's own circle does), Parked and Missed take it off the board, a
+ * reopened done line is open again. Anything else is merged into the row
+ * where it is. A task the page doesn't hold is left alone.
+ */
+export function listsAfterPanelSave<T extends ListTask>(lists: PreviewLists<T>, taskId: string, updates: Partial<T>, nowIso: string): PreviewLists<T> {
+  const inTasks = lists.tasks.find((task) => task.id === taskId);
+  const inWaiting = lists.waiting.find((task) => task.id === taskId);
+  const inDone = lists.done.find((task) => task.id === taskId);
+  const current = inTasks ?? inWaiting ?? inDone;
+  if (!current) return lists;
+  const merged = { ...current, ...updates } as T;
+  const without = (list: T[]) => list.filter((task) => task.id !== taskId);
+  if (merged.status === 'Done') {
+    const line = current.status === 'Done' ? merged : ({ ...merged, finished_at: nowIso } as T);
+    return { tasks: without(lists.tasks), waiting: without(lists.waiting), done: inDone ? replaceIn(lists.done, taskId, line) : [...lists.done, line] };
+  }
+  if (merged.status === 'Parked' || merged.status === 'Missed') {
+    return { tasks: without(lists.tasks), waiting: without(lists.waiting), done: without(lists.done) };
+  }
+  if (inTasks) return { tasks: replaceIn(lists.tasks, taskId, merged), waiting: without(lists.waiting), done: without(lists.done) };
+  if (inWaiting) return { tasks: lists.tasks, waiting: replaceIn(lists.waiting, taskId, merged), done: without(lists.done) };
+  // A done line opened again: it is an open task on the board.
+  return { tasks: [merged, ...lists.tasks], waiting: lists.waiting, done: without(lists.done) };
+}
+
+/** The preview's rows without a task deleted in the panel (its card goes at once). */
+export function listsWithoutTask<T extends { id: string }>(lists: PreviewLists<T>, taskId: string): PreviewLists<T> {
+  if (![lists.tasks, lists.waiting, lists.done].some((list) => list.some((task) => task.id === taskId))) return lists;
+  const without = (list: T[]) => list.filter((task) => task.id !== taskId);
+  return { tasks: without(lists.tasks), waiting: without(lists.waiting), done: without(lists.done) };
+}
+
+/** The preview's rows after other tasks' due dates changed (a cascade, its "How far" switch, its Undo). */
+export function listsAfterDateChanges<T extends ListTask>(lists: PreviewLists<T>, changes: ReadonlyArray<{ task_id: string; due_at: string | null }>): PreviewLists<T> {
+  if (changes.length === 0) return lists;
+  const dueById = new Map(changes.map((change) => [change.task_id, change.due_at]));
+  const apply = (list: T[]) => (list.some((task) => dueById.has(task.id)) ? list.map((task) => (dueById.has(task.id) ? ({ ...task, due_at: dueById.get(task.id) ?? null } as T) : task)) : list);
+  const next = { tasks: apply(lists.tasks), waiting: apply(lists.waiting), done: apply(lists.done) };
+  return next.tasks === lists.tasks && next.waiting === lists.waiting && next.done === lists.done ? lists : next;
 }
