@@ -1958,5 +1958,28 @@ await test("Slice C fix 2: after a quick add saves, focus lands on the day's Add
   assert.match(real, /flushSync\(\(\) => \{\s*setTasks\(\(current\) => \[task, \.\.\.current\.filter\(\(item\) => item\.id !== task\.id\)\]\);\s*setError\(null\);\s*setQuick\(null\);\s*\}\);\s*focusAddControl\(date\);/, "the real add closes its line in the DOM first, then focuses Add task");
 });
 
+await test("Slice C fix 3: a multi-day card carries its day, so closing after deleting it lands on that day's Add task", async () => {
+  const p = need(P, "today-preview");
+  assert.equal(typeof p.laneReturnDay, "function", "laneReturnDay exists");
+  assert.equal(p.laneReturnDay({ dueDate: "2026-12-18", endCol: 4 }, WEEK), "2026-12-18", "due Friday this week: Friday");
+  assert.equal(p.laneReturnDay({ dueDate: "2026-12-19", endCol: 4 }, WEEK), "2026-12-19", "due Saturday: Saturday (the weekend has its own add)");
+  assert.equal(p.laneReturnDay({ dueDate: "2026-12-23", endCol: 4 }, WEEK), "2026-12-18", "due after this week: the last weekday it covers here");
+  const Board = need(await load(`${previewDir}/PreviewBoard.tsx`), "PreviewBoard");
+  const head = (date, tense) => ({ heading: "Day", day: Number(date.slice(-2)), tense, openText: null });
+  const dates = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"];
+  const days = dates.map((date, i) => ({ date, head: head(date, i < 1 ? "past" : i === 1 ? "today" : "future"), cards: [], done: [], late: [], history: [], running: [], canAdd: i >= 1 }));
+  const item = { id: "span", title: "Run the survey", project: null, label: null, ticks: null, done: false, canComplete: true, open: false };
+  const view = { weekStart: WEEK, todayDate: TODAY, tracks: "1fr", days, lane: [{ item, startCol: 2, endCol: 4, day: "2026-12-18" }], overdue: [], waiting: [], weekLabel: "Dec 14 – 20", isCurrentWeek: true };
+  const props = { view, day: TODAY, drawer: null, expandedDone: new Set(), onDrawer() {}, onMode() {}, onDay() {}, onOpen() {}, onToggleFold() {}, pager: {} };
+  const week = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "week", panelOpen: false }));
+  assert.match(week, /<div class="btp-span" data-day="2026-12-18"[^>]*>(?:(?!<\/div>)[\s\S])*data-task-open="span"/, "the week's lane card sits in its day");
+  const grouped = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "week", panelOpen: true }));
+  assert.match(grouped, /<li data-day="2026-12-18">(?:(?!<\/li>)[\s\S])*data-task-open="span"/, "and so does its grouped row beside the panel");
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /lane: model\.lane\.map\(\(placement\) => \(\{[\s\S]{0,400}day: laneReturnDay\(placement, weekStart\),/, "the real preview gives each lane card its day");
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  assert.match(frame, /return control\?\.closest\("\[data-day\]"\)\?\.getAttribute\("data-day"\) \?\? null;/, "the panel reads a card's day from the nearest data-day, lane cards included");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;

@@ -283,6 +283,15 @@ export function previewWeekModel<T extends PreviewTaskLike>(input: {
   return { weekStart, days, lane: placement.lane, overdue: split.overdue, waiting: split.waiting };
 }
 
+/**
+ * The day a multi-day card in the lane belongs to (Slice C fix 3), so closing the panel can land on that day's
+ * Add task when the card is gone (deleted, moved off the week): its due day when this week shows it (a weekday
+ * column or the weekend), else the last weekday its span covers here.
+ */
+export function laneReturnDay(placement: { dueDate: string; endCol: number }, weekStart: string): string {
+  return placement.dueDate <= addDateOnlyDays(weekStart, 6) ? placement.dueDate : addDateOnlyDays(weekStart, placement.endCol);
+}
+
 /** Every task id the model offers an action on (cards, lane, Overdue, Waiting), with how many times. */
 export function actionableCounts<T extends { id: string }>(model: PreviewWeekModel<T>): Map<string, number> {
   const counts = new Map<string, number>();

@@ -34,6 +34,8 @@ export interface PreviewLaneView {
   item: PreviewItem;
   startCol: number;
   endCol: number;
+  /** The day the card belongs to (`laneReturnDay`): where focus goes when the panel closes and the card is gone. */
+  day: string;
 }
 
 export interface PreviewBoardView {
@@ -415,8 +417,8 @@ export function PreviewBoard({
       {view.lane.length > 0 ? (
         <section className="btp-lane" aria-label="Runs several days">
           <h2 className="btp-lane-h">Runs several days</h2>
-          {view.lane.map(({ item, startCol, endCol }) => (
-            <div key={item.id} className="btp-span" style={{ ["--btp-span" as string]: `${startCol + 1} / ${endCol + 2}` }}>
+          {view.lane.map(({ item, startCol, endCol, day }) => (
+            <div key={item.id} className="btp-span" data-day={day} style={{ ["--btp-span" as string]: `${startCol + 1} / ${endCol + 2}` }}>
               <PreviewCard item={item} onOpen={onOpen} onToggleDone={onToggleDone} />
             </div>
           ))}
@@ -504,8 +506,8 @@ export function PreviewBoard({
             Runs several days
           </h2>
           <ul className="btp-white btp-list">
-            {view.lane.map(({ item }) => (
-              <li key={item.id}>
+            {view.lane.map(({ item, day }) => (
+              <li key={item.id} data-day={day}>
                 <PreviewRow item={item} onOpen={onOpen} onToggleDone={onToggleDone} />
               </li>
             ))}

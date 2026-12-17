@@ -42,6 +42,7 @@ import { usePreviewDay } from "@/components/today-preview/usePreviewDay";
 import {
   currentBoardHref,
   deadlineLabel,
+  laneReturnDay,
   previewColumnHead,
   previewDayLabel,
   previewGridTracks,
@@ -479,6 +480,7 @@ export function TodayPreview({
       startCol: placement.startCol,
       endCol: placement.endCol,
       item: itemOf(placement.task, placement.dueDate, { note: `${previewDayLabel(placement.startDate)} → ${previewDayLabel(placement.dueDate)}` }),
+      day: laneReturnDay(placement, weekStart),
     })),
     overdue: model.overdue.map((task) => itemOf(task, todayDate)),
     waiting: model.waiting.map((task) => ({ ...itemOf(task, todayDate), label: null, canComplete: false, note: waitingLine(task) })),
