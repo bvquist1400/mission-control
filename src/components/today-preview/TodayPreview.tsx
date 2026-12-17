@@ -91,6 +91,14 @@ function compareDueThenPriority(a: TaskWithImplementation, b: TaskWithImplementa
   return a.title.localeCompare(b.title);
 }
 
+type ListUpdate = TaskWithImplementation[] | ((current: TaskWithImplementation[]) => TaskWithImplementation[]);
+
+/** One of the board's lists replaced or updated (the same lists back when nothing changed). */
+function withList(lists: PreviewLists<TaskWithImplementation>, key: keyof PreviewLists<TaskWithImplementation>, update: ListUpdate): PreviewLists<TaskWithImplementation> {
+  const next = typeof update === "function" ? update(lists[key]) : update;
+  return next === lists[key] ? lists : { ...lists, [key]: next };
+}
+
 function formatDateOnlyLabel(dateOnly: string): string {
   return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(`${dateOnly}T12:00:00Z`));
 }
@@ -140,9 +148,13 @@ export function TodayPreview({
   const { sprints } = useSprints();
   const colors = useProjectColors();
 
-  const [tasks, setTasks] = useState<TaskWithImplementation[]>(weekBoardTasks);
-  const [waiting, setWaiting] = useState<TaskWithImplementation[]>(waitingTasks);
-  const [done, setDone] = useState<TaskWithImplementation[]>(doneTasks);
+  // The board's three lists are one state, so a change to several of them in one batch (a panel save, then the
+  // cascade it started) applies each change to what the one before it left (fix round C1).
+  const [lists, setLists] = useState<PreviewLists<TaskWithImplementation>>(() => ({ tasks: weekBoardTasks, waiting: waitingTasks, done: doneTasks }));
+  const { tasks, waiting, done } = lists;
+  const setTasks = useCallback((update: ListUpdate) => setLists((current) => withList(current, "tasks", update)), []);
+  const setWaiting = useCallback((update: ListUpdate) => setLists((current) => withList(current, "waiting", update)), []);
+  const setDone = useCallback((update: ListUpdate) => setLists((current) => withList(current, "done", update)), []);
   const [completingIds, setCompletingIds] = useState<Set<string>>(new Set());
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [weekOffset, setWeekOffset] = useState(0);
@@ -191,12 +203,9 @@ export function TodayPreview({
 
   // Saves made in the task panel show on the board at once (Slice C): a tick moves the card's checklist count,
   // a new due date moves the card (off the week too), a delete or Done takes it away, before the page re-reads.
-  const applyLists = (change: (lists: PreviewLists<TaskWithImplementation>) => PreviewLists<TaskWithImplementation>) => {
-    const next = change({ tasks, waiting, done });
-    if (next.tasks !== tasks) setTasks(next.tasks);
-    if (next.waiting !== waiting) setWaiting(next.waiting);
-    if (next.done !== done) setDone(next.done);
-  };
+  // Each event updates the lists as the events before it in the same batch left them (a Move due date save and
+  // the dependents its cascade moved are reported one after the other, in one batch).
+  const applyLists = (change: (lists: PreviewLists<TaskWithImplementation>) => PreviewLists<TaskWithImplementation>) => setLists((current) => change(current));
   useTaskPanelEvents({
     onTaskUpdated: (taskId, updates) => applyLists((lists) => listsAfterPanelSave(lists, taskId, updates as Partial<TaskWithImplementation>, new Date().toISOString())),
     onTaskDeleted: (taskId) => applyLists((lists) => listsWithoutTask(lists, taskId)),
@@ -243,7 +252,7 @@ export function TodayPreview({
         setError(loadError instanceof Error ? loadError.message : "Failed to load the selected week");
       });
     return () => controller.abort();
-  }, [isCurrentWeek, mode, weekEnd, weekStart]);
+  }, [isCurrentWeek, mode, setTasks, weekEnd, weekStart]);
 
   useEffect(() => {
     if (isCurrentWeek) return;
@@ -318,7 +327,7 @@ export function TodayPreview({
         toast({ tone: "danger", message: `Couldn't undo the add: ${undoError instanceof Error ? undoError.message : "the task is still there"}.` });
       }
     },
-    [closeTask, router, toast]
+    [closeTask, router, setTasks, toast]
   );
 
   /**

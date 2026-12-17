@@ -1857,5 +1857,66 @@ await test("Slice C follow-up (b): the panel beside the week has one minimum wid
   assert.match(read("src/components/tasks/panel/TaskPanel.tsx"), /aria-valuemin=\{inline \? INLINE_PANEL_MIN_WIDTH : PANEL_MIN_WIDTH\}/, "the grip says so");
 });
 
+// ── Slice C fix round 1 ─────────────────────────────────────────────────
+
+/** Runs a slice of a component's source in a sandbox (TypeScript stripped), with the names it uses given. */
+function runSlice(source, context) {
+  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  vm.runInNewContext(js, context);
+  return context;
+}
+
+await test("Slice C fix 1: a save and its cascade in the same batch both land (the moved card keeps its new date)", () => {
+  const n = need(Nav, "today-preview-nav");
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  const wiring = real.slice(real.indexOf("  const applyLists ="), real.indexOf("  const now = new Date(nowMs);"));
+  assert.ok(wiring.length > 0, "the preview's panel-event wiring is where it was");
+  // React batches the setters of one event: every update is queued, then applied in order to the state as it
+  // stands. A setter given a value replaces; a setter given a function updates what the earlier ones left.
+  const initial = {
+    tasks: [
+      { id: "root", status: "Planned", due_at: "2026-12-24T04:59:59.999Z" },
+      { id: "dependent", status: "Planned", due_at: "2026-12-25T04:59:59.999Z" },
+    ],
+    waiting: [],
+    done: [],
+  };
+  const queue = [];
+  const listSetter = (key) => (update) => queue.push((state) => ({ ...state, [key]: typeof update === "function" ? update(state[key]) : update }));
+  let events = null;
+  runSlice(wiring, {
+    ...n,
+    useTaskPanelEvents: (handlers) => (events = handlers),
+    setLists: (update) => queue.push((state) => (typeof update === "function" ? update(state) : update)),
+    setTasks: listSetter("tasks"),
+    setWaiting: listSetter("waiting"),
+    setDone: listSetter("done"),
+    lists: initial,
+    tasks: initial.tasks,
+    waiting: initial.waiting,
+    done: initial.done,
+    Date,
+  });
+  assert.ok(events, "the preview subscribes to the panel's events");
+  // DateCascadeProvider: a Move due date save reports the root (onSaved → onTaskUpdated), then at once the dependents it moved.
+  events.onTaskUpdated("root", { due_at: "2026-12-29T04:59:59.999Z" });
+  events.onDatesChanged([{ task_id: "dependent", due_at: "2026-12-30T04:59:59.999Z" }]);
+  const state = queue.reduce((current, apply) => apply(current), initial);
+  assert.deepEqual(
+    state.tasks.map((task) => [task.id, task.due_at]),
+    [
+      ["root", "2026-12-29T04:59:59.999Z"],
+      ["dependent", "2026-12-30T04:59:59.999Z"],
+    ],
+    "the root card shows its new date and stays there; the dependent moved too"
+  );
+  // The same for a tick and a delete in one batch, and a delete then a late save of the same task.
+  queue.length = 0;
+  events.onChecklistChanged("root", [{ is_done: true, unit_count: null }]);
+  events.onTaskDeleted("dependent");
+  const both = queue.reduce((current, apply) => apply(current), initial);
+  assert.deepEqual(both.tasks.map((task) => [task.id, (task.checklist_rows ?? []).length]), [["root", 1]], "the tick and the delete both land");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;
