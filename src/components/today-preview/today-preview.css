@@ -1674,7 +1674,7 @@
 }
 .btp-ticks[data-in-row] > span:first-child {
   flex: none;
-  width: 44px;
+  width: 56px;
   gap: 2px;
 }
 .btp-ticks[data-in-row] i {
