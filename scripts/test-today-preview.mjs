@@ -1958,6 +1958,66 @@ await test("Slice C fix 2: after a quick add saves, focus lands on the day's Add
   assert.match(real, /flushSync\(\(\) => \{\s*setTasks\(\(current\) => \[task, \.\.\.current\.filter\(\(item\) => item\.id !== task\.id\)\]\);\s*setError\(null\);\s*setQuick\(null\);\s*\}\);\s*focusAddControl\(date\);/, "the real add closes its line in the DOM first, then focuses Add task");
 });
 
+await test("Slice C fix c2: a pending focus retry never takes focus from another day's quick add", () => {
+  const boardSource = read(`${previewDir}/PreviewBoard.tsx`);
+  const file = ts.createSourceFile("PreviewBoard.tsx", boardSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const fn = file.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "focusAddControl");
+  assert.ok(fn, "focusAddControl exists");
+  const source = fn.getText(file).replace(/^export /, "");
+  const WED = "2026-12-16";
+  const THU = "2026-12-17";
+  // Esc on Wednesday's line (or a sample add) calls focusAddControl while Wednesday's line is still in the page,
+  // so a retry is queued. Frame 1: Wednesday's line is gone and its Add task is back; `next` says what the person
+  // did in between (nothing, opened Thursday's line and typed in it, opened it but focus is still on the page...).
+  const run = (next) => {
+    let frame = 0;
+    const pending = [];
+    const focused = [];
+    const lines = new Set([WED]);
+    const form = (day) => ({ day, getAttribute: (name) => (name === "data-add-form" ? day : null) });
+    const inside = (day) => ({ id: `input-${day}`, closest: (sel) => (sel === "[data-add-form]" || sel === `[data-add-form="${day}"]` ? form(day) : null) });
+    const body = { id: "body", closest: () => null };
+    const thuAdd = { id: "add-thu", closest: () => null };
+    const elsewhere = { id: "elsewhere", closest: () => null };
+    const control = { id: "add-wed", getClientRects: () => [{}], focus() { focused.push(frame); doc.activeElement = control; }, closest: () => null };
+    const doc = {
+      body,
+      activeElement: inside(WED),
+      querySelector: (sel) => {
+        for (const day of lines) if (sel === `[data-add-form="${day}"]`) return form(day);
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel === "[data-add-form]") return [...lines].map(form);
+        if (sel.startsWith("[data-add-form")) return [...lines].filter((day) => sel === `[data-add-form="${day}"]`).map(form);
+        if (sel === `[data-add-day="${WED}"]`) return lines.has(WED) ? [] : [control];
+        return [];
+      },
+    };
+    const context = { document: doc, CSS: { escape: (v) => v }, window: { requestAnimationFrame: (cb) => pending.push(cb) } };
+    runSlice(`${source}\nthis.focusAddControl = focusAddControl;`, context);
+    context.focusAddControl(WED);
+    assert.deepEqual(focused, [], "Wednesday's line is still shown, so the first try waits");
+    frame = 1;
+    lines.delete(WED);
+    if (next === "thu-input") { lines.add(THU); doc.activeElement = inside(THU); }
+    else if (next === "thu-open-body") { lines.add(THU); doc.activeElement = body; }
+    else if (next === "thu-add") doc.activeElement = thuAdd;
+    else if (next === "elsewhere") doc.activeElement = elsewhere;
+    else doc.activeElement = body;
+    while (pending.length && frame < 40) {
+      pending.splice(0).forEach((cb) => cb());
+      frame += 1;
+    }
+    return { focused, active: doc.activeElement.id };
+  };
+  assert.deepEqual(run("nothing"), { focused: [1], active: "add-wed" }, "nothing else happened: Wednesday's Add task gets focus once its line is gone");
+  assert.deepEqual(run("thu-input"), { focused: [], active: `input-${THU}` }, "Thursday's line opened and its name box has focus: it keeps it");
+  assert.deepEqual(run("thu-open-body"), { focused: [], active: "body" }, "Thursday's line opened before its box took focus: the retry is cancelled, not run");
+  assert.deepEqual(run("thu-add"), { focused: [], active: "add-thu" }, "focus on Thursday's Add task: kept");
+  assert.deepEqual(run("elsewhere"), { focused: [], active: "elsewhere" }, "focus on another control: kept");
+});
+
 await test("Slice C fix 3: a multi-day card carries its day, so closing after deleting it lands on that day's Add task", async () => {
   const p = need(P, "today-preview");
   assert.equal(typeof p.laneReturnDay, "function", "laneReturnDay exists");

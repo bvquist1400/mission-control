@@ -85,14 +85,19 @@ export interface BoardQuickAdd {
  * Puts focus on a day's add control after its quick add line closes (a save, Esc): at once if the line is
  * already gone, else on the first frame React has taken the line away and put the control back (an update made
  * after an awaited save can render after the next frame on a production build). It gives up after about half a
- * second, and never takes focus from something the person has moved to meanwhile.
+ * second, and never takes focus from something the person has moved to meanwhile: a pending try goes ahead only
+ * while focus is on the page itself or still in this day's own closing line, and is dropped for good once focus
+ * is anywhere else (another day's line included) or another day's line has opened.
  */
 export function focusAddControl(date: string, frames = 30): void {
   const day = CSS.escape(date);
   const attempt = (left: number) => {
     const active = document.activeElement;
-    const free = !active || active === document.body || Boolean(active.closest("[data-add-form]"));
+    const free = !active || active === document.body || Boolean(active.closest(`[data-add-form="${day}"]`));
     if (!free) return;
+    // Another day's quick add line is open: that interaction owns focus, even before its name box has taken it.
+    const otherLine = Array.from(document.querySelectorAll("[data-add-form]")).some((form) => form.getAttribute("data-add-form") !== date);
+    if (otherLine) return;
     const lineOpen = Boolean(document.querySelector(`[data-add-form="${day}"]`));
     const control = lineOpen ? undefined : Array.from(document.querySelectorAll<HTMLElement>(`[data-add-day="${day}"]`)).find((element) => element.getClientRects().length > 0);
     if (control) control.focus();
