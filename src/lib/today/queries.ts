@@ -408,16 +408,22 @@ export async function queryWeekMissedTasks(
 /**
  * Blocked/Waiting tasks enriched with unresolved-dependency summaries.
  * Mirrors the `view=waiting_summary` branch.
+ *
+ * `progress` (the Today preview only, Slice C fix round 1): also embed each
+ * task's checklist rows and step tasks, as the board's own read does
+ * (TODAY_TASK_SELECT), so Waiting rows show the same real ticks as Overdue and
+ * the week. Off by default: `/` and `view=waiting_summary` read exactly as before.
  */
 export async function queryWaitingSummary(
   supabase: SupabaseClient,
   userId: string,
   limit = 30,
-  scope: TaskScope = 'all'
+  scope: TaskScope = 'all',
+  options: { progress?: boolean } = {}
 ): Promise<WaitingSummaryTask[]> {
   const { data, error } = await supabase
     .from('tasks')
-    .select(TASK_WITH_RELATIONS_SELECT)
+    .select(options.progress ? TODAY_TASK_SELECT : TASK_WITH_RELATIONS_SELECT)
     .eq('user_id', userId)
     .eq('status', 'Blocked/Waiting')
     .order('priority_score', { ascending: false })
@@ -428,8 +434,9 @@ export async function queryWaitingSummary(
     throw error;
   }
 
+  const rows = (data || []) as unknown as Array<Record<string, unknown>>;
   const tasks = filterTasksByScope(
-    normalizeTaskWithRelationsList((data || []) as Array<Record<string, unknown>>),
+    options.progress ? normalizeTodayTasks(rows) : normalizeTaskWithRelationsList(rows),
     scope
   ).slice(0, limit);
   const taskIds = tasks.map((task) => task.id);

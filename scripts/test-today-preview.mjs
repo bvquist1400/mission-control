@@ -2056,5 +2056,46 @@ await test("Slice C fix 5: closing the sample's panel puts the page back where i
   assert.match(sample, /scrollY: panel\.scrollY,/, "and hand it to the panel");
 });
 
+await test("Slice C fix 6: the preview's Waiting rows read their checklist, so they show real ticks; / and the API read as before", async () => {
+  const Q = need(await load("src/lib/today/queries.ts"), "queries");
+  // A stand-in database: records each select, and answers the task read with one waiting task.
+  const fakeClient = (row) => {
+    const selects = [];
+    const client = {
+      from(table) {
+        const result = { data: table === "tasks" ? [row] : [], error: null };
+        const builder = new Proxy(
+          {},
+          {
+            get(_target, key) {
+              if (key === "then") return (resolve, reject) => Promise.resolve(result).then(resolve, reject);
+              if (key === "select") return (columns) => (selects.push([table, columns]), builder);
+              return () => builder;
+            },
+          }
+        );
+        return builder;
+      },
+    };
+    return { client, selects };
+  };
+  const row = { id: "w1", title: "Roster from the vendor", status: "Blocked/Waiting", tags: [], checklist_rows: [{ is_done: true, unit_count: null }, { is_done: false, unit_count: null }], step_tasks: [] };
+  const plain = fakeClient(row);
+  await Q.queryWaitingSummary(plain.client, "user", 100, "work");
+  assert.doesNotMatch(plain.selects.find(([table]) => table === "tasks")[1], /checklist_rows/, "the shared read is unchanged by default (/ and view=waiting_summary)");
+  const withProgress = fakeClient(row);
+  const rows = await Q.queryWaitingSummary(withProgress.client, "user", 100, "work", { progress: true });
+  assert.match(withProgress.selects.find(([table]) => table === "tasks")[1], /checklist_rows:task_checklist_items\(is_done, unit_count\)/, "the preview's Waiting read asks for the checklist rows (the board's own select)");
+  assert.deepEqual(rows[0].checklist_rows.map((r) => r.is_done), [true, false], "and its rows carry them");
+  const p = need(P, "today-preview");
+  const breakInto = need(await load("src/lib/break-into-tasks.ts"), "break-into-tasks");
+  assert.equal(p.progressTicks(breakInto.progressRowsFor(rows[0]).rows).text, "1/2", "so a Waiting row shows 1/2, as Overdue and the week do");
+  const noList = await Q.queryWaitingSummary(fakeClient({ ...row, checklist_rows: [] }).client, "user", 100, "work", { progress: true });
+  assert.equal(p.progressTicks(breakInto.progressRowsFor(noList[0]).rows), null, "and nothing without a checklist");
+  assert.match(read(`${previewDir}/TodayPreviewSection.tsx`), /queryWaitingSummary\(supabase, userId, 100, mode, \{ progress: true \}\)/, "the preview asks for it");
+  assert.match(read("src/components/today/sections/WeekBoardSection.tsx"), /queryWaitingSummary\(supabase, userId, 100, mode\),/, "/ does not");
+  assert.match(read("src/app/api/tasks/route.ts"), /queryWaitingSummary\(supabase, userId, waitingLimit, scope\);/, "nor the API");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;

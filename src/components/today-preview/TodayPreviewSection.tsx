@@ -36,7 +36,8 @@ export async function TodayPreviewSection({ userId, mode, phoneHint = false }: {
 
   const [weekBoardRes, waitingRes, needsReviewRes, doneRes, calendarRes] = await Promise.allSettled([
     queryWeeklyBoardTasks(supabase, userId, week.end, 200, undefined, mode),
-    queryWaitingSummary(supabase, userId, 100, mode),
+    // Waiting rows show real checklist progress (fix round C1): the same read as `/`, plus the board's checklist rows.
+    queryWaitingSummary(supabase, userId, 100, mode, { progress: true }),
     queryNeedsReviewCount(supabase, userId, mode),
     queryWeekDoneTasks(supabase, userId, week.start, week.end, mode),
     queryTodayCalendar(supabase, userId, TIME_ZONE),
