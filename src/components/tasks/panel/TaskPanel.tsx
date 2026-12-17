@@ -29,6 +29,7 @@ import {
   inlinePanelMaxWidth,
   inlinePanelOrder,
   inlineReturnTarget,
+  type PanelQueue,
   listOrder,
   neighbourTaskId,
   nudgePanelWidth,
@@ -129,19 +130,39 @@ function cardDay(taskId: string): string | null {
 }
 
 /**
- * Slice C, return to place: the element to focus when the panel beside the preview's week closes
- * (`inlineReturnTarget` has the rule: the last task's card, else its day's quick add or heading, else the opener).
+ * The preview queue (Overdue, Waiting) the task lives in, if any: its shown row is in that queue's open list, or
+ * (an overdue task) the week holds its faded copy on the day it was due. The copy counts even while hidden (beside
+ * the panel the week turns into grouped rows, which have no faded copies). Kept from when the task showed, so a
+ * deleted overdue task still knows where it lived (fix round C1).
  */
-function inlineReturnElement(taskId: string, day: string | null, opener: HTMLElement | null): HTMLElement | null {
+function cardQueue(taskId: string): PanelQueue | null {
+  const list = cardControl(taskId)?.closest("[data-task-list]")?.getAttribute("data-task-list");
+  if (list === "overdue" || list === "waiting") return list;
+  return document.querySelector(`[data-overdue-copy="${CSS.escape(taskId)}"]`) ? "overdue" : null;
+}
+
+/** Where focus lands in a queue: the first row of its open list, else its button in the toolbar. */
+function queueElement(queue: PanelQueue): HTMLElement | null {
+  return shownElement(`[data-task-list="${queue}"] [data-task-open] .btp-title`) ?? shownElement(`[data-queue="${queue}"]`);
+}
+
+/**
+ * Slice C, return to place: the element to focus when the panel beside the preview's week closes
+ * (`inlineReturnTarget` has the rule: the last task's card, else its day's quick add or heading, else the opener,
+ * else the queue it lived in).
+ */
+function inlineReturnElement(taskId: string, day: string | null, opener: HTMLElement | null, queue: PanelQueue | null = null): HTMLElement | null {
   const card = cardControl(taskId);
   const add = day ? shownElement(`[data-add-day="${CSS.escape(day)}"]`) : null;
   const head = day ? shownElement(`[data-day-head="${CSS.escape(day)}"]`) : null;
   const openerShown = Boolean(opener && document.contains(opener) && opener.getClientRects().length > 0);
-  const target = inlineReturnTarget({ taskId, cardShown: Boolean(card), day, addShown: Boolean(add), dayShown: Boolean(head), openerShown });
+  const inQueue = queue ? queueElement(queue) : null;
+  const target = inlineReturnTarget({ taskId, cardShown: Boolean(card), day, addShown: Boolean(add), dayShown: Boolean(head), openerShown, queue, queueShown: Boolean(inQueue) });
   if (target.kind === "card") return card;
   if (target.kind === "add") return add;
   if (target.kind === "day") return head;
   if (target.kind === "opener") return opener;
+  if (target.kind === "queue") return inQueue;
   return null;
 }
 
@@ -197,6 +218,8 @@ export function TaskPanel({
   }, [taskId]);
   // Beside the preview's week: the day the shown task's card was last seen on (focus goes to that day if the card is gone on close).
   const dayRef = useRef<string | null>(null);
+  // And the queue (Overdue, Waiting) it lived in, for an overdue task deleted from its list or faded copy.
+  const queueRef = useRef<PanelQueue | null>(null);
   const [order, setOrder] = useState<string[]>([]);
   const panelRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -305,7 +328,10 @@ export function TaskPanel({
     const opener = fresh ? context.opener ?? active : active;
     if (animate) headingRef.current?.focus({ preventScroll: true });
     const scrollY = context.scrollY;
-    if (inline) dayRef.current = cardDay(taskId);
+    if (inline) {
+      dayRef.current = cardDay(taskId);
+      queueRef.current = cardQueue(taskId);
+    }
     return () => {
       if (inline) {
         // Slice C, return to place. Beside the preview's week the list re-lays out when the panel closes (grouped
@@ -316,7 +342,7 @@ export function TaskPanel({
           // Opened again meanwhile (another card, or React's dev double mount): the panel keeps focus.
           if (document.querySelector(".tp-panel")) return;
           if (animate) window.scrollTo(0, scrollY);
-          const target = inlineReturnElement(taskIdRef.current, dayRef.current, opener);
+          const target = inlineReturnElement(taskIdRef.current, dayRef.current, opener, queueRef.current);
           target?.focus({ preventScroll: true });
           if (target && !inView(target)) target.scrollIntoView({ block: "nearest" });
         });
@@ -343,11 +369,17 @@ export function TaskPanel({
         listRootRef.current = context.list;
       }
     }
-    if (inline) dayRef.current = cardDay(taskId);
+    if (inline) {
+      dayRef.current = cardDay(taskId);
+      queueRef.current = cardQueue(taskId);
+    }
     const read = () => {
       setOrder(taskOrder(taskId, listRootRef.current, inline));
-      // The day its card sits on (kept from the last time it was seen, so a deleted card still has a day).
-      if (inline) dayRef.current = cardDay(taskId) ?? dayRef.current;
+      // The day its card sits on, and its queue (kept from the last time it was seen, so a deleted card still has them).
+      if (inline) {
+        dayRef.current = cardDay(taskId) ?? dayRef.current;
+        queueRef.current = cardQueue(taskId) ?? queueRef.current;
+      }
     };
     read();
     const timer = window.setTimeout(read, 400);
@@ -368,6 +400,7 @@ export function TaskPanel({
       frame = 0;
       const next = taskOrder(taskIdRef.current, listRootRef.current, true);
       dayRef.current = cardDay(taskIdRef.current) ?? dayRef.current;
+      queueRef.current = cardQueue(taskIdRef.current) ?? queueRef.current;
       setOrder((current) => (current.length === next.length && current.every((id, i) => id === next[i]) ? current : next));
     };
     const schedule = () => {

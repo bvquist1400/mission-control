@@ -370,12 +370,16 @@ export function inlinePanelOrder(lists: ReadonlyArray<TaskListSnapshot>, opening
 
 // ── Return to place (baseline-redesign-v2 Slice C) ────────────────────────
 
+/** The Today preview's two queues (the Overdue and Waiting buttons and their lists). */
+export type PanelQueue = "overdue" | "waiting";
+
 /** Where focus goes when the panel beside the Today preview's week closes. */
 export type InlineReturnTarget =
   | { kind: "card"; taskId: string }
   | { kind: "add"; date: string }
   | { kind: "day"; date: string }
   | { kind: "opener" }
+  | { kind: "queue"; queue: PanelQueue }
   | { kind: "none" };
 
 /**
@@ -387,7 +391,10 @@ export type InlineReturnTarget =
  * that day's quick add, else the day's own heading (a past day has no add).
  * With neither (it was never on the week: a search result, a link to another
  * week), back to the control it was opened from when that is still shown (the
- * search button, a queue); else nowhere in particular.
+ * search button, a queue). A task that lived in a queue and is gone (an
+ * overdue task deleted from the Overdue list or from its faded copy on a past
+ * day) goes back to that queue: its open list, else its button (fix round C1).
+ * Else nowhere in particular.
  */
 export function inlineReturnTarget(input: {
   taskId: string | null;
@@ -396,11 +403,14 @@ export function inlineReturnTarget(input: {
   addShown: boolean;
   dayShown: boolean;
   openerShown: boolean;
+  queue?: PanelQueue | null;
+  queueShown?: boolean;
 }): InlineReturnTarget {
   if (input.taskId && input.cardShown) return { kind: "card", taskId: input.taskId };
   if (input.day && input.addShown) return { kind: "add", date: input.day };
   if (input.day && input.dayShown) return { kind: "day", date: input.day };
   if (input.openerShown) return { kind: "opener" };
+  if (input.queue && input.queueShown) return { kind: "queue", queue: input.queue };
   return { kind: "none" };
 }
 

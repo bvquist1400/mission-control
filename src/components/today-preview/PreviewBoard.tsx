@@ -278,7 +278,15 @@ export function PreviewBoard({
       : {};
 
   const faded = (item: FadedItem) => (
-    <button key={`${item.kind}-${item.id}`} type="button" className="btp-faded" data-kind={item.kind} aria-label={item.label} onClick={() => onOpen(item.id)}>
+    <button
+      key={`${item.kind}-${item.id}`}
+      type="button"
+      className="btp-faded"
+      data-kind={item.kind}
+      data-overdue-copy={item.kind === "late" ? item.id : undefined}
+      aria-label={item.label}
+      onClick={() => onOpen(item.id)}
+    >
       {item.title}
       <span aria-hidden="true">{item.tag}</span>
     </button>

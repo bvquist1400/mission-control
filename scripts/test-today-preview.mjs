@@ -1813,8 +1813,8 @@ await test("Slice C: closing the panel returns focus to the last card shown, els
   assert.deepEqual(t.inlineReturnTarget({ ...base, cardShown: false, day: null }), { kind: "opener" }, "never on the week (search, a link to another week): the control it came from");
   assert.deepEqual(t.inlineReturnTarget({ ...base, cardShown: false, day: null, openerShown: false }), { kind: "none" });
   const frame = read("src/components/tasks/panel/TaskPanel.tsx");
-  assert.match(frame, /if \(inline\) \{[\s\S]{0,700}window\.requestAnimationFrame\(\(\) => \{\s*\/\/[^\n]*\n\s*if \(document\.querySelector\("\.tp-panel"\)\) return;\s*if \(animate\) window\.scrollTo\(0, scrollY\);\s*const target = inlineReturnElement\(taskIdRef\.current, dayRef\.current, opener\);/, "inline: page back where it was, then the LAST task's target (after ↑ ↓ / Next), not the first opener");
-  assert.match(frame, /if \(inline\) dayRef\.current = cardDay\(taskId\);/, "the day is read when each task shows (kept for a card that later goes)");
+  assert.match(frame, /if \(inline\) \{[\s\S]{0,700}window\.requestAnimationFrame\(\(\) => \{\s*\/\/[^\n]*\n\s*if \(document\.querySelector\("\.tp-panel"\)\) return;\s*if \(animate\) window\.scrollTo\(0, scrollY\);\s*const target = inlineReturnElement\(taskIdRef\.current, dayRef\.current, opener, queueRef\.current\);/, "inline: page back where it was, then the LAST task's target (after ↑ ↓ / Next), not the first opener");
+  assert.match(frame, /if \(inline\) \{\s*dayRef\.current = cardDay\(taskId\);\s*queueRef\.current = cardQueue\(taskId\);/, "the day is read when each task shows (kept for a card that later goes)");
   assert.match(frame, /\/\/ Phone: the page was hidden under the sheet[\s\S]{0,260}if \(opener && document\.contains\(opener\)\) opener\.focus\(\{ preventScroll: true \}\);/, "the fixed panel (/) is exactly as before");
 });
 
@@ -1979,6 +1979,36 @@ await test("Slice C fix 3: a multi-day card carries its day, so closing after de
   assert.match(real, /lane: model\.lane\.map\(\(placement\) => \(\{[\s\S]{0,400}day: laneReturnDay\(placement, weekStart\),/, "the real preview gives each lane card its day");
   const frame = read("src/components/tasks/panel/TaskPanel.tsx");
   assert.match(frame, /return control\?\.closest\("\[data-day\]"\)\?\.getAttribute\("data-day"\) \?\? null;/, "the panel reads a card's day from the nearest data-day, lane cards included");
+});
+
+await test("Slice C fix 4: closing after deleting an overdue task lands on Overdue (its open list, else its button), not the page", async () => {
+  const t = need(TP, "task-panel");
+  const gone = { taskId: "late", cardShown: false, day: null, addShown: false, dayShown: false, openerShown: false };
+  assert.deepEqual(t.inlineReturnTarget({ ...gone, queue: "overdue", queueShown: true }), { kind: "queue", queue: "overdue" }, "deleted from Overdue or its faded copy: back to Overdue");
+  assert.deepEqual(t.inlineReturnTarget({ ...gone, queue: "waiting", queueShown: true }), { kind: "queue", queue: "waiting" }, "the same for Waiting");
+  assert.deepEqual(t.inlineReturnTarget({ ...gone, queue: null, queueShown: false }), { kind: "none" }, "never in a queue: nothing new");
+  assert.deepEqual(t.inlineReturnTarget({ ...gone, openerShown: true, queue: "overdue", queueShown: true }), { kind: "opener" }, "still there (a faded copy that was only opened): back on it, as before");
+  assert.deepEqual(t.inlineReturnTarget({ ...gone, day: "2026-12-16", addShown: true, queue: "overdue", queueShown: true }), { kind: "add", date: "2026-12-16" }, "a day with Add task still wins");
+  const Board = need(await load(`${previewDir}/PreviewBoard.tsx`), "PreviewBoard");
+  const head = (date, tense) => ({ heading: "Day", day: Number(date.slice(-2)), tense, openText: null });
+  const dates = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"];
+  const late = { id: "late", title: "Send the export", tag: "Overdue ↗", label: "late", kind: "late" };
+  const missed = { id: "gone", title: "Old", tag: "Missed", label: "missed", kind: "missed" };
+  const days = dates.map((date, i) => ({ date, head: head(date, i < 1 ? "past" : i === 1 ? "today" : "future"), cards: [], done: [], late: i === 0 ? [late] : [], history: i === 0 ? [missed] : [], running: [], canAdd: i >= 1 }));
+  const row = { id: "late", title: "Send the export", project: null, label: null, ticks: null, done: false, canComplete: true, open: false };
+  const view = { weekStart: WEEK, todayDate: TODAY, tracks: "1fr", days, lane: [], overdue: [row], waiting: [], weekLabel: "Dec 14 – 20", isCurrentWeek: true };
+  const props = { view, day: TODAY, expandedDone: new Set(), onDrawer() {}, onMode() {}, onDay() {}, onOpen() {}, onToggleFold() {}, pager: {}, panelOpen: false };
+  const week = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "week", drawer: null }));
+  assert.match(week, /<button type="button" class="btp-faded" data-kind="late" data-overdue-copy="late"/, "an overdue task's faded copy says whose copy it is");
+  assert.doesNotMatch(week, /data-kind="missed" data-overdue-copy/, "a missed copy is not an overdue copy");
+  assert.match(week, /class="btp-queue" data-queue="overdue"/, "Overdue's button is there to land on");
+  const open = renderToStaticMarkup(h(Board.PreviewBoard, { ...props, mode: "week", drawer: "overdue" }));
+  assert.match(open, /data-task-list="overdue"[\s\S]*data-task-open="late"/, "the open Overdue list holds its rows");
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  assert.match(frame, /function cardQueue\(taskId: string\): PanelQueue \| null \{[\s\S]{0,500}closest\("\[data-task-list\]"\)[\s\S]{0,300}data-overdue-copy=/, "the panel learns the task's queue from its row's list or its faded copy");
+  assert.match(frame, /return document\.querySelector\(`\[data-overdue-copy="\$\{CSS\.escape\(taskId\)\}"\]`\) \? "overdue" : null;/, "the faded copy counts while hidden (beside the panel the week is grouped rows, which have no faded copies)");
+  assert.match(frame, /function queueElement\(queue: PanelQueue\): HTMLElement \| null \{\s*return shownElement\(`\[data-task-list="\$\{queue\}"\] \[data-task-open\] \.btp-title`\) \?\? shownElement\(`\[data-queue="\$\{queue\}"\]`\);/, "it lands on the open list's first row, else the queue's button");
+  assert.match(frame, /const target = inlineReturnElement\(taskIdRef\.current, dayRef\.current, opener, queueRef\.current\);/, "and uses the last task's queue on close");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
