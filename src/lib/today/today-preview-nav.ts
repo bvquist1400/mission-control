@@ -85,14 +85,16 @@ export interface SamplePanelState {
   open: string | null;
   /** When it was opened by a click (the panel slides in and takes focus only then). */
   openedAt: number;
+  /** The page's scroll when the panel opened (closing puts the page back there, as the real panel does). */
+  scrollY: number;
 }
 
 export type SamplePanelAction =
-  | { type: 'open'; id: string; at: number }
+  | { type: 'open'; id: string; at: number; scrollY?: number }
   | { type: 'close' }
   | { type: 'visible'; ids: readonly string[] };
 
-export const SAMPLE_PANEL_CLOSED: SamplePanelState = { open: null, openedAt: 0 };
+export const SAMPLE_PANEL_CLOSED: SamplePanelState = { open: null, openedAt: 0, scrollY: 0 };
 
 /**
  * The sample week's panel selection. Opening another task while one is open
@@ -103,7 +105,9 @@ export function samplePanelReducer(state: SamplePanelState, action: SamplePanelA
   switch (action.type) {
     case 'open':
       if (state.open === action.id) return state;
-      return { open: action.id, openedAt: state.open ? state.openedAt : action.at };
+      return state.open
+        ? { open: action.id, openedAt: state.openedAt, scrollY: state.scrollY }
+        : { open: action.id, openedAt: action.at, scrollY: action.scrollY ?? 0 };
     case 'close':
       return state.open === null ? state : SAMPLE_PANEL_CLOSED;
     case 'visible':

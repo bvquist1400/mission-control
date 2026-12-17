@@ -203,7 +203,7 @@ export function SampleToday({ mode, phoneHint = false }: { mode: TaskScope; phon
           onNext: previewStepDay(viewDay, "next", SAMPLE_BOUNDS) ? () => goToDay(previewStepDay(viewDay, "next", SAMPLE_BOUNDS) as string) : undefined,
         }}
         onOpen={(id) => {
-          panelDispatch({ type: "open", id, at: Date.now() });
+          panelDispatch({ type: "open", id, at: Date.now(), scrollY: window.scrollY });
         }}
         onToggleDone={(id) => {
           dispatch({ type: "toggleDone", id });
@@ -242,9 +242,10 @@ export function SampleToday({ mode, phoneHint = false }: { mode: TaskScope; phon
             <LocalTaskPanel
               itemId={selectedTask.id}
               local={{
-                onOpen: (id) => panelDispatch({ type: "open", id, at: Date.now() }),
+                onOpen: (id) => panelDispatch({ type: "open", id, at: Date.now(), scrollY: window.scrollY }),
                 onClose: () => panelDispatch({ type: "close" }),
                 openedHere: true,
+                scrollY: panel.scrollY,
                 label: "Sample task",
                 body: (headingRef) => <SampleTaskSheet task={selectedTask} dispatch={dispatch} headingRef={headingRef} notice={noticeNode("panel")} />,
               }}

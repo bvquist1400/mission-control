@@ -100,6 +100,8 @@ export interface LocalPanel {
   onClose: () => void;
   /** Opened by a click here: slide in and take focus. */
   openedHere: boolean;
+  /** The page's scroll when the page opened this panel (closing puts the page back there). */
+  scrollY?: number;
   /** The panel's spoken name. */
   label: string;
   body: (headingRef: RefObject<HTMLHeadingElement | null>, close: () => void) => ReactNode;
@@ -327,7 +329,9 @@ export function TaskPanel({
     const active = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     const opener = fresh ? context.opener ?? active : active;
     if (animate) headingRef.current?.focus({ preventScroll: true });
-    const scrollY = context.scrollY;
+    // The page's place when the panel opened: the shared opener records it for real tasks; a page that opens its
+    // own panel (the sample week) records it itself (fix round C1).
+    const scrollY = local ? local.scrollY ?? window.scrollY : context.scrollY;
     if (inline) {
       dayRef.current = cardDay(taskId);
       queueRef.current = cardQueue(taskId);

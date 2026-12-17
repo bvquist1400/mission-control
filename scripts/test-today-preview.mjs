@@ -1020,11 +1020,11 @@ await test("Slice B fix 2: the panel's ↑ ↓ walk the list on screen (grouped 
 await test("Slice B: the sample panel opens, moves and closes in page memory only", () => {
   const n = need(Nav, "today-preview-nav");
   const closed = n.SAMPLE_PANEL_CLOSED;
-  assert.deepEqual(closed, { open: null, openedAt: 0 });
+  assert.deepEqual(closed, { open: null, openedAt: 0, scrollY: 0 });
   const one = n.samplePanelReducer(closed, { type: "open", id: "s-export", at: 100 });
-  assert.deepEqual(one, { open: "s-export", openedAt: 100 }, "opening records the moment it slid in");
+  assert.deepEqual(one, { open: "s-export", openedAt: 100, scrollY: 0 }, "opening records the moment it slid in");
   assert.equal(n.samplePanelReducer(one, { type: "open", id: "s-export", at: 200 }), one, "the same card again changes nothing");
-  assert.deepEqual(n.samplePanelReducer(one, { type: "open", id: "s-form", at: 300 }), { open: "s-form", openedAt: 100 }, "another card keeps the panel (no second slide-in)");
+  assert.deepEqual(n.samplePanelReducer(one, { type: "open", id: "s-form", at: 300 }), { open: "s-form", openedAt: 100, scrollY: 0 }, "another card keeps the panel (no second slide-in)");
   assert.deepEqual(n.samplePanelReducer(one, { type: "close" }), closed);
   assert.equal(n.samplePanelReducer(closed, { type: "close" }), closed);
   assert.equal(n.samplePanelReducer(one, { type: "visible", ids: ["s-export", "s-form"] }), one, "still shown: stays open");
@@ -2009,6 +2009,51 @@ await test("Slice C fix 4: closing after deleting an overdue task lands on Overd
   assert.match(frame, /return document\.querySelector\(`\[data-overdue-copy="\$\{CSS\.escape\(taskId\)\}"\]`\) \? "overdue" : null;/, "the faded copy counts while hidden (beside the panel the week is grouped rows, which have no faded copies)");
   assert.match(frame, /function queueElement\(queue: PanelQueue\): HTMLElement \| null \{\s*return shownElement\(`\[data-task-list="\$\{queue\}"\] \[data-task-open\] \.btp-title`\) \?\? shownElement\(`\[data-queue="\$\{queue\}"\]`\);/, "it lands on the open list's first row, else the queue's button");
   assert.match(frame, /const target = inlineReturnElement\(taskIdRef\.current, dayRef\.current, opener, queueRef\.current\);/, "and uses the last task's queue on close");
+});
+
+await test("Slice C fix 5: closing the sample's panel puts the page back where it was when the panel opened", () => {
+  const n = need(Nav, "today-preview-nav");
+  const one = n.samplePanelReducer(n.SAMPLE_PANEL_CLOSED, { type: "open", id: "s-export", at: 100, scrollY: 240 });
+  assert.equal(one.scrollY, 240, "opening records the page's scroll");
+  assert.equal(n.samplePanelReducer(one, { type: "open", id: "s-form", at: 300, scrollY: 900 }).scrollY, 240, "another card while open keeps the opening scroll (as the real panel)");
+  assert.equal(n.samplePanelReducer(one, { type: "close" }).scrollY, 0, "closed: nothing kept");
+  // The panel frame's own open / close effect, run as the sample mounts it: opened at 240, the page scrolled since.
+  const frame = read("src/components/tasks/panel/TaskPanel.tsx");
+  const start = frame.indexOf("  useEffect(() => {\n    const context = getOpenContext();");
+  const end = frame.indexOf("\n  // The order for", start);
+  assert.ok(start > 0 && end > start, "the panel's open / close effect is where it was");
+  let cleanup = null;
+  let scroll = 1000;
+  const frames = [];
+  const target = { focus() {}, scrollIntoView() {} };
+  const context = {
+    useEffect: (fn) => (cleanup = fn()),
+    getOpenContext: () => ({ list: null, opener: null, scrollY: 0, cardId: null }),
+    inline: true,
+    taskId: "s-export",
+    local: { scrollY: 240, openedHere: true },
+    openContextRef: { current: null },
+    listRootRef: { current: null },
+    headingRef: { current: null },
+    dayRef: { current: null },
+    queueRef: { current: null },
+    taskIdRef: { current: "s-export" },
+    animate: true,
+    cardDay: () => null,
+    cardQueue: () => null,
+    inlineReturnElement: () => target,
+    inView: () => true,
+    document: { body: {}, activeElement: null, querySelector: () => null, contains: () => false },
+    HTMLElement: class {},
+    window: { scrollY: 1000, requestAnimationFrame: (fn) => frames.push(fn), scrollTo: (x, y) => (scroll = y), matchMedia: () => ({ matches: false }) },
+  };
+  runSlice(frame.slice(start, end), context);
+  cleanup();
+  frames.splice(0).forEach((fn) => fn());
+  assert.equal(scroll, 240, "close restores the sample's opening scroll, not the shared provider's 0");
+  const sample = read(`${previewDir}/SampleToday.tsx`);
+  assert.equal((sample.match(/panelDispatch\(\{ type: "open", id, at: Date\.now\(\), scrollY: window\.scrollY \}\)/g) ?? []).length, 2, "both of the sample's opens record the scroll (a card, the panel's arrows)");
+  assert.match(sample, /scrollY: panel\.scrollY,/, "and hand it to the panel");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
