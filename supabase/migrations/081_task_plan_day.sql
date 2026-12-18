@@ -28,8 +28,11 @@
 --      * a task moved to the Backlog with no date holds no plan (Q16): an
 --        UPDATE that leaves it Backlog with no due date when it was not
 --        before (status moved to Backlog, or its date cleared there). Every
---        path (the board's Move to…, MCP / API PATCH, the brief). A Backlog
---        task without a date can still be planned afterwards on purpose (Q5);
+--        path (the board's Move to…, MCP / API PATCH, the brief). Not when
+--        the same UPDATE sets the plan itself (Park's Undo of an undated
+--        Backlog task puts its plan back that way; a caller that names a plan
+--        keeps it). A Backlog task without a date can still be planned
+--        afterwards on purpose (Q5);
 --      * a repeating task's pattern holds no plan (Q6, rule 7).
 --    It changes plan_day only. The API refuses each of these up front
 --    (a plan after the due day, in the past, on a multi-day task, a Parked
@@ -78,8 +81,10 @@
 -- this change pulled along (the newest task_plan_moves row is 'due_earlier'
 -- and shares its transaction with the newest task_due_moves row, which is the
 -- change being undone) and, once 062's function has put the due date back,
--- puts that plan back in a plan-only UPDATE (compare-and-set on the pulled
--- plan and the restored due date; logged here as 'plan'; nothing cascades).
+-- calls restore_pulled_plan (section 5): under the task lock, plan_day only,
+-- while the plan and the restored due date (NULL too) are unchanged and that
+-- 'due_earlier' row is still the newest plan move, so a later re-plan is never
+-- overwritten; logged here as 'plan'; nothing cascades.
 
 -- Untouched: 080's due-move trigger fires only AFTER UPDATE OF due_at, so a
 -- plan-only write never reaches it; 062's due_change_id token changes only
@@ -88,7 +93,7 @@
 -- lists don't include plan_day (Q14): it can't read or write a plan.
 --
 -- Rollback: supabase/rollbacks/081_task_plan_day.down.sql (drops both
--- triggers, both functions, the log, the index and the column; every plan and
+-- triggers, the three functions, the log, the index and the column; every plan and
 -- every plan move is lost; due dates are untouched). Order: the app that
 -- reads/writes plan_day must be rolled back first (it selects and PATCHes the
 -- column). Deploy order: 081 before the app.
@@ -128,9 +133,13 @@ BEGIN
   END IF;
 
   -- Moved to the Backlog with no date (Q16): the plan goes with the date. Only
-  -- on the move itself, so an undated Backlog task can be planned afterwards.
+  -- on the move itself, so an undated Backlog task can be planned afterwards,
+  -- and only when the same UPDATE doesn't set the plan itself: an Undo that
+  -- puts a plan back (Park's Undo of an undated Backlog task sends status
+  -- Backlog + its plan) or a caller that names a plan keeps that plan.
   IF TG_OP = 'UPDATE' AND NEW.status = 'Backlog' AND NEW.due_at IS NULL
-     AND (OLD.status IS DISTINCT FROM 'Backlog' OR OLD.due_at IS NOT NULL) THEN
+     AND (OLD.status IS DISTINCT FROM 'Backlog' OR OLD.due_at IS NOT NULL)
+     AND NEW.plan_day IS NOT DISTINCT FROM OLD.plan_day THEN
     NEW.plan_day := NULL;
     RETURN NEW;
   END IF;
@@ -309,5 +318,66 @@ CREATE TRIGGER trg_tasks_plan_moves
   FOR EACH ROW
   WHEN (OLD.plan_day IS DISTINCT FROM NEW.plan_day)
   EXECUTE FUNCTION task_plan_moves_record();
+
+-- ── 5. Putting back a plan a due date pulled (the due-date Undo, Q4) ──────
+-- The app's due-date Undo restores the due date through 062's
+-- undo_task_date_cascade, then calls this to put back the plan that change
+-- pulled earlier. It locks the task, and puts the plan back only while the
+-- task still has the pulled plan and the restored due date (NULL matches NULL:
+-- an undated task, Q5) AND the newest task_plan_moves row is still the one the
+-- pull wrote (p_move_id): a re-plan since, even one that lands back on the
+-- same day, has a newer row and is never overwritten. Changes plan_day only
+-- (logged 'plan' by trg_tasks_plan_moves, user or agent from the API's
+-- header); never due_at or another task, so nothing cascades. SECURITY
+-- INVOKER: a session only reaches its own tasks and log rows (RLS).
+
+CREATE OR REPLACE FUNCTION restore_pulled_plan(
+  p_user_id UUID,
+  p_task_id UUID,
+  p_move_id UUID,
+  p_from DATE,
+  p_to DATE,
+  p_due_at TIMESTAMPTZ
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_plan DATE;
+  v_due TIMESTAMPTZ;
+  v_latest UUID;
+  v_new DATE;
+BEGIN
+  SELECT plan_day, due_at INTO v_plan, v_due
+    FROM tasks WHERE id = p_task_id AND user_id = p_user_id
+    FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('status', 'not_found', 'plan_day', NULL);
+  END IF;
+  IF v_plan IS DISTINCT FROM p_from OR v_due IS DISTINCT FROM p_due_at THEN
+    RETURN jsonb_build_object('status', 'changed', 'plan_day', v_plan);
+  END IF;
+  -- Read after the lock: a plan change committed before it has its log row by now.
+  SELECT id INTO v_latest
+    FROM task_plan_moves WHERE task_id = p_task_id AND user_id = p_user_id
+    ORDER BY moved_at DESC, id DESC
+    LIMIT 1;
+  IF v_latest IS DISTINCT FROM p_move_id THEN
+    RETURN jsonb_build_object('status', 'changed', 'plan_day', v_plan);
+  END IF;
+  UPDATE tasks SET plan_day = p_to
+    WHERE id = p_task_id AND user_id = p_user_id
+    RETURNING plan_day INTO v_new;
+  RETURN jsonb_build_object('status', CASE WHEN v_new IS NOT DISTINCT FROM p_to THEN 'restored' ELSE 'changed' END, 'plan_day', v_new);
+END;
+$$;
+
+COMMENT ON FUNCTION restore_pulled_plan(UUID, UUID, UUID, DATE, DATE, TIMESTAMPTZ) IS
+  '081: the due-date Undo puts back the plan its change pulled earlier: under the task lock, only while the plan and due date are as that Undo left them and the newest plan-log row is still the pull (p_move_id). plan_day only; returns {status: restored|changed|not_found, plan_day}.';
+
+REVOKE ALL ON FUNCTION restore_pulled_plan(UUID, UUID, UUID, DATE, DATE, TIMESTAMPTZ) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION restore_pulled_plan(UUID, UUID, UUID, DATE, DATE, TIMESTAMPTZ) TO authenticated, service_role;
 
 COMMIT;

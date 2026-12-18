@@ -674,6 +674,97 @@ try {
     assert.deepEqual(planMoves(both).at(-1), [D(2), null, "authenticated", "repeat_pattern"], "made a pattern and parked in one write: the pattern is why");
   });
 
+  // ── Fix round 2 (re-checks of f5e240a) ──────────────────────────────────
+  for (const [who, authSource, label] of [["a session (the panel / preview)", "session", "user"], ["the machine key (MCP undo_date_cascade)", "legacy_api_key", "agent"]]) {
+    await test(`fix r2 P2-A (Q4 + Q5), ${who}: a planned task with NO due date gets a due date before its plan; the due-change Undo puts the due date back to none AND the plan back, logged '${label}' / 'plan', and never says the plan was changed`, async () => {
+      const t = makeTask(userA, { title: "Undated, planned" });
+      assert.equal((await patch(t, { plan_day: D(5) }, authSource)).status, 200);
+      const earlier = await patch(t, { due_at: at(D(3)) }, authSource);
+      assert.equal(earlier.status, 200, JSON.stringify(earlier.body));
+      assert.equal(planOf(t), D(3), "pulled to the new due day");
+      assert.deepEqual(earlier.body.cascade?.plan_moved, { from: D(5), to: D(3) });
+      assert.equal(earlier.body.cascade?.root_old_due_at ?? null, null, "it had no due date before");
+      const undo = await undoDue(t, earlier.body.cascade, authSource);
+      assert.equal(undo.status, 200, JSON.stringify(undo.body));
+      assert.equal(undo.body.root.restored, true);
+      assert.equal(dueDayOf(t), "null", "no due date again");
+      assert.equal(planOf(t), D(5), "and the plan is back");
+      assert.deepEqual(undo.body.plan, { restored: true, plan_day: D(5), restore_plan_day: D(5) });
+      assert.doesNotMatch(undo.body.message, /changed since/i, "no false 'changed since'");
+      assert.match(undo.body.message, /plan is back on/i);
+      assert.deepEqual(planMoves(t).slice(-2), [[D(5), D(3), label, "due_earlier"], [D(3), D(5), label, "plan"]]);
+    });
+  }
+
+  await test("fix r2 P2-B (Q16): Park an undated, planned Backlog task and Undo it (the board's / Tasks' Undo body): the plan comes back and is logged; a real move to the undated Backlog still clears it, and a plan set in that same PATCH is kept", async () => {
+    const { moveUpdates, moveUndoUpdates, moveToChoices } = await import("../src/lib/today/today-board.ts");
+    for (const authSource of ["session", "legacy_api_key"]) {
+      const t = makeTask(userA, { status: "Backlog" });
+      assert.equal((await patch(t, { plan_day: D(4) }, authSource)).status, 200, "an undated Backlog task can hold a plan (Q5, Q15)");
+      const row = json(`SELECT row_to_json(x) FROM (SELECT id, status, due_at, plan_day, start_at, tags FROM tasks WHERE id = ${q(t)}) x;`);
+      const choice = moveToChoices(row, TODAY, TODAY).find((c) => c.kind === "park");
+      assert.equal((await patch(t, moveUpdates(choice).updates, authSource)).status, 200);
+      assert.equal(planOf(t), "null", "Park clears it");
+      const undo = await patch(t, moveUndoUpdates(row, choice), authSource);
+      assert.equal(undo.status, 200, JSON.stringify(undo.body));
+      assert.equal(psql(`SELECT status FROM tasks WHERE id = ${q(t)};`), "Backlog");
+      assert.equal(planOf(t), D(4), `Park's Undo puts the plan back (${authSource})`);
+      assert.equal(undo.body.plan_day, D(4), "the saved row the PATCH returns says so too");
+      assert.deepEqual(planMoves(t).at(-1), [null, D(4), authSource === "session" ? "user" : "agent", "plan"], "the return is logged");
+    }
+    const moved = makeTask(userA, { due_at: at(D(6)) });
+    assert.equal((await patch(moved, { plan_day: D(3) }, "legacy_api_key")).status, 200);
+    assert.equal((await patch(moved, { status: "Backlog", due_at: null }, "legacy_api_key")).status, 200);
+    assert.equal(planOf(moved), "null", "a real move to the undated Backlog still clears it (Q16)");
+    const explicit = makeTask(userA, { due_at: at(D(6)) });
+    assert.equal((await patch(explicit, { plan_day: D(3) })).status, 200);
+    assert.equal((await patch(explicit, { status: "Backlog", due_at: null, plan_day: D(2) })).status, 200);
+    assert.equal(planOf(explicit), D(2), "a plan given in the same PATCH is the caller's choice and is kept, never dropped silently");
+  });
+
+  await test("fix r2 P2-3: the plan restore checks that the plan is still the one the clamp wrote: two re-plans landing between the due-date Undo and the restore (Wed → Tue → Wed) are never overwritten", async () => {
+    const t = makeTask(userA, { title: "Raced plan", due_at: at(D(6)) });
+    assert.equal((await patch(t, { plan_day: D(5) })).status, 200);
+    const earlier = await patch(t, { due_at: at(D(3)) });
+    assert.equal(planOf(t), D(3));
+    // Runs the two re-plans the moment the due-date Undo's SQL function has returned (before the restore).
+    const racing = new Proxy(clientA, {
+      get(target, prop) {
+        if (prop !== "rpc") { const value = Reflect.get(target, prop); return typeof value === "function" ? value.bind(target) : value; }
+        return (name, args, options) => {
+          const builder = target.rpc(name, args, options);
+          if (name !== "undo_task_date_cascade") return builder;
+          const then = builder.then.bind(builder);
+          builder.then = (resolve, reject) => then((value) => {
+            asUser(userA, `UPDATE tasks SET plan_day = ${q(D(2))} WHERE id = ${q(t)}`);
+            asUser(userA, `UPDATE tasks SET plan_day = ${q(D(3))} WHERE id = ${q(t)}`);
+            return value;
+          }).then(resolve, reject);
+          return builder;
+        };
+      },
+    });
+    const body = { action: "undo", cascade_id: earlier.body.cascade.cascade_id ?? null, from_due_at: earlier.body.cascade.root_old_due_at, to_due_at: earlier.body.cascade.root_new_due_at, change_id: earlier.body.cascade.change_id ?? null };
+    const response = await dateCascadeRoute.POST(req("POST", `/api/tasks/${t}/date-cascade`, body, "session", racing), params(t));
+    const undo = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(undo));
+    assert.equal(dueDayOf(t), D(6), "the due date is back");
+    assert.equal(planOf(t), D(3), "the newer hand-made plan (back on the same day) stays");
+    assert.equal(undo.plan?.restored, false, "the reply says the plan was not put back");
+    assert.equal(undo.plan?.plan_day, D(3));
+    assert.deepEqual(planMoves(t).at(-1), [D(2), D(3), "authenticated", "plan"], "the newest row is the second re-plan (plain SQL as the owner): no restore row after it");
+    // The restore function: SECURITY INVOKER (RLS applies), callable by the app's roles, not by anon.
+    const fn = "public.restore_pulled_plan(uuid, uuid, uuid, date, date, timestamptz)";
+    assert.equal(psql(`SELECT prosecdef FROM pg_proc WHERE proname = 'restore_pulled_plan';`), "f");
+    assert.equal(psql(`SELECT has_function_privilege('anon', '${fn}', 'EXECUTE');`), "f");
+    assert.equal(psql(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), "t");
+    // Another user's task: nothing found, nothing written.
+    const other = makeTask(userB, { due_at: at(D(6)), plan_day: D(2) });
+    const moveId = psql(`SELECT id FROM task_plan_moves WHERE task_id = ${q(t)} ORDER BY moved_at DESC LIMIT 1;`);
+    assert.match(asUser(userA, `SELECT restore_pulled_plan(${q(userB)}, ${q(other)}, ${q(moveId)}, ${q(D(2))}, ${q(D(1))}, ${q(at(D(6)))})::text`), /"not_found"/);
+    assert.equal(planOf(other), D(2));
+  });
+
   await test("route: create with a plan (session) saves it; a plan after the due day is a 400", async () => {
     const make = async (body) => {
       const response = await tasksRoute.POST(req("POST", "/api/tasks", body, "session", clientA));

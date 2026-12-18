@@ -424,7 +424,11 @@ export function describeUndo(reply: Pick<DateCascadeUndoReply, 'cascade' | 'root
 
 // ── Undo ─────────────────────────────────────────────────────────────────
 
-interface PlanMoveRow { old_plan_day: string | null; new_plan_day: string | null; reason: string; xact_id: number | string }
+/** 081: puts back the plan a due-date change pulled (see restorePulledPlan). */
+const PLAN_RESTORE_RPC = 'restore_pulled_plan';
+
+interface PlanMoveRow { id: string; old_plan_day: string | null; new_plan_day: string | null; reason: string; xact_id: number | string }
+interface PulledPlan { from: string; to: string; moveId: string }
 interface DueMoveRow { new_due_at: string | null; xact_id: number | string }
 
 /**
@@ -434,11 +438,11 @@ interface DueMoveRow { new_due_at: string | null; xact_id: number | string }
  * now (the change this Undo is about; 062's token check refuses any other). A plan changed since, or pulled by
  * an older change, is left alone. A read that fails leaves the plan alone too (the due date is still put back).
  */
-async function planPulledBy(supabase: SupabaseClient, userId: string, root: Task): Promise<{ from: string; to: string } | null> {
+async function planPulledBy(supabase: SupabaseClient, userId: string, root: Task): Promise<PulledPlan | null> {
   const plan = (root as { plan_day?: string | null }).plan_day ?? null;
   if (!plan || !root.due_at) return null;
   const [planRead, dueRead] = await Promise.all([
-    supabase.from('task_plan_moves').select('old_plan_day, new_plan_day, reason, xact_id')
+    supabase.from('task_plan_moves').select('id, old_plan_day, new_plan_day, reason, xact_id')
       .eq('task_id', root.id).eq('user_id', userId).order('moved_at', { ascending: false }).limit(1).maybeSingle(),
     supabase.from('task_due_moves').select('new_due_at, xact_id')
       .eq('task_id', root.id).eq('user_id', userId).order('moved_at', { ascending: false }).limit(1).maybeSingle(),
@@ -452,36 +456,42 @@ async function planPulledBy(supabase: SupabaseClient, userId: string, root: Task
   if (!planMove || !dueMove || planMove.reason !== 'due_earlier' || planMove.new_plan_day !== plan || !planMove.old_plan_day) return null;
   if (String(planMove.xact_id) !== String(dueMove.xact_id)) return null;
   if (!dueMove.new_due_at || Date.parse(dueMove.new_due_at) !== Date.parse(root.due_at)) return null;
-  return { from: plan, to: planMove.old_plan_day };
+  return { from: plan, to: planMove.old_plan_day, moveId: planMove.id };
 }
 
-/** Puts the pulled plan back (plan_day only: nothing cascades); only while the task still has the pulled plan and the restored due date. */
+/**
+ * Puts the pulled plan back (plan_day only: nothing cascades) through 081's restore_pulled_plan, which locks the
+ * task and restores only while it still has the pulled plan and the restored due date (none matches none: an
+ * undated task, Q5) and the pull is still its newest plan move, so a re-plan since (even back to the same day)
+ * is never overwritten.
+ */
 async function restorePulledPlan(
   supabase: SupabaseClient,
   userId: string,
   taskId: string,
-  pulled: { from: string; to: string },
+  pulled: PulledPlan,
   restoredDueAt: string | null,
   authSource: string | null | undefined
 ): Promise<DateCascadeUndoPlan> {
   const kept: DateCascadeUndoPlan = { restored: false, plan_day: pulled.from, restore_plan_day: pulled.to };
-  if (!restoredDueAt) return kept;
   const { data, error } = await withPlanSource(
-    supabase.from('tasks').update({ plan_day: pulled.to })
-      .eq('id', taskId).eq('user_id', userId).eq('plan_day', pulled.from).eq('due_at', restoredDueAt),
+    supabase.rpc(PLAN_RESTORE_RPC, {
+      p_user_id: userId,
+      p_task_id: taskId,
+      p_move_id: pulled.moveId,
+      p_from: pulled.from,
+      p_to: pulled.to,
+      p_due_at: restoredDueAt,
+    }),
     authSource
-  ).select('plan_day').maybeSingle();
+  );
   if (error) {
     console.error('Putting the plan back after the due-date Undo failed; the due date is back:', error);
     return kept;
   }
-  if (!data) {
-    // Changed meanwhile (re-planned, parked, another date): read what it is now.
-    const now = await supabase.from('tasks').select('plan_day').eq('id', taskId).eq('user_id', userId).maybeSingle();
-    return { ...kept, plan_day: ((now.data as { plan_day?: string | null } | null)?.plan_day) ?? null };
-  }
-  const planDay = (data as { plan_day: string | null }).plan_day ?? null;
-  return { restored: planDay === pulled.to, plan_day: planDay, restore_plan_day: pulled.to };
+  const result = (Array.isArray(data) ? data[0] : data) as { status?: string; plan_day?: string | null } | null;
+  const planDay = result?.plan_day ?? null;
+  return { restored: result?.status === 'restored' && planDay === pulled.to, plan_day: planDay, restore_plan_day: pulled.to };
 }
 
 export async function undoDateChange(

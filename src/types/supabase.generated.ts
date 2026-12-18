@@ -4566,6 +4566,17 @@ export type Database = {
         }
         Returns: Json
       }
+      restore_pulled_plan: {
+        Args: {
+          p_due_at: string | null
+          p_from: string
+          p_move_id: string
+          p_task_id: string
+          p_to: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
       set_task_parent: {
         Args: {
           p_check_only?: boolean

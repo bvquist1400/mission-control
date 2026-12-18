@@ -1,6 +1,6 @@
 -- Rollback for 081_task_plan_day.sql: drops the triggers trg_tasks_plan_moves
 -- and trg_tasks_plan_day_rules, their functions task_plan_moves_record() and
--- tasks_plan_day_rules(), the plan log task_plan_moves, the index
+-- tasks_plan_day_rules(), the Undo's restore_pulled_plan(), the plan log task_plan_moves, the index
 -- idx_tasks_user_plan_day and the column tasks.plan_day. The schema is then as
 -- it was at 080.
 --
@@ -19,6 +19,7 @@ BEGIN;
 
 SET LOCAL lock_timeout = '10s';
 
+DROP FUNCTION IF EXISTS restore_pulled_plan(UUID, UUID, UUID, DATE, DATE, TIMESTAMPTZ);
 DROP TRIGGER IF EXISTS trg_tasks_plan_moves ON tasks;
 DROP TRIGGER IF EXISTS trg_tasks_plan_day_rules ON tasks;
 DROP FUNCTION IF EXISTS task_plan_moves_record();
