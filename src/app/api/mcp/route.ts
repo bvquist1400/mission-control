@@ -31,6 +31,8 @@ const WORK_TYPE_DESCRIPTION =
   'Pace tracking work type: a lowercase slug such as "sc", "plain-dc", "waffle", "colorwork-dc", "chain".';
 const TASK_START_AT_DESCRIPTION =
   'Start date of a multi-day task as ISO string (optional; the due date is the end). It can\'t be after the due date. A task is late only after its due date, never because of its start; a cascade moves only the due date.';
+const TASK_PLAN_DAY_DESCRIPTION =
+  'Plan day YYYY-MM-DD (New York): the day Brent means to work on the task; the Today board shows it on that day instead of its due day. It is not the due date: setting or moving it never changes due_at, never moves any other task (no cascade), never changes priority or status, and a passed plan is never late. Refused after the task\'s due day, in the past, and on a multi-day task (start before due), a Parked task or a repeating pattern. A due date moved earlier than the plan pulls the plan along; Park, Backlog and a multi-day start clear it. Plan changes are logged as made by an agent.';
 const SECTION_PLANNED_START_DESCRIPTION =
   'Planned start date YYYY-MM-DD (timeline only: never changes due dates, overdue, priority or briefs).';
 const SECTION_PLANNED_END_DESCRIPTION =
@@ -582,7 +584,7 @@ function createMcpServer(): McpServer {
   // ── LIST TASKS ────────────────────────────────────────────────────────
   mcp.tool(
     'list_tasks',
-    'List or find active tasks (look up tasks by status, owner, tag, project, section, sprint or due soon) with optional filters, sorted by priority. Done, Parked, and Missed are excluded by default. Pass compact:true for short rows (id, title, status, due_at, owner, priority_score, project_id, section_id, parent_task_id) when the full list is long. Recurring instances expose recurring_template_id and templates expose is_recurring_template/latest_instance_id; use list_recurring_tasks for the paired series view.',
+    'List or find active tasks (look up tasks by status, owner, tag, project, section, sprint or due soon) with optional filters, sorted by priority. Done, Parked, and Missed are excluded by default. Pass compact:true for short rows (id, title, status, due_at, plan_day, owner, priority_score, project_id, section_id, parent_task_id) when the full list is long. plan_day filters to the tasks planned for one day (the day Brent means to work on them, which is not the due date). Recurring instances expose recurring_template_id and templates expose is_recurring_template/latest_instance_id; use list_recurring_tasks for the paired series view.',
     {
       status: z.enum(['Backlog', 'Planned', 'In Progress', 'Blocked/Waiting', 'Parked', 'Missed', 'Done']).optional().describe('Filter by status'),
       needs_review: mcpBoolean().optional().describe('Only tasks flagged for review'),
@@ -600,7 +602,8 @@ function createMcpServer(): McpServer {
       include_missed: mcpBoolean().optional().describe('Include missed recurring occurrences (default: excluded)'),
       limit: z.number().min(1).max(500).optional().describe('Max results (default 100)'),
       offset: z.number().min(0).max(5000).optional().describe('Result offset for pagination'),
-      compact: mcpBoolean().optional().describe('Short rows: id, title, status, due_at, owner, priority_score, project_id, section_id, parent_task_id only (default false: full rows)'),
+      plan_day: z.string().regex(SECTION_PLANNED_DATE_PATTERN, 'plan_day must be YYYY-MM-DD').optional().describe('Only tasks planned for this day (YYYY-MM-DD, New York): plan_day, not the due date'),
+      compact: mcpBoolean().optional().describe('Short rows: id, title, status, due_at, plan_day, owner, priority_score, project_id, section_id, parent_task_id only (default false: full rows)'),
     },
     async (args) => {
       const url = new URL('/api/tasks', 'https://mission-control-orpin-chi.vercel.app');
@@ -612,6 +615,7 @@ function createMcpServer(): McpServer {
       if (args.project_id) url.searchParams.set('project_id', args.project_id);
       if (args.section_id) url.searchParams.set('section_id', args.section_id);
       if (args.sprint_id) url.searchParams.set('sprint_id', args.sprint_id);
+      if (args.plan_day) url.searchParams.set('plan_day', args.plan_day);
       if (args.external_source_system) url.searchParams.set('external_source_system', args.external_source_system);
       if (args.external_source_id) url.searchParams.set('external_source_id', args.external_source_id);
       if (args.due_soon) url.searchParams.set('due_soon', 'true');
@@ -701,7 +705,7 @@ function createMcpServer(): McpServer {
   // ── GET TASK ──────────────────────────────────────────────────────────
   mcp.tool(
     'get_task',
-    'Get (look up, open, view) a single task by ID, including implementation details and explicit recurring template/instance linkage fields. Also returns its dependencies: blocked_by (what this task waits on: dependency_id, type task/commitment, id, title, status, due_at, unresolved) and blocks (the tasks waiting on it: dependency_id, id, title, status, due_at). Change them with add_task_dependency / remove_task_dependency. unblocked_at is set while the task shows "Now unblocked" (the last item it waited on became Done; cleared when it is started, finished, parked, re-dated or blocked again). A child task (subtask: made by Break into tasks, or given a parent with create_task / update_task parent_task_id) has parent_task_id and part_of (its parent task); a parent task lists its children in step_tasks (the first 200, oldest first) and steps_progress (done / total count every child; list_note says when step_tasks is cut).',
+    'Get (look up, open, view) a single task by ID, including implementation details and explicit recurring template/instance linkage fields. Also returns its dependencies: blocked_by (what this task waits on: dependency_id, type task/commitment, id, title, status, due_at, unresolved) and blocks (the tasks waiting on it: dependency_id, id, title, status, due_at). Change them with add_task_dependency / remove_task_dependency. unblocked_at is set while the task shows "Now unblocked" (the last item it waited on became Done; cleared when it is started, finished, parked, re-dated or blocked again). plan_day is the day Brent plans to work on it (YYYY-MM-DD, or null: it sits on its due day); it is not the due date. A child task (subtask: made by Break into tasks, or given a parent with create_task / update_task parent_task_id) has parent_task_id and part_of (its parent task); a parent task lists its children in step_tasks (the first 200, oldest first) and steps_progress (done / total count every child; list_note says when step_tasks is cut).',
     {
       task_id: z.string().describe('Task UUID'),
     },
@@ -728,6 +732,7 @@ function createMcpServer(): McpServer {
       estimate_source: z.enum(['default', 'llm', 'manual']).optional().describe('How the estimate was chosen'),
       start_at: z.string().optional().describe(TASK_START_AT_DESCRIPTION),
       due_at: z.string().optional().describe('Due date as ISO string'),
+      plan_day: z.string().regex(SECTION_PLANNED_DATE_PATTERN, 'plan_day must be YYYY-MM-DD').optional().describe(TASK_PLAN_DAY_DESCRIPTION),
       follow_up_at: z.string().optional().describe('Follow-up date as ISO string'),
       priority_score: z.number().min(0).max(100).optional().describe('Priority 0-100'),
       blocker: mcpBoolean().optional().describe('Is this a blocker?'),
@@ -780,7 +785,7 @@ function createMcpServer(): McpServer {
   // ── UPDATE TASK ───────────────────────────────────────────────────────
   mcp.tool(
     'update_task',
-    'Update an existing task: edit any field, reschedule (move, shift or change due date / start date), rename (title), reassign (owner, owner_label), change status, priority, project or section, or put it under a parent task (parent_task_id: make it a child task / subtask, move it to another parent, or null to clear). Provide task_id and any fields to change. Moving due_at LATER also moves the tasks that wait on this one (cascade): cascade_mode "same_gap" (default) moves them by the same number of working days (Mon-Fri, ET); "only_collisions" moves only a task that would now be due before a task it waits on, to that day. Pass cascade:false to move only this task, or cascade:"preview" to see what would move without saving anything. Done tasks stop the walk (nothing after them moves); Missed and recurring tasks never move; Parked and undated tasks never move but the walk goes past them. Moving a date earlier never moves other tasks. More than 25 moves are refused (nothing saved, the preview comes back) unless cascade_confirm:true. The reply\'s cascade object says which mode ran and lists every task that moved (old and new due date), what was left alone and why, and any project now past its target date (its RAG goes Green to Yellow; this task counts too: moving it past its own project\'s target turns the project Yellow even with cascade:false, and the reply then has a cascade_id to undo). Each moved task gets a comment saying why. To take a date change back, call undo_date_cascade with the reply\'s cascade.cascade_id.',
+    'Update an existing task: edit any field, reschedule (move, shift or change due date / start date), rename (title), reassign (owner, owner_label), change status, priority, project or section, or put it under a parent task (parent_task_id: make it a child task / subtask, move it to another parent, or null to clear). Provide task_id and any fields to change. Moving due_at LATER also moves the tasks that wait on this one (cascade): cascade_mode "same_gap" (default) moves them by the same number of working days (Mon-Fri, ET); "only_collisions" moves only a task that would now be due before a task it waits on, to that day. Pass cascade:false to move only this task, or cascade:"preview" to see what would move without saving anything. Done tasks stop the walk (nothing after them moves); Missed and recurring tasks never move; Parked and undated tasks never move but the walk goes past them. Moving a date earlier never moves other tasks. More than 25 moves are refused (nothing saved, the preview comes back) unless cascade_confirm:true. The reply\'s cascade object says which mode ran and lists every task that moved (old and new due date), what was left alone and why, and any project now past its target date (its RAG goes Green to Yellow; this task counts too: moving it past its own project\'s target turns the project Yellow even with cascade:false, and the reply then has a cascade_id to undo). Each moved task gets a comment saying why. To take a date change back, call undo_date_cascade with the reply\'s cascade.cascade_id. plan_day is separate from the due date: a plan move never cascades, never changes the due date and never moves another task.',
     {
       task_id: z.string().describe('Task UUID'),
       title: z.string().optional(),
@@ -792,6 +797,7 @@ function createMcpServer(): McpServer {
       actual_minutes: z.number().int().min(0).nullable().optional(),
       start_at: z.string().nullable().optional().describe(`${TASK_START_AT_DESCRIPTION} Null clears it.`),
       due_at: z.string().nullable().optional(),
+      plan_day: z.string().regex(SECTION_PLANNED_DATE_PATTERN, 'plan_day must be YYYY-MM-DD').nullable().optional().describe(`${TASK_PLAN_DAY_DESCRIPTION} Null clears it (the task goes back to its due day).`),
       needs_review: mcpBoolean().optional(),
       blocker: mcpBoolean().optional(),
       waiting_on: z.string().nullable().optional(),

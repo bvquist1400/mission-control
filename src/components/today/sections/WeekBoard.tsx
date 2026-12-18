@@ -45,6 +45,7 @@ import {
   lateCopyLabel,
   moveToChoices,
   moveToastText,
+  moveUndoUpdates,
   moveUpdates,
   overdueLabel,
   railQueue,
@@ -715,7 +716,7 @@ export function WeekBoard({
     if (movingIds.has(task.id)) return;
     const plan = moveUpdates(choice);
     if (plan.kind !== "status") return;
-    const undo = choice.kind === "backlog" ? { status: task.status, due_at: task.due_at } : { status: task.status };
+    const undo = moveUndoUpdates(task, choice);
     const restore = () => setTasks((prev) => (prev.some((item) => item.id === task.id) ? prev : [task, ...prev]));
     markBusy(setMovingIds, task.id, true);
     setError(null);

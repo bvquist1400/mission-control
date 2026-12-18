@@ -3455,6 +3455,51 @@ export type Database = {
         }
         Relationships: []
       }
+      task_plan_moves: {
+        Row: {
+          id: string
+          moved_at: string
+          new_plan_day: string | null
+          old_plan_day: string | null
+          reason: string
+          source: string
+          task_id: string
+          user_id: string
+          xact_id: number
+        }
+        ComputedFields: never
+        Insert: {
+          id?: string
+          moved_at?: string
+          new_plan_day?: string | null
+          old_plan_day?: string | null
+          reason?: string
+          source?: string
+          task_id: string
+          user_id: string
+          xact_id?: number
+        }
+        Update: {
+          id?: string
+          moved_at?: string
+          new_plan_day?: string | null
+          old_plan_day?: string | null
+          reason?: string
+          source?: string
+          task_id?: string
+          user_id?: string
+          xact_id?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "task_plan_moves_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       task_status_transitions: {
         Row: {
           created_at: string
@@ -3713,6 +3758,7 @@ export type Database = {
           parent_task_id: string | null
           pinned: boolean
           pinned_excerpt: string | null
+          plan_day: string | null
           priority_score: number
           project_id: string | null
           recurrence: Json | null
@@ -3765,6 +3811,7 @@ export type Database = {
           parent_task_id?: string | null
           pinned?: boolean
           pinned_excerpt?: string | null
+          plan_day?: string | null
           priority_score?: number
           project_id?: string | null
           recurrence?: Json | null
@@ -3815,6 +3862,7 @@ export type Database = {
           parent_task_id?: string | null
           pinned?: boolean
           pinned_excerpt?: string | null
+          plan_day?: string | null
           priority_score?: number
           project_id?: string | null
           recurrence?: Json | null

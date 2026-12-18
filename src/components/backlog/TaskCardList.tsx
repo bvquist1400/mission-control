@@ -10,7 +10,7 @@ import { useToast } from "@/components/ui/Toast";
 import { useTaskMutation } from "@/hooks/useTaskMutation";
 import { patchTaskWithReply } from "@/lib/tasks-client";
 import { withUnblockPillRule } from "@/lib/task-unblocks";
-import { moveToastText, moveUpdates, dueAtForBoardDay, type MoveChoice } from "@/lib/today/today-board";
+import { moveToastText, moveUndoUpdates, moveUpdates, dueAtForBoardDay, type MoveChoice } from "@/lib/today/today-board";
 import { addDateOnlyDays } from "@/lib/today/week-board";
 import {
   STATUS_LABELS,
@@ -195,12 +195,12 @@ export function TaskCardList({
     } else {
       const plan = moveUpdates(choice);
       if (plan.kind === "status") {
-        const undo = choice.kind === "backlog" ? { status: task.status, due_at: task.due_at } : { status: task.status };
+        const undo = moveUndoUpdates(task, choice);
         await updateTaskWithUndo(task.id, plan.updates, undo, {
           message: moveToastText(choice, task.title),
           onOptimistic: () => patchLocal(task.id, plan.updates as Partial<TaskWithImplementation>),
-          onRollback: () => patchLocal(task.id, { status: task.status, due_at: task.due_at }),
-          onUndo: () => patchLocal(task.id, { status: task.status, due_at: task.due_at }),
+          onRollback: () => patchLocal(task.id, { status: task.status, due_at: task.due_at, plan_day: task.plan_day }),
+          onUndo: () => patchLocal(task.id, { status: task.status, due_at: task.due_at, plan_day: undo.plan_day ?? null }),
           failureMessage: "Couldn't move the task.",
         });
       }

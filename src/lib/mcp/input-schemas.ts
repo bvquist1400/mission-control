@@ -260,6 +260,7 @@ export const COMPACT_TASK_FIELDS = [
   'title',
   'status',
   'due_at',
+  'plan_day',
   'owner',
   'priority_score',
   'project_id',

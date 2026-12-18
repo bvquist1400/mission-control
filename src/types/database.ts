@@ -123,6 +123,8 @@ export interface Task {
   source_checklist_item_id: string | null;
   /** Now unblocked (migration 067): set while the task shows the green "Now unblocked" pill; written only by the database. */
   unblocked_at: string | null;
+  /** Plan day (migration 081): the ET day Brent means to work on it (YYYY-MM-DD); null = it sits on its due day. Never after the due day. */
+  plan_day: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -452,6 +454,8 @@ export interface TaskUpdatePayload {
   estimate_source?: EstimateSource;
   start_at?: string | null;
   due_at?: string | null;
+  /** Plan day (081): YYYY-MM-DD or null to clear; never after the due day, never in the past. Moves nothing else. */
+  plan_day?: string | null;
   needs_review?: boolean;
   blocker?: boolean;
   waiting_on?: string | null;

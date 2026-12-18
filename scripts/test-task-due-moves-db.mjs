@@ -576,6 +576,20 @@ try {
     assert.deepEqual((await movedLines()).filter(([title]) => title === "Plain route move"), [["Plain route move", "2026-12-01", "2026-12-10", "due_move"]]);
   });
 
+  await test("plan days (081): a plan-only PATCH writes no due-move row and draws no Moved line; a due moved earlier than the plan writes exactly one due-move row (the plan's own move goes to task_plan_moves)", async () => {
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const day = (n) => { const d = new Date(`${today}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+    const t = makeTask(userA, { title: "Planned, not moved", due_at: endOf(day(8)) });
+    const r = await patch(t, { plan_day: day(3) });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(moves(t), [], "no due-move row for a plan move");
+    const r2 = await patch(t, { due_at: endOf(day(2)) });
+    assert.equal(r2.status, 200, JSON.stringify(r2.body));
+    assert.equal(moves(t).length, 1, "one due move");
+    assert.equal(psql(`SELECT plan_day FROM tasks WHERE id = ${q(t)};`), day(2));
+    assert.equal(psql(`SELECT count(*) FROM task_plan_moves WHERE task_id = ${q(t)};`), "2");
+  });
+
   await test("route: a bulk due set (cascade:false + cascade_quiet, one PATCH per task) shows every task as Moved", async () => {
     const ids = ["Bulk one", "Bulk two", "Bulk three"].map((title) => makeTask(userA, { title, due_at: endOf("2026-12-02") }));
     for (const id of ids) {

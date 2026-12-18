@@ -241,6 +241,62 @@ export async function queryWeeklyBoardTasks(
 }
 
 /**
+ * Plan days (081, step 3): the open tasks planned on or before `to` (and on or
+ * after `from` when given), dated or not. The Today preview places a task by
+ * its plan, else its due day (Q1), so the week's board also needs the tasks
+ * planned in the week whose due date is later (or that have none, Q5), and the
+ * tasks whose plan has passed (they roll forward to today, Q3: `from` null).
+ * Only the preview calls this (the `view=weekly_board&plans=1` branch and
+ * TodayPreviewSection); `/` keeps reading `queryWeeklyBoardTasks` alone.
+ * Rows carry `checklist_rows` like the board's.
+ */
+export async function queryPlannedBoardTasks(
+  supabase: SupabaseClient,
+  userId: string,
+  range: { from: string | null; to: string },
+  limit = 200,
+  scope: TaskScope = 'all'
+): Promise<TaskWithImplementation[]> {
+  let query = supabase
+    .from('tasks')
+    .select(TODAY_TASK_SELECT)
+    .eq('user_id', userId)
+    .not('plan_day', 'is', null)
+    .lte('plan_day', range.to)
+    .neq('status', 'Done')
+    .neq('status', 'Parked')
+    .neq('status', 'Missed')
+    .order('plan_day', { ascending: true })
+    .order('priority_score', { ascending: false })
+    .order('id', { ascending: true });
+
+  if (range.from) {
+    query = query.gte('plan_day', range.from);
+  }
+
+  const fetchLimit = scope === 'all' ? limit : 1000;
+  const { data, error } = await query.limit(fetchLimit);
+
+  if (error) {
+    throw error;
+  }
+
+  return filterTasksByScope(
+    normalizeTodayTasks((data || []) as Array<Record<string, unknown>>),
+    scope
+  ).slice(0, limit);
+}
+
+/** The board's tasks and the planned ones (`queryPlannedBoardTasks`) in one list, each task once (board order first). */
+export function mergeBoardAndPlanned(
+  board: TaskWithImplementation[],
+  planned: TaskWithImplementation[]
+): TaskWithImplementation[] {
+  const seen = new Set(board.map((task) => task.id));
+  return [...board, ...planned.filter((task) => !seen.has(task.id))];
+}
+
+/**
  * Today's board: the Done tasks whose line sits in the shown week (`weekStart`
  * to `weekEnd`, both instants), for the struck-through lines on their day and
  * the folded "n done" line. One read for every week, the current one included

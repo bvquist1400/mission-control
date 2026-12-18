@@ -1,0 +1,603 @@
+#!/usr/bin/env node
+// Database tests for plan days (baseline-redesign-v2 step 3, migration 081:
+// tasks.plan_day, trg_tasks_plan_day_rules, task_plan_moves +
+// trg_tasks_plan_moves), against a LOCAL Supabase stack with every migration
+// applied (scripts/test-stack/up.sh):
+//
+//   PLAN_DAY_TEST_SUPABASE_URL=$STACK_API_URL PLAN_DAY_TEST_ANON_KEY=$STACK_ANON_KEY \
+//   PLAN_DAY_TEST_SERVICE_ROLE_KEY=$STACK_SERVICE_ROLE_KEY \
+//   PLAN_DAY_TEST_DB_CONTAINER=$STACK_DB_CONTAINER npm run test:task-plan-day-db
+//
+// Writes run in psql signed in as a throwaway user (SET ROLE authenticated +
+// request.jwt.claims, what PostgREST does), so RLS applies; the route tests
+// call the real PATCH / create / undo handlers on the real database.
+//
+// Part 1: 081 itself: rollback leaves the schema exactly as before 081 (a
+//         catalog signature), apply twice (re-runnable), the column (DATE, no
+//         default, no backfill), the index, the log's policies / grants /
+//         indexes, both triggers and functions; rollback and re-apply.
+// Part 2: the rules: a due date moved earlier than the plan pulls it along (and
+//         a later one leaves it); a start that makes the task multi-day clears
+//         it; Park clears it; a repeating pattern holds none; INSERT obeys the
+//         same rules and never logs.
+// Part 3: the log: one row per change (old / new / source / reason), none for
+//         a due-only change, one row per task per transaction (and none for a
+//         plan put back inside one), source from the API's header (user /
+//         agent) else the JWT role, 'database' from 067's unblock revert; a
+//         failing log never breaks the task update; RLS (owner SELECT only, no
+//         writes through the API roles); a deleted task takes its rows.
+// Part 4: a plan write is not a date write: due_change_id, priority_score,
+//         status, unblocked_at, the due-move log (080) and every other task
+//         are untouched.
+// Part 5: the real routes: a plan-only PATCH on a task with five waiting tasks
+//         (session: source user; MCP key: source agent); a due moved earlier
+//         through the PATCH clamps it; Backlog / Park clear it and their Undo
+//         PATCH puts it back; a cascade Undo moving a task back earlier clamps
+//         its plan; the API refuses a plan after the due day, in the past and
+//         on a multi-day task; create with a plan; the planned-tasks read for
+//         the Today preview (past plans included, Done / Parked excluded).
+// Each test reports and the run continues; throwaway users are deleted at the end.
+// PLAN_DAY_TEST_BEFORE=1 takes 081 off and skips Part 1, to show the rule tests
+// failing on a database without 081 (fail-before-fix); 081 is put back at the
+// end of that run.
+
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createClient } from "@supabase/supabase-js";
+
+const url = process.env.PLAN_DAY_TEST_SUPABASE_URL;
+const anonKey = process.env.PLAN_DAY_TEST_ANON_KEY;
+const serviceKey = process.env.PLAN_DAY_TEST_SERVICE_ROLE_KEY;
+const dbContainer = process.env.PLAN_DAY_TEST_DB_CONTAINER;
+const BEFORE = process.env.PLAN_DAY_TEST_BEFORE === "1";
+
+if (!url || !anonKey || !serviceKey || !dbContainer) {
+  console.error("Set PLAN_DAY_TEST_SUPABASE_URL, PLAN_DAY_TEST_ANON_KEY, PLAN_DAY_TEST_SERVICE_ROLE_KEY and PLAN_DAY_TEST_DB_CONTAINER (local stack only).");
+  process.exit(2);
+}
+if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname)) {
+  console.error(`Refusing to run against ${url}: this test creates and deletes users and rolls a migration back. Local stacks only.`);
+  process.exit(2);
+}
+
+process.env.NEXT_PUBLIC_SUPABASE_URL = url;
+process.env.SUPABASE_SERVICE_ROLE_KEY = serviceKey;
+
+const MIGRATION = readFileSync(new URL("../supabase/migrations/081_task_plan_day.sql", import.meta.url), "utf8");
+const ROLLBACK = readFileSync(new URL("../supabase/rollbacks/081_task_plan_day.down.sql", import.meta.url), "utf8");
+
+function psql(sql) {
+  return execFileSync(
+    "docker",
+    ["exec", "-i", dbContainer, "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"],
+    { input: sql, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }
+  ).trim();
+}
+function psqlWithStderr(sql) {
+  const result = spawnSync("docker", ["exec", "-i", dbContainer, "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"], { input: sql, encoding: "utf8" });
+  if (result.status !== 0) throw new Error(result.stderr);
+  return { out: result.stdout.trim(), err: result.stderr };
+}
+function psqlFails(sql) {
+  try {
+    psql(sql);
+  } catch (error) {
+    return String(error.stderr ?? error.message);
+  }
+  throw new Error(`expected an error from: ${sql.slice(0, 200)}`);
+}
+const json = (sql) => JSON.parse(psql(sql) || "null");
+const claims = (userId) => `'{"sub":"${userId}","role":"authenticated"}'`;
+const asUser = (userId, sql, headers = null) =>
+  psql(`BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claims', ${claims(userId)}, true) IS NOT NULL;${headers ? ` SELECT set_config('request.headers', ${q(JSON.stringify(headers))}, true) IS NOT NULL;` : ""} ${sql}; COMMIT;`)
+    .split("\n")
+    .slice(headers ? 2 : 1)
+    .join("\n")
+    .trim();
+const asUserFails = (userId, sql) =>
+  psqlFails(`BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claims', ${claims(userId)}, true) IS NOT NULL; ${sql}; COMMIT;`);
+const q = (value) => (value === null || value === undefined ? "NULL" : `'${String(value).replace(/'/g, "''")}'`);
+
+const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+const users = [];
+const logins = new Map();
+async function makeUser(prefix) {
+  const password = randomUUID();
+  const { data, error } = await admin.auth.admin.createUser({ email: `${prefix}-${randomUUID().slice(0, 8)}@example.test`, password, email_confirm: true });
+  if (error) throw error;
+  users.push(data.user.id);
+  logins.set(data.user.id, { email: data.user.email, password });
+  return data.user.id;
+}
+async function userClient(id) {
+  const client = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const { error } = await client.auth.signInWithPassword(logins.get(id));
+  if (error) throw error;
+  return client;
+}
+
+let passed = 0;
+const failures = [];
+async function test(name, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`ok - ${name}`);
+  } catch (error) {
+    failures.push(name);
+    console.log(`not ok - ${name}\n  ${String(error?.stack ?? error).split("\n").slice(0, 10).join("\n  ")}`);
+  }
+}
+
+// Days relative to the real ET today (the API refuses a plan in the past).
+const TODAY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+const D = (days) => {
+  const d = new Date(`${TODAY}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+// End of an ET day (17:00 ET is safely inside it in EST and EDT).
+const at = (date, hour = 17) => {
+  for (const offset of ["-05:00", "-04:00"]) {
+    const iso = new Date(`${date}T${String(hour).padStart(2, "0")}:00:00${offset}`).toISOString();
+    const et = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" }).formatToParts(new Date(iso));
+    const parts = Object.fromEntries(et.map((p) => [p.type, p.value]));
+    if (`${parts.year}-${parts.month}-${parts.day}` === date && Number(parts.hour) === hour) return iso;
+  }
+  throw new Error(`no ET instant for ${date}`);
+};
+
+function makeTask(userId, fields = {}) {
+  const row = { title: `Task ${randomUUID().slice(0, 6)}`, status: "Planned", base_priority: 50, priority_score: 50, ...fields };
+  const columns = ["user_id", ...Object.keys(row)];
+  const values = [q(userId), ...Object.values(row).map((value) => (Array.isArray(value) ? `ARRAY[${value.map(q).join(",")}]::TEXT[]` : typeof value === "boolean" ? String(value) : q(value)))];
+  return asUser(userId, `INSERT INTO tasks (${columns.join(", ")}) VALUES (${values.join(", ")}) RETURNING id`);
+}
+const planOf = (taskId) => psql(`SELECT COALESCE(plan_day::text, 'null') FROM tasks WHERE id = ${q(taskId)};`);
+const planMoves = (taskId) =>
+  json(`SELECT COALESCE(json_agg(json_build_array(old_plan_day, new_plan_day, source, reason) ORDER BY moved_at, id), '[]') FROM task_plan_moves WHERE task_id = ${q(taskId)};`);
+const dueMoves = (taskId) => Number(psql(`SELECT count(*) FROM task_due_moves WHERE task_id = ${q(taskId)};`));
+const hasColumn = () => psql(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'tasks' AND column_name = 'plan_day';`) === "1";
+
+// Every public table, column, index, trigger, function and policy: equal signatures = the same schema.
+const SIGNATURE_SQL = `SELECT md5(string_agg(x, '|' ORDER BY x)) FROM (
+  SELECT 'col:' || table_name || '.' || column_name || ':' || data_type || ':' || is_nullable || ':' || COALESCE(column_default, '') AS x FROM information_schema.columns WHERE table_schema = 'public'
+  UNION ALL SELECT 'trg:' || tgrelid::regclass::text || '.' || tgname || ':' || pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal AND tgrelid::regclass::text NOT LIKE '%.%'
+  UNION ALL SELECT 'idx:' || indexname || ':' || indexdef FROM pg_indexes WHERE schemaname = 'public'
+  UNION ALL SELECT 'fn:' || p.oid::regprocedure::text || ':' || md5(p.prosrc) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public'
+  UNION ALL SELECT 'pol:' || tablename || '.' || policyname || ':' || cmd FROM pg_policies WHERE schemaname = 'public'
+  UNION ALL SELECT 'rel:' || c.relname || ':' || c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public'
+) s;`;
+
+const userA = await makeUser("plan-a");
+const userB = await makeUser("plan-b");
+
+try {
+  if (BEFORE) {
+    psql(ROLLBACK);
+    console.log("# PLAN_DAY_TEST_BEFORE=1: 081 taken off; Part 1 skipped (fail-before run).");
+  } else {
+    // ── Part 1: 081 itself ──────────────────────────────────────────────────
+    await test("081: rollback leaves the schema exactly as before 081 (signature), apply twice is re-runnable, and down → up → down gives the same pre-081 schema again", () => {
+      psql(ROLLBACK);
+      assert.equal(hasColumn(), false);
+      const before = psql(SIGNATURE_SQL);
+      psql(MIGRATION);
+      psql(MIGRATION);
+      assert.equal(hasColumn(), true);
+      const applied = psql(SIGNATURE_SQL);
+      assert.notEqual(applied, before);
+      psql(ROLLBACK);
+      psql(ROLLBACK);
+      assert.equal(psql(SIGNATURE_SQL), before, "the rollback (run twice) restores the pre-081 schema");
+      psql(MIGRATION);
+      assert.equal(psql(SIGNATURE_SQL), applied, "re-applied: the same 081 schema");
+    });
+
+    await test("081: tasks.plan_day is a nullable DATE with no default and no backfill; the partial index (user_id, plan_day) WHERE plan_day IS NOT NULL", () => {
+      assert.equal(psql(`SELECT data_type || ',' || is_nullable || ',' || COALESCE(column_default, '-') FROM information_schema.columns WHERE table_name = 'tasks' AND column_name = 'plan_day';`), "date,YES,-");
+      assert.equal(psql(`SELECT count(*) FROM tasks WHERE plan_day IS NOT NULL;`), "0", "no backfill: every task sits on its due day");
+      assert.match(psql(`SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_tasks_user_plan_day';`), /ON public\.tasks USING btree \(user_id, plan_day\) WHERE \(plan_day IS NOT NULL\)/);
+    });
+
+    await test("081: the plan log: RLS on, 4 policies (owner SELECT; no INSERT / UPDATE / DELETE), SELECT-only grants, no anon, its indexes, FK to tasks ON DELETE CASCADE and none to auth.users", () => {
+      assert.equal(psql(`SELECT relrowsecurity FROM pg_class WHERE oid = 'public.task_plan_moves'::regclass;`), "t");
+      assert.deepEqual(
+        psql(`SELECT string_agg(cmd || ':' || COALESCE(qual, '') || '|' || COALESCE(with_check, ''), ';' ORDER BY cmd) FROM pg_policies WHERE tablename = 'task_plan_moves';`).split(";"),
+        ["DELETE:false|", "INSERT:|false", "SELECT:(( SELECT auth.uid() AS uid) = user_id)|", "UPDATE:false|false"]
+      );
+      for (const role of ["authenticated", "service_role"]) {
+        assert.equal(psql(`SELECT has_table_privilege('${role}', 'public.task_plan_moves', 'SELECT');`), "t", `${role} SELECT`);
+        for (const right of ["INSERT", "UPDATE", "DELETE", "TRUNCATE"]) {
+          assert.equal(psql(`SELECT has_table_privilege('${role}', 'public.task_plan_moves', '${right}');`), "f", `${role} ${right}`);
+        }
+      }
+      assert.equal(psql(`SELECT has_table_privilege('anon', 'public.task_plan_moves', 'SELECT');`), "f");
+      assert.deepEqual(
+        psql(`SELECT string_agg(indexname, ',' ORDER BY indexname) FROM pg_indexes WHERE tablename = 'task_plan_moves';`).split(","),
+        ["idx_task_plan_moves_task_moved", "idx_task_plan_moves_user_moved", "task_plan_moves_pkey"]
+      );
+      assert.deepEqual(
+        psql(`SELECT string_agg(confrelid::regclass::text || ':' || confdeltype, ',') FROM pg_constraint WHERE conrelid = 'public.task_plan_moves'::regclass AND contype = 'f';`).split(","),
+        ["tasks:c"]
+      );
+      assert.equal(psql(`SELECT column_default FROM information_schema.columns WHERE table_name = 'task_plan_moves' AND column_name = 'moved_at';`), "clock_timestamp()");
+    });
+
+    await test("081: the triggers and functions: BEFORE rules on due_at/start_at/plan_day/status/is_recurring_template only while a plan is set; AFTER log on any UPDATE that changes the plan (so BEFORE-trigger clamps are logged); SECURITY DEFINER, fixed search_path, lock_timeout 50ms, no EXECUTE for the API roles", () => {
+      assert.match(
+        psql(`SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'trg_tasks_plan_day_rules';`),
+        /BEFORE INSERT OR UPDATE OF due_at, start_at, plan_day, status, is_recurring_template ON public\.tasks FOR EACH ROW WHEN \(\(new\.plan_day IS NOT NULL\)\) EXECUTE FUNCTION tasks_plan_day_rules\(\)/
+      );
+      assert.match(
+        psql(`SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'trg_tasks_plan_moves';`),
+        /AFTER UPDATE ON public\.tasks FOR EACH ROW WHEN \(\(old\.plan_day IS DISTINCT FROM new\.plan_day\)\) EXECUTE FUNCTION task_plan_moves_record\(\)/
+      );
+      assert.equal(psql(`SELECT prosecdef FROM pg_proc WHERE proname = 'task_plan_moves_record';`), "t");
+      assert.equal(psql(`SELECT array_to_string(proconfig, ',') FROM pg_proc WHERE proname = 'task_plan_moves_record';`), "search_path=public, pg_temp,lock_timeout=50ms");
+      assert.equal(psql(`SELECT prosecdef FROM pg_proc WHERE proname = 'tasks_plan_day_rules';`), "f");
+      for (const fn of ["task_plan_moves_record()", "tasks_plan_day_rules()"]) {
+        assert.equal(psql(`SELECT has_function_privilege('authenticated', 'public.${fn}', 'EXECUTE');`), "f", fn);
+      }
+      // 080's due-move trigger still fires only on due_at.
+      assert.match(psql(`SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'trg_tasks_due_moves';`), /AFTER UPDATE OF due_at ON public\.tasks/);
+    });
+  }
+
+  // ── Part 2: the rules ────────────────────────────────────────────────────
+  await test("Q4: a due date moved to a day BEFORE the plan pulls the plan to that day (logged 'due_earlier'); a due date moved later leaves it; the due day itself is fine", () => {
+    const t = makeTask(userA, { due_at: at(D(6)) });
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(5))} WHERE id = ${q(t)}`);
+    asUser(userA, `UPDATE tasks SET due_at = ${q(at(D(9)))} WHERE id = ${q(t)}`);
+    assert.equal(planOf(t), D(5), "a later due date leaves the plan");
+    asUser(userA, `UPDATE tasks SET due_at = ${q(at(D(5)))} WHERE id = ${q(t)}`);
+    assert.equal(planOf(t), D(5), "due on the plan day: plan unchanged");
+    asUser(userA, `UPDATE tasks SET due_at = ${q(at(D(3)))} WHERE id = ${q(t)}`);
+    assert.equal(planOf(t), D(3), "pulled along to the new due day");
+    assert.deepEqual(planMoves(t), [[null, D(5), "authenticated", "plan"], [D(5), D(3), "authenticated", "due_earlier"]]);
+  });
+
+  await test("Q4 (ET days): a due at 23:30 ET on the plan day is the same day (no clamp); clearing the due date leaves the plan (Q5)", () => {
+    const t = makeTask(userA, { due_at: at(D(6)) });
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(4))} WHERE id = ${q(t)}`);
+    asUser(userA, `UPDATE tasks SET due_at = ${q(at(D(4), 23))} WHERE id = ${q(t)}`);
+    assert.equal(planOf(t), D(4));
+    asUser(userA, `UPDATE tasks SET due_at = NULL WHERE id = ${q(t)}`);
+    assert.equal(planOf(t), D(4), "a plan with no due date stays (placed by plan)");
+  });
+
+  await test("Q7: a start date that makes the task multi-day clears the plan (logged 'multi_day'); a start on the due day (one-day task) keeps it", () => {
+    const t = makeTask(userA, { due_at: at(D(6)) });
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(5))} WHERE id = ${q(t)}`);
+    asUser(userA, `UPDATE tasks SET start_at = ${q(at(D(6), 9))} WHERE id = ${q(t)}`);
+    assert.equal(planOf(t), D(5), "start on the due day: still a one-day task");
+    asUser(userA, `UPDATE tasks SET start_at = ${q(at(D(2), 9))} WHERE id = ${q(t)}`);
+    assert.equal(planOf(t), "null");
+    assert.deepEqual(planMoves(t).at(-1), [D(5), null, "authenticated", "multi_day"]);
+    // And a plan can't be put on a multi-day task by SQL either.
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(3))} WHERE id = ${q(t)}`);
+    assert.equal(planOf(t), "null");
+  });
+
+  await test("Q16: Park clears the plan on every path (a plain status UPDATE; logged 'parked'); Undo (status back + plan) puts it back; Backlog with no date (the app's PATCH) logs 'backlog'", () => {
+    const t = makeTask(userA, { due_at: at(D(6)) });
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(2))} WHERE id = ${q(t)}`);
+    asUser(userA, `UPDATE tasks SET status = 'Parked' WHERE id = ${q(t)}`);
+    assert.equal(planOf(t), "null");
+    assert.deepEqual(planMoves(t).at(-1), [D(2), null, "authenticated", "parked"]);
+    asUser(userA, `UPDATE tasks SET status = 'Planned', plan_day = ${q(D(2))} WHERE id = ${q(t)}`);
+    assert.equal(planOf(t), D(2), "Undo puts it back");
+    asUser(userA, `UPDATE tasks SET status = 'Backlog', due_at = NULL, plan_day = NULL WHERE id = ${q(t)}`);
+    assert.deepEqual(planMoves(t).at(-1), [D(2), null, "authenticated", "backlog"]);
+    // A parked task can't hold a plan.
+    asUser(userA, `UPDATE tasks SET status = 'Parked' WHERE id = ${q(t)}`);
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(1))} WHERE id = ${q(t)}`);
+    assert.equal(planOf(t), "null");
+  });
+
+  await test("Q6: a repeating pattern holds no plan (made into a pattern: cleared, logged 'repeat_pattern'); a plan can't be set on one", () => {
+    const t = makeTask(userA, { due_at: at(D(6)) });
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(2))} WHERE id = ${q(t)}`);
+    psql(`UPDATE tasks SET is_recurring_template = true WHERE id = ${q(t)};`);
+    assert.equal(planOf(t), "null");
+    assert.deepEqual(planMoves(t).at(-1), [D(2), null, "sql", "repeat_pattern"]);
+    psql(`UPDATE tasks SET plan_day = ${q(D(2))} WHERE id = ${q(t)};`);
+    assert.equal(planOf(t), "null");
+  });
+
+  await test("INSERT obeys the rules (a plan after the due day is pulled to it; multi-day or Parked = none) and never logs", () => {
+    const a = makeTask(userA, { due_at: at(D(3)), plan_day: D(5) });
+    assert.equal(planOf(a), D(3));
+    const b = makeTask(userA, { start_at: at(D(1), 9), due_at: at(D(4)), plan_day: D(2) });
+    assert.equal(planOf(b), "null");
+    const c = makeTask(userA, { status: "Parked", plan_day: D(2) });
+    assert.equal(planOf(c), "null");
+    const d = makeTask(userA, { plan_day: D(2) });
+    assert.equal(planOf(d), D(2), "no due date: the plan stands (Q5)");
+    for (const t of [a, b, c, d]) assert.deepEqual(planMoves(t), [], "no row on INSERT");
+  });
+
+  // ── Part 3: the log ──────────────────────────────────────────────────────
+  await test("log: one row per plan change (set, move, clear) with old/new/source/reason; none for a due-only change, the same value, or another column", () => {
+    const t = makeTask(userA, { due_at: at(D(8)) });
+    asUser(userA, `UPDATE tasks SET due_at = ${q(at(D(9)))} WHERE id = ${q(t)}`);
+    asUser(userA, `UPDATE tasks SET title = 'Renamed' WHERE id = ${q(t)}`);
+    assert.deepEqual(planMoves(t), [], "due-only and title-only changes write no plan row");
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(2))} WHERE id = ${q(t)}`);
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(2))} WHERE id = ${q(t)}`);
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(3))} WHERE id = ${q(t)}`);
+    asUser(userA, `UPDATE tasks SET plan_day = NULL WHERE id = ${q(t)}`);
+    assert.deepEqual(planMoves(t), [
+      [null, D(2), "authenticated", "plan"],
+      [D(2), D(3), "authenticated", "plan"],
+      [D(3), null, "authenticated", "plan"],
+    ]);
+  });
+
+  await test("log source: the API's x-baseline-plan-source header says user or agent; anything else falls back to the JWT role; plain SQL is 'sql'", () => {
+    const t = makeTask(userA, { due_at: at(D(8)) });
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(1))} WHERE id = ${q(t)}`, { "x-baseline-plan-source": "agent" });
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(2))} WHERE id = ${q(t)}`, { "x-baseline-plan-source": "user" });
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(3))} WHERE id = ${q(t)}`, { "x-baseline-plan-source": "admin; drop table" });
+    psql(`UPDATE tasks SET plan_day = ${q(D(4))} WHERE id = ${q(t)};`);
+    assert.deepEqual(planMoves(t).map((row) => row[2]), ["agent", "user", "authenticated", "sql"]);
+  });
+
+  await test("log: one row per task per transaction (A → B → C in one transaction = A → C); a plan put back inside one transaction = no row; a bulk UPDATE logs each task once", () => {
+    const t = makeTask(userA, { due_at: at(D(8)) });
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(1))} WHERE id = ${q(t)}`);
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(2))} WHERE id = ${q(t)}; UPDATE tasks SET plan_day = ${q(D(3))} WHERE id = ${q(t)}`);
+    assert.deepEqual(planMoves(t).at(-1), [D(1), D(3), "authenticated", "plan"]);
+    const count = planMoves(t).length;
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(4))} WHERE id = ${q(t)}; UPDATE tasks SET plan_day = ${q(D(3))} WHERE id = ${q(t)}`);
+    assert.equal(planMoves(t).length, count, "back where it began: no row");
+    const many = [1, 2, 3].map(() => makeTask(userA, { due_at: at(D(8)) }));
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(5))} WHERE id IN (${many.map(q).join(",")})`);
+    for (const id of many) assert.deepEqual(planMoves(id), [[null, D(5), "authenticated", "plan"]]);
+  });
+
+  await test("log: a failing log write never breaks the task update (the plan still saves, a WARNING, no row); with the log locked by another session the update commits at once (NOWAIT)", () => {
+    const t = makeTask(userA, { due_at: at(D(8)) });
+    // Make every insert into the log fail for this one statement (a CHECK that rejects everything).
+    const { err } = psqlWithStderr(`BEGIN;
+      ALTER TABLE task_plan_moves ADD CONSTRAINT plan_moves_test_reject CHECK (false) NOT VALID;
+      UPDATE tasks SET plan_day = ${q(D(2))} WHERE id = ${q(t)};
+      ALTER TABLE task_plan_moves DROP CONSTRAINT plan_moves_test_reject;
+      COMMIT;`);
+    assert.match(err, /task_plan_moves: plan change of task .* not recorded \(SQLSTATE 23514\)/);
+    assert.equal(planOf(t), D(2));
+    assert.deepEqual(planMoves(t), []);
+    // Lock the log in another session and hold it; the plan update must not wait.
+    const holder = spawnSync("docker", ["exec", "-d", dbContainer, "psql", "-U", "postgres", "-d", "postgres", "-c", "BEGIN; LOCK TABLE task_plan_moves IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(4); COMMIT;"], { encoding: "utf8" });
+    assert.equal(holder.status, 0);
+    spawnSync("sleep", ["0.7"]);
+    const started = Date.now();
+    const result = psqlWithStderr(`SET statement_timeout = '1s'; UPDATE tasks SET plan_day = ${q(D(3))} WHERE id = ${q(t)};`);
+    assert.ok(Date.now() - started < 3000, "did not wait for the lock");
+    assert.match(result.err, /SQLSTATE 55P03/);
+    assert.equal(planOf(t), D(3));
+    spawnSync("sleep", ["3.5"]);
+  });
+
+  await test("RLS: the owner reads their own rows only; nobody inserts, updates or deletes through the API roles; a deleted task takes its rows", async () => {
+    const t = makeTask(userA, { due_at: at(D(8)) });
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(2))} WHERE id = ${q(t)}`);
+    assert.equal(asUser(userA, `SELECT count(*) FROM task_plan_moves WHERE task_id = ${q(t)}`), "1");
+    assert.equal(asUser(userB, `SELECT count(*) FROM task_plan_moves WHERE task_id = ${q(t)}`), "0", "another user sees nothing");
+    const clientA = await userClient(userA);
+    const { data: own } = await clientA.from("task_plan_moves").select("new_plan_day").eq("task_id", t);
+    assert.deepEqual(own, [{ new_plan_day: D(2) }]);
+    const clientB = await userClient(userB);
+    const { data: other } = await clientB.from("task_plan_moves").select("id").eq("task_id", t);
+    assert.deepEqual(other, []);
+    const ins = await clientA.from("task_plan_moves").insert({ user_id: userA, task_id: t, new_plan_day: D(1) });
+    assert.ok(ins.error, "no insert");
+    const upd = await clientA.from("task_plan_moves").update({ new_plan_day: D(1) }).eq("task_id", t).select("id");
+    assert.ok(upd.error || (upd.data ?? []).length === 0, "no update");
+    const del = await clientA.from("task_plan_moves").delete().eq("task_id", t).select("id");
+    assert.ok(del.error || (del.data ?? []).length === 0, "no delete");
+    assert.equal(psql(`SELECT count(*) FROM task_plan_moves WHERE task_id = ${q(t)};`), "1");
+    const svc = await admin.from("task_plan_moves").insert({ user_id: userA, task_id: t, new_plan_day: D(1) });
+    assert.ok(svc.error, "service_role can't write it either");
+    asUserFails(userA, `INSERT INTO task_plan_moves (user_id, task_id, new_plan_day) VALUES (${q(userA)}, ${q(t)}, ${q(D(1))})`);
+    psql(`DELETE FROM tasks WHERE id = ${q(t)};`);
+    assert.equal(psql(`SELECT count(*) FROM task_plan_moves WHERE task_id = ${q(t)};`), "0");
+  });
+
+  await test("067: an unblock revert that puts a due date back earlier than the plan pulls the plan along, logged 'database' / 'due_earlier'; the revert still works after a plan-only edit (due_change_id unchanged)", () => {
+    const blocker = makeTask(userA, { title: "Blocker", due_at: at(D(8)) });
+    const waiter = makeTask(userA, { title: "Waiter", status: "Blocked/Waiting", due_at: at(D(-3)) });
+    asUser(userA, `INSERT INTO task_dependencies (user_id, task_id, depends_on_task_id) VALUES (${q(userA)}, ${q(waiter)}, ${q(blocker)})`);
+    asUser(userA, `UPDATE tasks SET status = 'Done' WHERE id = ${q(blocker)}`);
+    const landed = psql(`SELECT (due_at AT TIME ZONE 'America/New_York')::date FROM tasks WHERE id = ${q(waiter)};`);
+    assert.ok(landed >= TODAY, `the unblock moved the past due date to ${landed}`);
+    const token = psql(`SELECT due_change_id FROM tasks WHERE id = ${q(waiter)};`);
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(landed)} WHERE id = ${q(waiter)}`);
+    assert.equal(psql(`SELECT due_change_id FROM tasks WHERE id = ${q(waiter)};`), token, "a plan-only write keeps the change token");
+    asUser(userA, `UPDATE tasks SET status = 'Planned' WHERE id = ${q(blocker)}`);
+    assert.equal(psql(`SELECT (due_at AT TIME ZONE 'America/New_York')::date FROM tasks WHERE id = ${q(waiter)};`), D(-3), "the revert put the due date back");
+    assert.equal(planOf(waiter), D(-3), "the plan came back with it");
+    assert.deepEqual(planMoves(waiter).at(-1), [landed, D(-3), "database", "due_earlier"]);
+  });
+
+  // ── Part 4: a plan write is not a date write ─────────────────────────────
+  await test("a plan-only UPDATE keeps due_at, due_change_id, priority_score, status and the Now-unblocked pill; writes no due-move row and touches no other task", () => {
+    const t = makeTask(userA, { due_at: at(D(6)), priority_score: 63 });
+    const other = makeTask(userA, { due_at: at(D(7)) });
+    psql(`UPDATE tasks SET unblocked_at = now() WHERE id = ${q(t)};`);
+    const before = json(`SELECT row_to_json(x) FROM (SELECT due_at, due_change_id, priority_score, status, unblocked_at FROM tasks WHERE id = ${q(t)}) x;`);
+    const otherBefore = json(`SELECT row_to_json(x) FROM (SELECT * FROM tasks WHERE id = ${q(other)}) x;`);
+    const dueRows = dueMoves(t);
+    asUser(userA, `UPDATE tasks SET plan_day = ${q(D(3))} WHERE id = ${q(t)}`);
+    assert.deepEqual(json(`SELECT row_to_json(x) FROM (SELECT due_at, due_change_id, priority_score, status, unblocked_at FROM tasks WHERE id = ${q(t)}) x;`), before);
+    assert.equal(dueMoves(t), dueRows, "no task_due_moves row");
+    assert.deepEqual(json(`SELECT row_to_json(x) FROM (SELECT * FROM tasks WHERE id = ${q(other)}) x;`), otherBefore);
+  });
+
+  // ── Part 5: the real routes ──────────────────────────────────────────────
+  const { NextRequest } = await import("next/server.js");
+  const { writeInternalAuthContext } = await import("../src/lib/supabase/internal-auth.ts");
+  const taskRoute = await import("../src/app/api/tasks/[id]/route.ts");
+  const tasksRoute = await import("../src/app/api/tasks/route.ts");
+  const dateCascadeRoute = await import("../src/app/api/tasks/[id]/date-cascade/route.ts");
+  const planMovesRoute = await import("../src/app/api/tasks/[id]/plan-moves/route.ts");
+  const { queryPlannedBoardTasks } = await import("../src/lib/today/queries.ts");
+  const clientA = await userClient(userA);
+  const params = (id) => ({ params: Promise.resolve({ id }) });
+  const req = (method, path, body, authSource, supabase) =>
+    writeInternalAuthContext(
+      new NextRequest(`http://localhost${path}`, { method, headers: body === undefined ? {} : { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }),
+      { supabase, user: { id: userA }, userId: userA, authSource }
+    );
+  const patch = async (id, body, authSource = "session") => {
+    const supabase = authSource === "session" ? clientA : admin;
+    const response = await taskRoute.PATCH(req("PATCH", `/api/tasks/${id}`, body, authSource, supabase), params(id));
+    return { status: response.status, body: await response.json() };
+  };
+
+  await test("route: a plan-only PATCH on a task with five waiting tasks moves nothing else: its due_at / due_change_id / priority / status, the five waiting tasks, no cascade, no comment, no due-move row; logged 'user' (session) and 'agent' (MCP key)", async () => {
+    const root = makeTask(userA, { title: "Root", due_at: at(D(6)), priority_score: 58 });
+    const waiters = [1, 2, 3, 4, 5].map((n) => makeTask(userA, { title: `Waits ${n}`, status: "Blocked/Waiting", due_at: at(D(6 + n)) }));
+    for (const w of waiters) asUser(userA, `INSERT INTO task_dependencies (user_id, task_id, depends_on_task_id) VALUES (${q(userA)}, ${q(w)}, ${q(root)})`);
+    const snap = () => json(`SELECT json_agg(row_to_json(x) ORDER BY x.id) FROM (SELECT id, due_at, due_change_id, priority_score, status, updated_at, plan_day FROM tasks WHERE id IN (${waiters.map(q).join(",")})) x;`);
+    const rootSnap = () => json(`SELECT row_to_json(x) FROM (SELECT due_at, due_change_id, priority_score, status FROM tasks WHERE id = ${q(root)}) x;`);
+    const waitersBefore = snap();
+    const rootBefore = rootSnap();
+    const comments = () => psql(`SELECT count(*) FROM task_comments WHERE task_id IN (${[root, ...waiters].map(q).join(",")});`);
+    const commentsBefore = comments();
+    const cascadesBefore = psql(`SELECT count(*) FROM task_date_cascades WHERE root_task_id = ${q(root)};`);
+    const first = await patch(root, { plan_day: D(2) }, "session");
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.body.plan_day, D(2));
+    assert.equal("cascade" in first.body, false);
+    const second = await patch(root, { plan_day: D(4) }, "legacy_api_key");
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    assert.deepEqual(rootSnap(), rootBefore);
+    assert.deepEqual(snap(), waitersBefore, "the five waiting tasks are untouched");
+    assert.equal(comments(), commentsBefore);
+    assert.equal(psql(`SELECT count(*) FROM task_date_cascades WHERE root_task_id = ${q(root)};`), cascadesBefore);
+    assert.equal(dueMoves(root), 0);
+    assert.deepEqual(planMoves(root), [[null, D(2), "user", "plan"], [D(2), D(4), "agent", "plan"]]);
+    // The panel's history read (owner only).
+    const history = await planMovesRoute.GET(req("GET", `/api/tasks/${root}/plan-moves`, undefined, "session", clientA), params(root));
+    const body = await history.json();
+    assert.deepEqual(body.moves.map((m) => [m.old_plan_day, m.new_plan_day, m.source]), [[null, D(2), "user"], [D(2), D(4), "agent"]]);
+  });
+
+  await test("route: the API refuses a plan after the due day, in the past and on a multi-day task (400, nothing saved); clearing is fine", async () => {
+    const t = makeTask(userA, { due_at: at(D(4)) });
+    for (const day of [D(5), D(-1)]) {
+      const result = await patch(t, { plan_day: day });
+      assert.equal(result.status, 400, day);
+    }
+    const multi = makeTask(userA, { start_at: at(D(1), 9), due_at: at(D(4)) });
+    assert.equal((await patch(multi, { plan_day: D(2) })).status, 400);
+    assert.equal(planOf(t), "null");
+    assert.equal((await patch(t, { plan_day: D(4) })).status, 200);
+    assert.equal((await patch(t, { plan_day: null })).status, 200);
+    assert.equal(planOf(t), "null");
+  });
+
+  await test("route: a due date moved earlier than the plan through the PATCH (the Move due date path) pulls the plan along; a later one leaves it", async () => {
+    const t = makeTask(userA, { due_at: at(D(6)) });
+    assert.equal((await patch(t, { plan_day: D(5) })).status, 200);
+    const later = await patch(t, { due_at: at(D(8)) });
+    assert.equal(later.status, 200, JSON.stringify(later.body));
+    assert.equal(planOf(t), D(5));
+    const earlier = await patch(t, { due_at: at(D(3)) });
+    assert.equal(earlier.status, 200, JSON.stringify(earlier.body));
+    assert.equal(earlier.body.plan_day, D(3), "the reply carries the clamped plan");
+    assert.deepEqual(planMoves(t).at(-1), [D(5), D(3), "user", "due_earlier"]);
+  });
+
+  await test("route: a start date making the task multi-day through the PATCH clears its plan", async () => {
+    const t = makeTask(userA, { due_at: at(D(6)) });
+    assert.equal((await patch(t, { plan_day: D(5) })).status, 200);
+    const result = await patch(t, { start_at: at(D(2), 9) });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(result.body.plan_day, null);
+  });
+
+  await test("route (Q16): Backlog (no date) and Park clear the plan with the board's PATCH bodies; their Undo PATCH bodies put it back", async () => {
+    const { moveUpdates, moveUndoUpdates, moveToChoices } = await import("../src/lib/today/today-board.ts");
+    const t = makeTask(userA, { due_at: at(D(6)) });
+    assert.equal((await patch(t, { plan_day: D(3) })).status, 200);
+    const read = () => json(`SELECT row_to_json(x) FROM (SELECT id, status, due_at, plan_day, start_at, tags FROM tasks WHERE id = ${q(t)}) x;`);
+    for (const kind of ["backlog", "park"]) {
+      const row = read();
+      const choice = moveToChoices(row, TODAY, TODAY).find((c) => c.kind === kind);
+      const forward = await patch(t, moveUpdates(choice).updates);
+      assert.equal(forward.status, 200, `${kind}: ${JSON.stringify(forward.body)}`);
+      assert.equal(planOf(t), "null", kind);
+      const undo = await patch(t, moveUndoUpdates(row, choice));
+      assert.equal(undo.status, 200, `${kind} undo: ${JSON.stringify(undo.body)}`);
+      assert.equal(planOf(t), D(3), `${kind}: Undo restores the plan`);
+    }
+    assert.deepEqual(planMoves(t).map((r) => r[3]), ["plan", "backlog", "plan", "parked", "plan"]);
+  });
+
+  await test("route: a cascade Undo that moves a waiting task back earlier than its new plan pulls the plan along (the plan edit didn't block the Undo)", async () => {
+    const root = makeTask(userA, { title: "Cascade root", due_at: at(D(3)) });
+    const follower = makeTask(userA, { title: "Cascade follower", due_at: at(D(4)) });
+    asUser(userA, `INSERT INTO task_dependencies (user_id, task_id, depends_on_task_id) VALUES (${q(userA)}, ${q(follower)}, ${q(root)})`);
+    const moved = await patch(root, { due_at: at(D(10)) }, "legacy_api_key");
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.ok(moved.body.cascade?.cascade_id, "the follower moved later");
+    const followerDue = psql(`SELECT (due_at AT TIME ZONE 'America/New_York')::date FROM tasks WHERE id = ${q(follower)};`);
+    assert.ok(followerDue > D(4));
+    assert.equal((await patch(follower, { plan_day: followerDue })).status, 200);
+    const response = await dateCascadeRoute.POST(req("POST", `/api/tasks/${root}/date-cascade`, { action: "undo", cascade_id: moved.body.cascade.cascade_id }, "legacy_api_key", admin), params(root));
+    const undo = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(undo));
+    assert.equal(psql(`SELECT (due_at AT TIME ZONE 'America/New_York')::date FROM tasks WHERE id = ${q(follower)};`), D(4), "the Undo put the follower back");
+    assert.equal(planOf(follower), D(4), "its plan came back to the due day");
+    // The Undo is a SQL function called with the service key (no plan header): source = its JWT role.
+    assert.deepEqual(planMoves(follower).at(-1), [followerDue, D(4), "service_role", "due_earlier"]);
+  });
+
+  await test("route: create with a plan (session) saves it; a plan after the due day is a 400", async () => {
+    const make = async (body) => {
+      const response = await tasksRoute.POST(req("POST", "/api/tasks", body, "session", clientA));
+      return { status: response.status, body: await response.json() };
+    };
+    const ok = await make({ title: "Planned on create", due_at: at(D(5)), plan_day: D(2) });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    assert.equal(planOf(ok.body.id), D(2));
+    assert.equal((await make({ title: "x", due_at: at(D(1)), plan_day: D(2) })).status, 400);
+  });
+
+  await test("Today preview read: queryPlannedBoardTasks lists open tasks planned up to the week's end (passed plans and undated ones too), never Done / Parked / Missed or another user's; with from, only that range", async () => {
+    const u = await makeUser("plan-read");
+    const past = makeTask(u, { title: "Past plan", due_at: at(D(9)) });
+    psql(`UPDATE tasks SET plan_day = ${q(D(-2))} WHERE id = ${q(past)};`);
+    const undated = makeTask(u, { title: "Undated plan", plan_day: D(1) });
+    const later = makeTask(u, { title: "Later plan", due_at: at(D(30)), plan_day: D(20) });
+    const done = makeTask(u, { title: "Done plan", due_at: at(D(9)), plan_day: D(1) });
+    psql(`UPDATE tasks SET status = 'Done' WHERE id = ${q(done)};`);
+    makeTask(userB, { title: "Someone else", plan_day: D(1) });
+    const client = await userClient(u);
+    const rows = await queryPlannedBoardTasks(client, u, { from: null, to: D(6) }, 200, "all");
+    assert.deepEqual(rows.map((r) => r.title).sort(), ["Past plan", "Undated plan"]);
+    const ranged = await queryPlannedBoardTasks(client, u, { from: D(14), to: D(21) }, 200, "all");
+    assert.deepEqual(ranged.map((r) => r.title), ["Later plan"]);
+    assert.ok(Array.isArray(rows[0].checklist_rows));
+    void later;
+  });
+} finally {
+  if (BEFORE) {
+    psql(MIGRATION);
+    console.log("# 081 put back.");
+  }
+  for (const id of users) {
+    psql(`DELETE FROM tasks WHERE user_id = ${q(id)};`);
+    await admin.auth.admin.deleteUser(id);
+  }
+}
+
+console.log(`\n${passed} passed, ${failures.length} failed`);
+if (failures.length > 0) {
+  console.log(`Failed:\n- ${failures.join("\n- ")}`);
+  process.exit(1);
+}

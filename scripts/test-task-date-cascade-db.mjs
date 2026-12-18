@@ -419,6 +419,29 @@ try {
     assert.ok(Number(psql(`SELECT priority_score FROM tasks WHERE id = '${rows[1].id}';`)) <= rows[1].priority_score);
   });
 
+  await test("Plan days (081): a plan-only PATCH on a chain root moves no task after it (no cascade row, no comment, due dates and change tokens kept); a later due date then cascades as before and leaves the root's plan", async () => {
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const day = (n) => { const d = new Date(`${today}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+    const at = (date) => new Date(`${date}T17:00:00${new Date(`${date}T12:00:00Z`).getUTCMonth() >= 2 && new Date(`${date}T12:00:00Z`).getUTCMonth() <= 10 ? "-04:00" : "-05:00"}`).toISOString();
+    const rows = [];
+    for (const [title, date] of [["Plan root", day(6)], ["Plan f1", day(7)], ["Plan f2", day(8)]]) {
+      rows.push(await insert("tasks", { user_id: userA, title, tags: ["work"], due_at: at(date) }));
+    }
+    await link(rows[1].id, rows[0].id);
+    await link(rows[2].id, rows[1].id);
+    const state = () => psql(`SELECT string_agg(title || ':' || due_at || ':' || COALESCE(due_change_id::text, '-'), ',' ORDER BY title) FROM tasks WHERE id IN ('${rows[1].id}', '${rows[2].id}');`);
+    const before = state();
+    const planned = await patch(rows[0].id, { plan_day: day(2) });
+    assert.equal(planned.status, 200, JSON.stringify(planned.body).slice(0, 300));
+    assert.equal("cascade" in planned.body, false);
+    assert.equal(state(), before, "nothing after it moved");
+    assert.equal(psql(`SELECT count(*) FROM task_date_cascades WHERE root_task_id = '${rows[0].id}';`), "0");
+    assert.equal(comments(rows[1].id), "");
+    const later = await patch(rows[0].id, { due_at: at(day(9)) });
+    assert.equal(later.body.cascade.status, "moved");
+    assert.equal(psql(`SELECT plan_day FROM tasks WHERE id = '${rows[0].id}';`), day(2), "a later due date leaves the plan");
+  });
+
   await test("Done stops the walk; Parked and undated tasks are walked through, not moved", async () => {
     const rows = await chain(["R", "s1", "Parked step", "s3", "No date step", "s5", "Done step", "s7"],
       ["2026-10-20", "2026-10-21", "2026-10-22", "2026-10-23", null, "2026-10-27", "2026-10-28", "2026-10-29"],

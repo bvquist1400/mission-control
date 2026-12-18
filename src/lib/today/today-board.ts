@@ -16,7 +16,8 @@
  * The multi-day rules stay in `task-range.ts` / `task-range-view.ts` /
  * `multi-day-board.ts` and are never re-derived here.
  */
-import { etDate, isPastDue, rangeOf, type RangeTaskInput } from '../task-range';
+import { etDate, etToday, isPastDue, rangeOf, type RangeTaskInput } from '../task-range';
+import { restorablePlanDay } from '../task-plan-day';
 import { addDateOnlyDays, getDateStartInTimeZone } from './week-board';
 
 export const TODAY_BOARD_TIME_ZONE = 'America/New_York';
@@ -472,7 +473,7 @@ export function pickedDateChoice(task: MoveTaskInput, date: string): MoveChoice 
 
 export type MoveUpdates =
   | { kind: 'date'; updates: { due_at: string } }
-  | { kind: 'status'; updates: { status: 'Backlog'; due_at: null } | { status: 'Parked' } };
+  | { kind: 'status'; updates: { status: 'Backlog'; due_at: null; plan_day: null } | { status: 'Parked'; plan_day: null } };
 
 /**
  * The PATCH a choice sends. A day goes through the date cascade (the same path
@@ -484,8 +485,29 @@ export function moveUpdates(choice: MoveChoice): MoveUpdates {
     if (!choice.date) throw new Error('A day choice needs a date');
     return { kind: 'date', updates: { due_at: dueAtForBoardDay(choice.date) } };
   }
-  if (choice.kind === 'backlog') return { kind: 'status', updates: { status: 'Backlog', due_at: null } };
-  return { kind: 'status', updates: { status: 'Parked' } };
+  // Plan days (081, Q16): Backlog with no date and Park clear the plan too, in
+  // the same PATCH that clears the date / parks it (081 also clears a Parked
+  // task's plan on every other path); Undo puts it back (moveUndoUpdates).
+  if (choice.kind === 'backlog') return { kind: 'status', updates: { status: 'Backlog', due_at: null, plan_day: null } };
+  return { kind: 'status', updates: { status: 'Parked', plan_day: null } };
+}
+
+/**
+ * The Undo PATCH for a Backlog / Park move: the status it had, the due date
+ * (Backlog cleared it) and its plan day when it had one (Q16). A plan that has
+ * passed comes back as today, the column it showed in (the API refuses a past
+ * plan), or not at all when the task is overdue (Overdue ignores plans).
+ */
+export function moveUndoUpdates<S extends string>(
+  task: { status: S; due_at: string | null; plan_day?: string | null },
+  choice: MoveChoice,
+  now: Date = new Date()
+): { status: S; due_at?: string | null; plan_day?: string } {
+  const undo: { status: S; due_at?: string | null; plan_day?: string } = { status: task.status };
+  if (choice.kind === 'backlog') undo.due_at = task.due_at;
+  const plan = restorablePlanDay(task.plan_day ?? null, task.due_at, etToday(now));
+  if (plan) undo.plan_day = plan;
+  return undo;
 }
 
 /** The toast after an undated move ("Moved “X” to the Backlog"). */

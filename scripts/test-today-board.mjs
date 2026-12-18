@@ -251,11 +251,33 @@ await test("each choice's update: a day = the end of that ET day (date cascade),
   const { moveToChoices, moveUpdates, moveToastText } = need(lib, "today-board");
   const choices = moveToChoices(task("t", { due_at: endOf("2026-11-06") }), TODAY, WEEK);
   assert.deepEqual(moveUpdates(choices[0]), { kind: "date", updates: { due_at: "2026-11-06T04:59:59.999Z" } });
-  assert.deepEqual(moveUpdates(choices.find((c) => c.kind === "backlog")), { kind: "status", updates: { status: "Backlog", due_at: null } });
-  assert.deepEqual(moveUpdates(choices.find((c) => c.kind === "park")), { kind: "status", updates: { status: "Parked" } });
+  // Plan days (081, Q16): Backlog with no date and Park clear the plan in the same PATCH.
+  assert.deepEqual(moveUpdates(choices.find((c) => c.kind === "backlog")), { kind: "status", updates: { status: "Backlog", due_at: null, plan_day: null } });
+  assert.deepEqual(moveUpdates(choices.find((c) => c.kind === "park")), { kind: "status", updates: { status: "Parked", plan_day: null } });
   assert.throws(() => moveUpdates({ key: "x", kind: "day", label: "x" }));
   assert.equal(moveToastText(choices.find((c) => c.kind === "backlog"), "Renew passport"), "Moved “Renew passport” to the Backlog (no date)");
   assert.equal(moveToastText(choices.find((c) => c.kind === "park"), "Renew passport"), "Parked “Renew passport”");
+});
+
+await test("plan days (Q16): Undo of Backlog / Park puts the status, the due date (Backlog) and the plan back; a passed plan comes back as today, an overdue task's not at all; the board and Tasks use it", () => {
+  const { moveToChoices, moveUndoUpdates } = need(lib, "today-board");
+  const now = new Date("2026-11-04T15:00:00Z"); // Wed 4 Nov, ET
+  const planned = task("t", { status: "Planned", due_at: endOf("2026-11-06"), plan_day: "2026-11-05" });
+  const choices = moveToChoices(planned, TODAY, WEEK);
+  const backlog = choices.find((c) => c.kind === "backlog");
+  const park = choices.find((c) => c.kind === "park");
+  assert.deepEqual(moveUndoUpdates(planned, backlog, now), { status: "Planned", due_at: endOf("2026-11-06"), plan_day: "2026-11-05" });
+  assert.deepEqual(moveUndoUpdates(planned, park, now), { status: "Planned", plan_day: "2026-11-05" });
+  const unplanned = task("u", { status: "Planned", due_at: endOf("2026-11-06") });
+  assert.deepEqual(moveUndoUpdates(unplanned, park, now), { status: "Planned" }, "no plan, no plan_day key");
+  const passed = task("p", { status: "Planned", due_at: endOf("2026-11-06"), plan_day: "2026-11-02" });
+  assert.deepEqual(moveUndoUpdates(passed, park, now), { status: "Planned", plan_day: "2026-11-04" }, "a passed plan comes back as today");
+  const overdue = task("o", { status: "Planned", due_at: endOf("2026-11-03"), plan_day: "2026-11-02" });
+  assert.deepEqual(moveUndoUpdates(overdue, park, now), { status: "Planned" }, "an overdue task's plan isn't put back");
+  for (const file of ["src/components/today/sections/WeekBoard.tsx", "src/components/backlog/TaskCardList.tsx"]) {
+    const src = read(file);
+    assert.match(src, /const undo = moveUndoUpdates\(task, choice\);/, file);
+  }
 });
 
 // ── 4. Columns: widths, the fold, counts ─────────────────────────────────

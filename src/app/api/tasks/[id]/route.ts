@@ -25,6 +25,7 @@ import {
 } from '@/lib/famcal-api-key';
 import { validateOptionalTimestamp } from '@/lib/validate';
 import {
+  etToday,
   expectedOtherDate,
   isStartAfterDueViolation,
   sameInstant,
@@ -33,6 +34,7 @@ import {
   TASK_DATES_CHANGED_ERROR,
 } from '@/lib/task-range';
 import { DependencyReadIncompleteError, fetchTaskDependencyLinks } from '@/lib/task-dependency-links';
+import { parsePlanDayInput, planDayError, planSourceForAuth, PLAN_SOURCE_HEADER } from '@/lib/task-plan-day';
 import {
   applyTaskDateCascade,
   buildCascadeReply,
@@ -341,6 +343,17 @@ export async function PATCH(
       }
     }
 
+    // Plan day (081): the day Brent means to work on it. Only the app and the AI
+    // assistant's keys send it (FamCal's allowlist refuses it, Q14). Checked
+    // below against the task as it will be saved.
+    if (!isFamcalKey && 'plan_day' in body && body.plan_day !== undefined) {
+      const parsedPlan = parsePlanDayInput(body.plan_day);
+      if (!parsedPlan.ok) {
+        return NextResponse.json({ error: parsedPlan.error }, { status: 400 });
+      }
+      updates.plan_day = parsedPlan.value;
+    }
+
     if (Object.keys(updates).length === 0 && !parentInput) {
       return NextResponse.json({ error: 'No valid fields to update' }, { status: 400 });
     }
@@ -411,7 +424,8 @@ export async function PATCH(
       || 'base_priority' in updates
       || 'stakeholder_mentions' in updates
       || 'external_source_system' in updates
-      || 'external_source_id' in updates;
+      || 'external_source_id' in updates
+      || 'plan_day' in updates;
 
     if (needsCurrentTask) {
       const { data: fetchedTask, error: fetchError } = await supabase
@@ -552,6 +566,20 @@ export async function PATCH(
       const nextDueAt = ('due_at' in updates ? updates.due_at : currentTask.due_at) as string | null;
       if (startIsAfterDue(nextStartAt, nextDueAt)) {
         return NextResponse.json({ error: START_AFTER_DUE_ERROR }, { status: 400 });
+      }
+    }
+
+    // Plan day (081): never after the due day, never in the past, never on a
+    // multi-day task, a Parked task or a repeating pattern, checked on the row
+    // as this PATCH will save it. Clearing it (null) is always allowed. A plan
+    // never changes the status (Q15), the due date or any other task: a
+    // plan-only PATCH has no due_at, so no cascade, no priority recalculation,
+    // no due_change_id and no due-move row.
+    if ('plan_day' in updates && currentTask) {
+      const nextTask = { ...currentTask, ...updates } as Task;
+      const planError = planDayError(updates.plan_day as string | null, nextTask, etToday(new Date()));
+      if (planError) {
+        return NextResponse.json({ error: planError }, { status: 400 });
       }
     }
 
@@ -723,6 +751,14 @@ export async function PATCH(
     // pair it checked. The FamCal key keeps its contract (it can't see the start);
     // cascade apply, Undo and switch are SQL functions and never come here.
     const dateCas = expectedOtherDate(isFamcalKey ? null : currentTask, updates);
+    // A plan is checked against the dates as read: a due or start date this
+    // PATCH doesn't write, edited meanwhile, matches no row (→ 409 below).
+    if (!isFamcalKey && currentTask && typeof updates.plan_day === 'string') {
+      for (const column of ['due_at', 'start_at'] as const) {
+        if (column in updates || dateCas.some(([c]) => c === column)) continue;
+        dateCas.push([column, currentTask[column] ?? null]);
+      }
+    }
     for (const [column, expected] of dateCas) {
       updateQuery = expected === null ? updateQuery.is(column, null) : updateQuery.eq(column, expected);
     }
@@ -733,6 +769,8 @@ export async function PATCH(
       const plannedFrom = cascadePending.plannedFromDueAt;
       updateQuery = plannedFrom ? updateQuery.eq('due_at', plannedFrom) : updateQuery.is('due_at', null);
     }
+    // Who planned it, for the plan log (081): the app is the user, machine keys and MCP the AI assistant.
+    updateQuery = updateQuery.setHeader(PLAN_SOURCE_HEADER, planSourceForAuth(auth.context.authSource));
     const { data, error } = await updateQuery
       .select(TASK_WITH_RELATIONS_SELECT)
       .single();

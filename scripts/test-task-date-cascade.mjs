@@ -1084,6 +1084,193 @@ await test("R1 P2-4 (low): a base-priority edit made after planning is not overw
   assert.equal(call.args.p_moves[0].base_priority, 50);
 });
 
+// ── 6c. Plan days (081, step 3): a plan move is never a date move ───────────
+// Dates relative to the real today (the API refuses a plan in the past).
+const planDayOffset = (days) => {
+  const base = new Date();
+  const et = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(base);
+  const d = new Date(`${et}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+const etEnd = (date) => {
+  // 17:00 ET on that day, whatever the offset (EST/EDT).
+  for (const offset of ["-05:00", "-04:00"]) {
+    const iso = new Date(`${date}T17:00:00${offset}`).toISOString();
+    if (etDate(iso) === date && new Date(iso).getUTCHours() === (offset === "-05:00" ? 22 : 21)) return iso;
+  }
+  return new Date(`${date}T17:00:00-05:00`).toISOString();
+};
+const PLAN_ROOT = tid(900);
+function planDb() {
+  const db = makeDb();
+  const due = etEnd(planDayOffset(6));
+  db.state.tasks.push(task(PLAN_ROOT, "Plan root", { due_at: due, due_change_id: "dc-root", priority_score: 61, plan_day: null }));
+  for (let index = 1; index <= 5; index += 1) {
+    db.state.tasks.push(task(tid(900 + index), `Waits on root ${index}`, { status: "Blocked/Waiting", due_at: etEnd(planDayOffset(7 + index)) }));
+    db.state.task_dependencies.push(dep(`pd${index}`, tid(900 + index), PLAN_ROOT));
+  }
+  return db;
+}
+const snapshotOthers = (db) => JSON.stringify(db.state.tasks.filter((r) => r.id !== PLAN_ROOT));
+const updateOps = (db) => db.log.filter((entry) => entry.table === "tasks" && entry.ops.some(([name]) => name === "update"));
+
+await test("Plan: a plan-only PATCH (task with five waiting tasks) saves plan_day alone: no cascade, no link read, no RPC, no comment; due_at, due_change_id, priority and status unchanged; nothing else moves", async () => {
+  const db = planDb();
+  const before = { ...db.state.tasks.find((r) => r.id === PLAN_ROOT) };
+  const others = snapshotOthers(db);
+  const day = planDayOffset(2);
+  const result = await patch(db, PLAN_ROOT, { plan_day: day }, "session");
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.plan_day, day);
+  assert.equal("cascade" in result.body, false, "no cascade key");
+  const after = db.state.tasks.find((r) => r.id === PLAN_ROOT);
+  assert.equal(after.due_at, before.due_at);
+  assert.equal(after.due_change_id, "dc-root");
+  assert.equal(after.priority_score, 61);
+  assert.equal(after.status, before.status);
+  assert.equal(snapshotOthers(db), others, "no other task changed");
+  assert.equal(db.rpcCalls.length, 0, "no cascade function");
+  assert.equal(db.log.some((entry) => entry.table === "task_dependencies"), false, "no link read");
+  assert.equal(db.state.task_comments.length, 0, "no system comment");
+  const updates = updateOps(db);
+  assert.equal(updates.length, 1);
+  const [, [body]] = updates[0].ops.find(([name]) => name === "update");
+  assert.deepEqual(body, { plan_day: day }, "the UPDATE writes plan_day only");
+});
+
+await test("Plan: the plan UPDATE is a compare-and-set on the due and start dates as read, and carries who planned it (session = user, MCP key = agent)", async () => {
+  for (const [authSource, who] of [["session", "user"], ["bearer", "user"], ["legacy_api_key", "agent"], ["mcp_oauth", "agent"], ["actions_api_key", "agent"]]) {
+    const db = planDb();
+    const root = db.state.tasks.find((r) => r.id === PLAN_ROOT);
+    const result = await patch(db, PLAN_ROOT, { plan_day: planDayOffset(1) }, authSource);
+    assert.equal(result.status, 200, `${authSource}: ${JSON.stringify(result.body)}`);
+    const ops = updateOps(db)[0].ops;
+    assert.ok(ops.some(([name, args]) => name === "eq" && args[0] === "due_at" && args[1] === root.due_at), `${authSource}: CAS on due_at`);
+    assert.ok(ops.some(([name, args]) => name === "is" && args[0] === "start_at" && args[1] === null), `${authSource}: CAS on start_at`);
+    assert.ok(ops.some(([name, args]) => name === "setHeader" && args[0] === "x-baseline-plan-source" && args[1] === who), `${authSource}: source ${who}`);
+  }
+});
+
+await test("Plan: a due date moved by another edit after the read = 409, nothing saved", async () => {
+  const db = planDb();
+  let moved = false;
+  const realFrom = db.client.from.bind(db.client);
+  db.client.from = (table) => {
+    const query = realFrom(table);
+    if (table === "tasks" && !moved) {
+      return new Proxy(query, {
+        get(target, prop) {
+          if (prop === "update") {
+            moved = true;
+            db.state.tasks.find((r) => r.id === PLAN_ROOT).due_at = etEnd(planDayOffset(1));
+          }
+          return target[prop];
+        },
+      });
+    }
+    return query;
+  };
+  const result = await patch(db, PLAN_ROOT, { plan_day: planDayOffset(4) }, "session");
+  assert.equal(result.status, 409, JSON.stringify(result.body));
+  assert.equal(db.state.tasks.find((r) => r.id === PLAN_ROOT).plan_day, null);
+});
+
+await test("Plan: refused after the due day (names the due day), in the past, on a multi-day task, on a Parked task and as a bad value; clearing (null) is always allowed", async () => {
+  const db = planDb();
+  const dueDay = planDayOffset(6);
+  const after = await patch(db, PLAN_ROOT, { plan_day: planDayOffset(7) }, "session");
+  assert.equal(after.status, 400);
+  assert.match(after.body.error, /after it's due/);
+  const past = await patch(db, PLAN_ROOT, { plan_day: planDayOffset(-1) }, "session");
+  assert.equal(past.status, 400);
+  assert.match(past.body.error, /passed/);
+  for (const bad of ["2026-02-30", "tomorrow", 20261217, "2026-12-17T00:00:00Z"]) {
+    const result = await patch(db, PLAN_ROOT, { plan_day: bad }, "session");
+    assert.equal(result.status, 400, String(bad));
+  }
+  const ok = await patch(db, PLAN_ROOT, { plan_day: dueDay }, "session");
+  assert.equal(ok.status, 200, "the due day itself is fine");
+  const cleared = await patch(db, PLAN_ROOT, { plan_day: null }, "session");
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.plan_day, null);
+
+  const multi = planDb();
+  multi.state.tasks.find((r) => r.id === PLAN_ROOT).start_at = etEnd(planDayOffset(1));
+  const range = await patch(multi, PLAN_ROOT, { plan_day: planDayOffset(2) }, "session");
+  assert.equal(range.status, 400);
+  assert.match(range.body.error, /multi-day/);
+  // A PATCH that makes it multi-day and plans it in one go is refused too.
+  const both = await patch(planDb(), PLAN_ROOT, { start_at: etEnd(planDayOffset(1)), plan_day: planDayOffset(2) }, "session");
+  assert.equal(both.status, 400);
+
+  const parked = planDb();
+  parked.state.tasks.find((r) => r.id === PLAN_ROOT).status = "Parked";
+  const p = await patch(parked, PLAN_ROOT, { plan_day: planDayOffset(2) }, "session");
+  assert.equal(p.status, 400);
+  assert.match(p.body.error, /parked/i);
+  // Un-parking and planning in one PATCH is fine (Undo of a Park).
+  const unpark = await patch(parked, PLAN_ROOT, { status: "Planned", plan_day: planDayOffset(2) }, "session");
+  assert.equal(unpark.status, 200, JSON.stringify(unpark.body));
+});
+
+await test("Plan: a plan with a due date moved in the same PATCH is checked against the new due day", async () => {
+  const db = planDb();
+  const ok = await patch(db, PLAN_ROOT, { due_at: etEnd(planDayOffset(3)), plan_day: planDayOffset(3), cascade: false }, "session");
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  const bad = await patch(planDb(), PLAN_ROOT, { due_at: etEnd(planDayOffset(3)), plan_day: planDayOffset(4), cascade: false }, "session");
+  assert.equal(bad.status, 400);
+});
+
+await test("Plan: setting a plan never changes the status (Q15): a Backlog task stays Backlog", async () => {
+  const db = planDb();
+  db.state.tasks.find((r) => r.id === PLAN_ROOT).status = "Backlog";
+  const result = await patch(db, PLAN_ROOT, { plan_day: planDayOffset(1) }, "session");
+  assert.equal(result.status, 200);
+  assert.equal(result.body.status, "Backlog");
+});
+
+await test("Plan: the FamCal key can't send plan_day (Q14: its fields are unchanged) and its task projection has no plan_day", async () => {
+  const db = makeDb();
+  const result = await patch(db, T.license, { plan_day: planDayOffset(1) }, "famcal_api_key");
+  assert.equal(result.status, 400);
+  assert.equal(famcal.FAMCAL_PATCH_FIELDS.includes("plan_day"), false);
+  const projected = famcal.projectTaskForFamcal({ ...db.state.tasks.find((r) => r.id === T.license), plan_day: "2026-12-18" });
+  assert.equal("plan_day" in projected, false);
+  const list = await tasksRoute.GET(routeRequest(db, "famcal_api_key", "GET", "/api/tasks?plan_day=2026-12-18"));
+  assert.equal(list.status, 400);
+});
+
+await test("Plan: create accepts plan_day with the same checks (never after due, never past, never multi-day); no plan sent = no plan_day column written", async () => {
+  const db = makeDb();
+  const day = planDayOffset(2);
+  const ok = await createTask(db, { title: "Planned on create", due_at: etEnd(planDayOffset(4)), plan_day: day });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  assert.equal(db.state.tasks.find((r) => r.title === "Planned on create").plan_day, day);
+  const undated = await createTask(db, { title: "Planned, no due", plan_day: day });
+  assert.equal(undated.status, 201, "a plan with no due date is fine (Q5)");
+  const late = await createTask(db, { title: "x", due_at: etEnd(planDayOffset(1)), plan_day: day });
+  assert.equal(late.status, 400);
+  const past = await createTask(db, { title: "x", plan_day: planDayOffset(-2) });
+  assert.equal(past.status, 400);
+  const multi = await createTask(db, { title: "x", start_at: etEnd(planDayOffset(1)), due_at: etEnd(planDayOffset(4)), plan_day: day });
+  assert.equal(multi.status, 400);
+  await createTask(db, { title: "No plan" });
+  assert.equal("plan_day" in db.state.tasks.find((r) => r.title === "No plan"), false);
+});
+
+await test("Plan: list filter plan_day=YYYY-MM-DD lists the tasks planned that day; a bad day is a 400", async () => {
+  const db = makeDb();
+  const day = planDayOffset(2);
+  db.state.tasks[0].plan_day = day;
+  const response = await tasksRoute.GET(routeRequest(db, "legacy_api_key", "GET", `/api/tasks?plan_day=${day}&limit=500`));
+  assert.equal(response.status, 200);
+  const rows = await response.json();
+  assert.deepEqual(rows.map((r) => r.id), [db.state.tasks[0].id]);
+  const bad = await tasksRoute.GET(routeRequest(db, "legacy_api_key", "GET", "/api/tasks?plan_day=soon"));
+  assert.equal(bad.status, 400);
+});
+
 // ── 7. MCP update_task ─────────────────────────────────────────────────────
 async function mcpRpc(body) {
   const request = new Request("http://localhost/api/mcp", {
@@ -1123,6 +1310,44 @@ await test("MCP update_task passes the cascade options through and a 409 refusal
   assert.deepEqual(mcpCalls[0].body, { due_at: etAt("2026-10-22"), cascade: "preview", cascade_mode: "only_collisions", cascade_confirm: false });
   assert.equal(result.result.isError, true);
   assert.equal(JSON.parse(result.result.content[0].text).data.cascade.status, "needs_confirm");
+});
+
+await test("MCP plan_day: create_task / update_task / list_tasks take it (YYYY-MM-DD; update takes null), get_task and list_tasks describe it, and the text says a plan move never cascades or changes the due date", async () => {
+  const result = await mcpRpc({ jsonrpc: "2.0", id: 11, method: "tools/list", params: {} });
+  const tools = Object.fromEntries(result.result.tools.map((t) => [t.name, t]));
+  for (const name of ["create_task", "update_task", "list_tasks"]) assert.ok("plan_day" in tools[name].inputSchema.properties, name);
+  assert.match(tools.update_task.description, /plan move never cascades, never changes the due date/);
+  assert.match(tools.update_task.inputSchema.properties.plan_day.description, /never changes due_at, never moves any other task \(no cascade\)/);
+  assert.match(tools.get_task.description, /plan_day/);
+  assert.match(tools.list_tasks.description, /plan_day/);
+  for (const name of ["create_task", "update_task", "list_tasks", "get_task"]) assert.doesNotMatch(tools[name].description, /claude|anthropic/i);
+});
+
+await test("MCP plan_day: update_task sends only plan_day in the PATCH body; create_task passes it; list_tasks sends ?plan_day=; compact rows keep plan_day; a bad day is refused before any call", async () => {
+  mcpCalls.length = 0;
+  mcpResponder = () => json({ id: T.workRoot, plan_day: "2026-12-18" });
+  await mcpRpc({ jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "update_task", arguments: { task_id: T.workRoot, plan_day: "2026-12-18" } } });
+  assert.equal(mcpCalls[0].method, "PATCH");
+  assert.deepEqual(mcpCalls[0].body, { plan_day: "2026-12-18" });
+  mcpCalls.length = 0;
+  await mcpRpc({ jsonrpc: "2.0", id: 13, method: "tools/call", params: { name: "update_task", arguments: { task_id: T.workRoot, plan_day: null } } });
+  assert.deepEqual(mcpCalls[0].body, { plan_day: null });
+  mcpCalls.length = 0;
+  mcpResponder = () => json({ id: "new" }, 201);
+  await mcpRpc({ jsonrpc: "2.0", id: 14, method: "tools/call", params: { name: "create_task", arguments: { title: "Plan me", plan_day: "2026-12-18" } } });
+  assert.equal(mcpCalls[0].body.plan_day, "2026-12-18");
+  mcpCalls.length = 0;
+  mcpResponder = () => json([{ id: "a", title: "A", status: "Planned", due_at: null, plan_day: "2026-12-18", owner: "brent", priority_score: 50, project_id: null, section_id: null, parent_task_id: null, description: "long" }]);
+  const listed = await mcpRpc({ jsonrpc: "2.0", id: 15, method: "tools/call", params: { name: "list_tasks", arguments: { plan_day: "2026-12-18", compact: true } } });
+  assert.equal(new URL(mcpCalls[0].url).searchParams.get("plan_day"), "2026-12-18");
+  const rows = JSON.parse(listed.result.content[0].text);
+  const row = Array.isArray(rows) ? rows[0] : (rows.data ?? rows)[0];
+  assert.equal(row.plan_day, "2026-12-18");
+  assert.equal("description" in row, false);
+  mcpCalls.length = 0;
+  const bad = await mcpRpc({ jsonrpc: "2.0", id: 16, method: "tools/call", params: { name: "update_task", arguments: { task_id: T.workRoot, plan_day: "Thursday" } } });
+  assert.equal(mcpCalls.length, 0);
+  assert.ok(bad.error || bad.result?.isError);
 });
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

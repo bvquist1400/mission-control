@@ -23,7 +23,9 @@ import {
 import { fetchTaskDependencySummaries } from '@/lib/task-dependencies';
 import { DependencyReadIncompleteError, fetchFamcalVisibleLinkedTasks } from '@/lib/task-dependency-links';
 import {
+  mergeBoardAndPlanned,
   queryNeedsReviewCount,
+  queryPlannedBoardTasks,
   queryTopThreeTasks,
   queryWaitingSummary,
   queryWeeklyBoardTasks,
@@ -32,7 +34,8 @@ import { addDateOnlyDays, getDateStartInTimeZone } from '@/lib/today/week-board'
 import { DEFAULT_WORKDAY_CONFIG } from '@/lib/workday';
 import { filterTasksByScope, normalizeTaskScope } from '@/lib/personal-exclusion';
 import { validateOptionalTimestamp } from '@/lib/validate';
-import { isStartAfterDueViolation, START_AFTER_DUE_ERROR, startIsAfterDue } from '@/lib/task-range';
+import { etToday, isStartAfterDueViolation, START_AFTER_DUE_ERROR, startIsAfterDue } from '@/lib/task-range';
+import { isPlanDayString, parsePlanDayInput, planDayError } from '@/lib/task-plan-day';
 import { isPostgrestNotFound } from '@/lib/supabase/errors';
 import {
   externalSourceConflictPayload,
@@ -141,6 +144,10 @@ export async function GET(request: NextRequest) {
         { status: 400 }
       );
     }
+    const planDayFilter = searchParams.get('plan_day');
+    if (planDayFilter !== null && !isPlanDayString(planDayFilter)) {
+      return NextResponse.json({ error: 'plan_day must be a calendar day (YYYY-MM-DD)' }, { status: 400 });
+    }
     const includeDone = searchParams.get('include_done') === 'true';
     const includeParked = searchParams.get('include_parked') === 'true';
     const includeMissed = searchParams.get('include_missed') === 'true';
@@ -239,6 +246,19 @@ export async function GET(request: NextRequest) {
         selectedWeekStart,
         scope
       );
+      // Plan days (081): the Today preview (plans=1) also needs the tasks planned
+      // in the week (and, for a week reaching today, the passed plans that roll
+      // forward). Without plans=1 the reply is exactly the board's, as before.
+      if (searchParams.get('plans') === '1' && !isFamcalKey) {
+        const planTo = weekEndDate && dateOnlyPattern.test(weekEndDate) ? weekEndDate : null;
+        if (!planTo) {
+          return NextResponse.json({ error: 'plans=1 needs week_end_date (YYYY-MM-DD)' }, { status: 400 });
+        }
+        const today = etToday(new Date());
+        const planFrom = weekStartDate && dateOnlyPattern.test(weekStartDate) && weekStartDate > today ? weekStartDate : null;
+        const planned = await queryPlannedBoardTasks(supabase, userId, { from: planFrom, to: planTo }, weeklyLimit, scope);
+        return NextResponse.json(mergeBoardAndPlanned(tasks, planned));
+      }
       return NextResponse.json(tasks);
     }
 
@@ -290,6 +310,11 @@ export async function GET(request: NextRequest) {
 
     if (sectionId) {
       query = query.eq('section_id', sectionId);
+    }
+
+    // Plan days (081): the tasks planned for one day (MCP list_tasks plan_day).
+    if (planDayFilter) {
+      query = query.eq('plan_day', planDayFilter);
     }
 
     if (externalSourceSystem) {
@@ -504,6 +529,22 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: START_AFTER_DUE_ERROR }, { status: 400 });
     }
 
+    // Plan day (081): optional, the same checks as a PATCH (never after the due
+    // day, never in the past, never on a multi-day or Parked task). Creating a
+    // task with a plan is not a plan move (the log starts at the first change).
+    let planDay: string | null = null;
+    if ('plan_day' in body && body.plan_day !== undefined) {
+      const parsedPlan = parsePlanDayInput(body.plan_day);
+      if (!parsedPlan.ok) {
+        return NextResponse.json({ error: parsedPlan.error }, { status: 400 });
+      }
+      planDay = parsedPlan.value;
+      const planError = planDayError(planDay, { due_at: dueAtResult.value, start_at: startAtResult.value, status, is_recurring_template: false }, etToday(new Date()));
+      if (planError) {
+        return NextResponse.json({ error: planError }, { status: 400 });
+      }
+    }
+
     // Validate blocked_reason if provided
     const blockedReasonInput = asStringOrNull(body.blocked_reason);
     let blockedReason: BlockedReason | null = null;
@@ -670,6 +711,7 @@ export async function POST(request: NextRequest) {
         estimate_source: estimateSource,
         start_at: startAtResult.value,
         due_at: dueAtResult.value,
+        ...(planDay ? { plan_day: planDay } : {}),
         follow_up_at: followUpAtResult.value,
         needs_review: typeof body.needs_review === 'boolean' ? body.needs_review : false,
         blocker: typeof body.blocker === 'boolean' ? body.blocker : false,

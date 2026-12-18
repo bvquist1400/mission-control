@@ -232,4 +232,17 @@ function template(id, owner, ownerLabel) {
   assert.equal(byTemplate.get(agentId).owner_label, 'PM', 'the agent name carries over too');
 }
 
+// Plan days (081, Q6): a new repeat gets no plan, even from a template row that
+// somehow carries one (081 clears a pattern's plan); auto-missed reads only the
+// due date (the filters above), never a plan.
+{
+  const planId = '00000000-0000-4000-8000-0000000000cc';
+  const fake = generatorFake([{ ...template(planId, 'brent', null), plan_day: '2026-12-04' }]);
+  const result = await generateRecurringTasks(fake, { today: '2026-12-05', now: new Date('2026-12-05T05:00:00Z') });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.created_tasks, 1);
+  assert.equal('plan_day' in fake.inserted[0], false, 'the new repeat has no plan');
+  assert.ok(autoMissQueries[0].filters.every(([, column]) => column !== 'plan_day'), 'auto-missed never reads a plan');
+}
+
 console.log('Task recurrence tests passed.');
