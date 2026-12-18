@@ -481,6 +481,8 @@ async function restorePulledPlan(
       p_move_id: pulled.moveId,
       p_from: pulled.from,
       p_to: pulled.to,
+      // NULL on purpose for an undated task (Q5: none matches none). The generated Args say `string` (supabase gen
+      // types never prints `| null` there), but SQL takes NULL for any argument; this client is untyped, so no cast.
       p_due_at: restoredDueAt,
     }),
     authSource

@@ -1350,6 +1350,22 @@ await test("MCP plan_day: update_task sends only plan_day in the PATCH body; cre
   assert.ok(bad.error || bad.result?.isError);
 });
 
+// Fix round 4: src/types/supabase.generated.ts must be exactly what `supabase gen types typescript` prints. The
+// generator never prints `| null` inside a function's Args (none of the 81 Args blocks at 4d9ffff has it), so one there
+// is a hand edit that `npm run gen:types` and test:types-drift against the live database would undo. A SQL function
+// still accepts NULL for any argument; a caller that sends one says so where it calls (restorePulledPlan).
+await test("generated types: no function Args block carries `| null` (only what supabase gen types prints)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/types/supabase.generated.ts", import.meta.url), "utf8");
+  const start = src.indexOf("    Functions: {");
+  const end = src.indexOf("    Enums: {", start);
+  assert.ok(start > 0 && end > start, "the public Functions section was not found");
+  const blocks = src.slice(start, end).match(/Args:\s*(\{[^}]*\}|never)/g) ?? [];
+  assert.ok(blocks.length >= 80, `only ${blocks.length} Args blocks found`);
+  const nullable = blocks.filter((b) => b.includes("| null")).map((b) => b.replace(/\s+/g, " ").slice(0, 120));
+  assert.deepEqual(nullable, []);
+});
+
 console.log(`\n${passed} passed, ${failures.length} failed`);
 if (failures.length > 0) {
   console.log(`Failed:\n- ${failures.join("\n- ")}`);

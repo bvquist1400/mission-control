@@ -4568,7 +4568,7 @@ export type Database = {
       }
       restore_pulled_plan: {
         Args: {
-          p_due_at: string | null
+          p_due_at: string
           p_from: string
           p_move_id: string
           p_task_id: string
