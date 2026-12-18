@@ -577,7 +577,7 @@ try {
     const u = await makeUser("plan-read");
     const past = makeTask(u, { title: "Past plan", due_at: at(D(9)) });
     psql(`UPDATE tasks SET plan_day = ${q(D(-2))} WHERE id = ${q(past)};`);
-    const undated = makeTask(u, { title: "Undated plan", plan_day: D(1) });
+    makeTask(u, { title: "Undated plan", plan_day: D(1) });
     const later = makeTask(u, { title: "Later plan", due_at: at(D(30)), plan_day: D(20) });
     const done = makeTask(u, { title: "Done plan", due_at: at(D(9)), plan_day: D(1) });
     psql(`UPDATE tasks SET status = 'Done' WHERE id = ${q(done)};`);
