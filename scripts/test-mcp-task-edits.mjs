@@ -326,12 +326,13 @@ await test("regex / format errors say the format: a date YYYY-MM-DD, a UUID (sli
 // ── 4. Compact list_tasks ─────────────────────────────────────────────────
 
 const FULL_TASK = {
-  id: "t1", user_id: "u1", title: "Bucket 2 testing 1/6", description: "long text", status: "Planned", due_at: "2026-11-25T22:00:00+00:00",
+  id: "t1", user_id: "u1", title: "Bucket 2 testing 1/6", description: "long text", status: "Planned", due_at: "2026-11-25T22:00:00+00:00", plan_day: "2026-11-24",
   owner: "brent", owner_label: null, priority_score: 62, base_priority: 50, project_id: "p1", section_id: "s1", parent_task_id: "parent-1",
   tags: ["work"], implementation: { id: "a1", name: "App" }, project: { id: "p1", name: "Project" }, section: { id: "s1", name: "S" },
   blocked_by: [], blocks: [],
 };
 
+// Step 3 (081): compact rows carry plan_day too (after due_at).
 await test("list_tasks compact:true returns only the short fields; compact \"true\" text works too", async () => {
   responder = () => json([FULL_TASK, { ...FULL_TASK, id: "t2", parent_task_id: null, section_id: null }]);
   for (const compact of [true, "true", " TRUE "]) {
@@ -339,8 +340,8 @@ await test("list_tasks compact:true returns only the short fields; compact \"tru
     const data = dataOf(await callTool("list_tasks", { compact }));
     assert.equal(new URL(fetchCalls[0].url).searchParams.has("compact"), false, "compact is not sent to the API");
     assert.deepEqual(data, [
-      { id: "t1", title: "Bucket 2 testing 1/6", status: "Planned", due_at: "2026-11-25T22:00:00+00:00", owner: "brent", priority_score: 62, project_id: "p1", section_id: "s1", parent_task_id: "parent-1" },
-      { id: "t2", title: "Bucket 2 testing 1/6", status: "Planned", due_at: "2026-11-25T22:00:00+00:00", owner: "brent", priority_score: 62, project_id: "p1", section_id: null, parent_task_id: null },
+      { id: "t1", title: "Bucket 2 testing 1/6", status: "Planned", due_at: "2026-11-25T22:00:00+00:00", plan_day: "2026-11-24", owner: "brent", priority_score: 62, project_id: "p1", section_id: "s1", parent_task_id: "parent-1" },
+      { id: "t2", title: "Bucket 2 testing 1/6", status: "Planned", due_at: "2026-11-25T22:00:00+00:00", plan_day: "2026-11-24", owner: "brent", priority_score: 62, project_id: "p1", section_id: null, parent_task_id: null },
     ]);
   }
 });
