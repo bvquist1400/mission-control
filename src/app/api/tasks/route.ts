@@ -255,6 +255,8 @@ export async function GET(request: NextRequest) {
           return NextResponse.json({ error: 'plans=1 needs week_end_date (YYYY-MM-DD)' }, { status: 400 });
         }
         const today = etToday(new Date());
+        // A week already over holds no planned task: a passed plan rolls forward to today, never into that week.
+        if (planTo < today) return NextResponse.json(tasks);
         const planFrom = weekStartDate && dateOnlyPattern.test(weekStartDate) && weekStartDate > today ? weekStartDate : null;
         const planned = await queryPlannedBoardTasks(supabase, userId, { from: planFrom, to: planTo }, weeklyLimit, scope);
         return NextResponse.json(mergeBoardAndPlanned(tasks, planned));

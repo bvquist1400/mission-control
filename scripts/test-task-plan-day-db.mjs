@@ -573,6 +573,30 @@ try {
     assert.equal((await make({ title: "x", due_at: at(D(1)), plan_day: D(2) })).status, 400);
   });
 
+  await test("route: view=weekly_board&plans=1 (the preview's other weeks) adds the tasks planned in that week; without plans=1 and for a week already over the reply is the board's alone (the FamCal key can't ask for views at all)", async () => {
+    const dow = new Date(`${D(0)}T12:00:00Z`).getUTCDay();
+    const nextMon = D(((8 - dow) % 7) || 7);
+    const addTo = (date, n) => new Date(Date.parse(`${date}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+    const nextSun = addTo(nextMon, 6);
+    makeTask(userA, { title: "WB undated planned next week", plan_day: addTo(nextMon, 1) });
+    makeTask(userA, { title: "WB due later planned next week", due_at: at(addTo(nextMon, 20)), plan_day: addTo(nextMon, 2) });
+    makeTask(userA, { title: "WB due next week", due_at: at(addTo(nextMon, 3)) });
+    const get = async (query, authSource = "session") => {
+      const response = await tasksRoute.GET(req("GET", `/api/tasks?view=weekly_board&${query}`, undefined, authSource, authSource === "session" ? clientA : admin));
+      const body = await response.json();
+      return { status: response.status, titles: Array.isArray(body) ? body.map((r) => r.title).filter((t) => t.startsWith("WB ")).sort() : body };
+    };
+    const week = `week_start_date=${nextMon}&week_end_date=${nextSun}&limit=300&scope=all`;
+    assert.deepEqual((await get(`${week}&plans=1`)).titles, ["WB due later planned next week", "WB due next week", "WB undated planned next week"]);
+    assert.deepEqual((await get(week)).titles, ["WB due next week"], "without plans=1: the board's reply, as before");
+    assert.equal((await get(`week_start_date=${nextMon}&plans=1`)).status, 400, "plans=1 needs the week's end");
+    const lastMon = addTo(nextMon, -14);
+    const passed = makeTask(userA, { title: "WB passed plan" });
+    psql(`UPDATE tasks SET plan_day = ${q(addTo(lastMon, 2))} WHERE id = ${q(passed)};`);
+    const past = await get(`week_start_date=${lastMon}&week_end_date=${addTo(lastMon, 6)}&limit=300&scope=all&plans=1`);
+    assert.deepEqual(past.titles, [], "a week already over gets no planned tasks (a passed plan rolls forward to today, not into that week)");
+  });
+
   await test("Today preview read: queryPlannedBoardTasks lists open tasks planned up to the week's end (passed plans and undated ones too), never Done / Parked / Missed or another user's; with from, only that range", async () => {
     const u = await makeUser("plan-read");
     const past = makeTask(u, { title: "Past plan", due_at: at(D(9)) });
