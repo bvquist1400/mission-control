@@ -31,8 +31,11 @@
 --        path (the board's Move to…, MCP / API PATCH, the brief). Not when
 --        the same UPDATE sets the plan itself (Park's Undo of an undated
 --        Backlog task puts its plan back that way; a caller that names a plan
---        keeps it). A Backlog task without a date can still be planned
---        afterwards on purpose (Q5);
+--        keeps it), and not for the due-date Undo's own write that puts
+--        back "no due date" on a task already in the Backlog (the app marks
+--        062's Undo call with the x-baseline-due-undo header; a status move
+--        into the Backlog clears even then). A Backlog task without a date
+--        can still be planned afterwards on purpose (Q5);
 --      * a repeating task's pattern holds no plan (Q6, rule 7).
 --    It changes plan_day only. The API refuses each of these up front
 --    (a plan after the due day, in the past, on a multi-day task, a Parked
@@ -121,6 +124,7 @@ AS $$
 DECLARE
   v_due DATE;
   v_start DATE;
+  v_due_undo BOOLEAN := false;
 BEGIN
   IF NEW.plan_day IS NULL THEN
     RETURN NEW;
@@ -137,11 +141,25 @@ BEGIN
   -- and only when the same UPDATE doesn't set the plan itself: an Undo that
   -- puts a plan back (Park's Undo of an undated Backlog task sends status
   -- Backlog + its plan) or a caller that names a plan keeps that plan.
+  -- Not for the due-date Undo's own write either: 062's Undo putting back "no
+  -- due date" on a task that was already in the Backlog is not a Backlog
+  -- action (Q4 + Q5: the same Undo puts the plan back). The app marks that call
+  -- with the x-baseline-due-undo header; it only skips the date-cleared half
+  -- (a status move into the Backlog always clears).
   IF TG_OP = 'UPDATE' AND NEW.status = 'Backlog' AND NEW.due_at IS NULL
      AND (OLD.status IS DISTINCT FROM 'Backlog' OR OLD.due_at IS NOT NULL)
      AND NEW.plan_day IS NOT DISTINCT FROM OLD.plan_day THEN
-    NEW.plan_day := NULL;
-    RETURN NEW;
+    IF OLD.status = 'Backlog' THEN
+      BEGIN
+        v_due_undo := COALESCE(NULLIF(current_setting('request.headers', true), '')::json ->> 'x-baseline-due-undo', '') = '1';
+      EXCEPTION WHEN OTHERS THEN
+        v_due_undo := false;
+      END;
+    END IF;
+    IF NOT v_due_undo THEN
+      NEW.plan_day := NULL;
+      RETURN NEW;
+    END IF;
   END IF;
 
   v_due := CASE WHEN NEW.due_at IS NULL THEN NULL ELSE (NEW.due_at AT TIME ZONE 'America/New_York')::date END;

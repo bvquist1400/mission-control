@@ -41,6 +41,17 @@ export function planSourceForAuth(authSource: string | null | undefined): PlanSo
  * changed a plan the call moves: the PATCH, Park, repeat and the date-change Undo / switch / Try again.
  * A builder without headers (a test double) is returned as it is.
  */
+/**
+ * 081: marks the due-date Undo's own SQL call (062 undo_task_date_cascade). Putting back "no due date" on a task
+ * already in the Backlog is then not a Backlog action, so tasks_plan_day_rules keeps its plan (Q4 + Q5); a
+ * status move into the Backlog still clears it (Q16).
+ */
+export const DUE_UNDO_HEADER = 'x-baseline-due-undo';
+export function withDueUndoMarker<T>(builder: T): T {
+  const call = builder as unknown as { setHeader?: (name: string, value: string) => T };
+  return typeof call.setHeader === 'function' ? call.setHeader(DUE_UNDO_HEADER, '1') : builder;
+}
+
 export function withPlanSource<T>(builder: T, authSource: string | null | undefined): T {
   const call = builder as unknown as { setHeader?: (name: string, value: string) => T };
   return typeof call.setHeader === 'function' ? call.setHeader(PLAN_SOURCE_HEADER, planSourceForAuth(authSource)) : builder;

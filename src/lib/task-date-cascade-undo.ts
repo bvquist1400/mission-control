@@ -23,7 +23,7 @@ import {
   type CascadePlan,
   type CascadeReply,
 } from '@/lib/task-date-cascade';
-import { planDayLabel, withPlanSource } from '@/lib/task-plan-day';
+import { planDayLabel, withDueUndoMarker, withPlanSource } from '@/lib/task-plan-day';
 import { validateOptionalTimestamp } from '@/lib/validate';
 import type { Task } from '@/types/database';
 
@@ -519,7 +519,7 @@ export async function undoDateChange(
   // Read before the due date goes back (after it, the newest moves are this Undo's own).
   const pulled = request.restoreRoot ? await planPulledBy(supabase, userId, root) : null;
 
-  const { data, error } = await withCascadeRetry(() => withPlanSource(supabase.rpc(CASCADE_UNDO_RPC, {
+  const { data, error } = await withCascadeRetry(() => withDueUndoMarker(withPlanSource(supabase.rpc(CASCADE_UNDO_RPC, {
     p_user_id: userId,
     p_root_task_id: taskId,
     p_cascade_id: log ? log.row.id : null,
@@ -529,7 +529,7 @@ export async function undoDateChange(
     p_root_priority: rootPriority,
     p_restore: restore,
     p_root_change_id: changeId,
-  }), authSource));
+  }), authSource)));
   if (error) throw rpcFailure(error as { code?: string; message?: string }, 'undo');
   const result = (Array.isArray(data) ? data[0] : data) as {
     status: string;

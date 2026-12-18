@@ -765,6 +765,67 @@ try {
     assert.equal(planOf(other), D(2));
   });
 
+  // ── Fix round 3 (re-checks of 3bac5e0) ──────────────────────────────────
+  for (const [who, authSource, label] of [["a session (the panel / preview)", "session", "user"], ["the machine key (MCP undo_date_cascade)", "legacy_api_key", "agent"]]) {
+    await test(`fix r3 (P2-A, Backlog; Q4 + Q5), ${who}: an undated BACKLOG task planned D+5 gets due D+3 (plan pulled); the due-date Undo puts the due date back to none and the plan back on D+5, logged '${label}' / 'plan' (no 'backlog' clear), never 'changed since'`, async () => {
+      const t = makeTask(userA, { title: "Undated Backlog, planned", status: "Backlog" });
+      assert.equal((await patch(t, { plan_day: D(5) }, authSource)).status, 200);
+      const earlier = await patch(t, { due_at: at(D(3)) }, authSource);
+      assert.equal(earlier.status, 200, JSON.stringify(earlier.body));
+      assert.equal(psql(`SELECT status FROM tasks WHERE id = ${q(t)};`), "Backlog", "still in the Backlog");
+      assert.deepEqual(earlier.body.cascade?.plan_moved, { from: D(5), to: D(3) });
+      const undo = await undoDue(t, earlier.body.cascade, authSource);
+      assert.equal(undo.status, 200, JSON.stringify(undo.body));
+      assert.equal(dueDayOf(t), "null", "no due date again");
+      assert.equal(planOf(t), D(5), "and the plan is back");
+      assert.deepEqual(undo.body.plan, { restored: true, plan_day: D(5), restore_plan_day: D(5) });
+      assert.doesNotMatch(undo.body.message, /changed since/i);
+      assert.deepEqual(planMoves(t).map((r) => r[3]), ["plan", "due_earlier", "plan"], "no 'backlog' clear in between");
+      assert.deepEqual(planMoves(t).at(-1), [D(3), D(5), label, "plan"]);
+    });
+
+    await test(`fix r3 (Backlog, no pull), ${who}: an undated BACKLOG task planned D+2 gets a LATER due date D+6 (nothing pulled); the due-date Undo puts the due date back to none and the plan stays D+2, with no log row`, async () => {
+      const t = makeTask(userA, { title: "Undated Backlog, later due", status: "Backlog" });
+      assert.equal((await patch(t, { plan_day: D(2) }, authSource)).status, 200);
+      const later = await patch(t, { due_at: at(D(6)) }, authSource);
+      assert.equal(later.status, 200, JSON.stringify(later.body));
+      assert.equal(later.body.cascade?.plan_moved ?? null, null);
+      const rows = planMoves(t).length;
+      const undo = await undoDue(t, later.body.cascade, authSource);
+      assert.equal(undo.status, 200, JSON.stringify(undo.body));
+      assert.equal(dueDayOf(t), "null");
+      assert.equal(planOf(t), D(2), "the plan stays");
+      assert.equal(undo.body.plan, null);
+      assert.doesNotMatch(undo.body.message, /changed since/i);
+      assert.equal(planMoves(t).length, rows, "no plan move at all");
+    });
+  }
+
+  await test("fix r3 guard (Q16 unchanged): real actions still clear the plan: clearing the date of a task already in the Backlog (PATCH and plain SQL), a move to the undated Backlog, and Park; the Undo marker only skips the clear for a date cleared on a task already in the Backlog", async () => {
+    for (const authSource of ["session", "legacy_api_key"]) {
+      const dated = makeTask(userA, { status: "Backlog", due_at: at(D(6)) });
+      assert.equal((await patch(dated, { plan_day: D(3) }, authSource)).status, 200);
+      assert.equal((await patch(dated, { due_at: null }, authSource)).status, 200);
+      assert.equal(planOf(dated), "null", `a real date clear on a Backlog task clears its plan (${authSource})`);
+      assert.deepEqual(planMoves(dated).at(-1).slice(2), [authSource === "session" ? "user" : "agent", "backlog"]);
+      const moved = makeTask(userA, { due_at: at(D(6)) });
+      assert.equal((await patch(moved, { plan_day: D(3) }, authSource)).status, 200);
+      assert.equal((await patch(moved, { status: "Backlog", due_at: null }, authSource)).status, 200);
+      assert.equal(planOf(moved), "null", `a move to the undated Backlog clears it (${authSource})`);
+      const parked = makeTask(userA, { due_at: at(D(6)) });
+      assert.equal((await patch(parked, { plan_day: D(3) }, authSource)).status, 200);
+      assert.equal((await patch(parked, { status: "Parked" }, authSource)).status, 200);
+      assert.equal(planOf(parked), "null", `Park clears it (${authSource})`);
+    }
+    const sqlClear = makeTask(userA, { status: "Backlog", due_at: at(D(6)), plan_day: D(3) });
+    asUser(userA, `UPDATE tasks SET due_at = NULL WHERE id = ${q(sqlClear)}`);
+    assert.equal(planOf(sqlClear), "null", "plain SQL without the marker clears it");
+    // The marker never keeps a plan on a status move into the Backlog (only the date-clear half).
+    const marked = makeTask(userA, { due_at: at(D(6)), plan_day: D(3) });
+    asUser(userA, `UPDATE tasks SET status = 'Backlog', due_at = NULL WHERE id = ${q(marked)}`, { "x-baseline-due-undo": "1" });
+    assert.equal(planOf(marked), "null", "a move into the Backlog clears it even with the marker");
+  });
+
   await test("route: create with a plan (session) saves it; a plan after the due day is a 400", async () => {
     const make = async (body) => {
       const response = await tasksRoute.POST(req("POST", "/api/tasks", body, "session", clientA));
