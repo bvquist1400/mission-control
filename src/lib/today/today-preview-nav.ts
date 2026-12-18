@@ -17,6 +17,7 @@
  * The current board's own day rules (`today-day.ts`) are reused, never re-derived.
  */
 import { neighbourTaskId } from '../task-panel';
+import { etDate } from '../task-range';
 import { addDateOnlyDays } from './week-board';
 import { stepDay, viewedDay } from './today-day';
 import { previewDayLabel } from './today-preview';
@@ -162,7 +163,7 @@ export interface PreviewLists<T> {
   done: T[];
 }
 
-type ListTask = { id: string; status: string; finished_at?: string | null; due_at?: string | null };
+type ListTask = { id: string; status: string; finished_at?: string | null; due_at?: string | null; plan_day?: string | null };
 
 function replaceIn<T extends { id: string }>(list: T[], id: string, next: T): T[] {
   return list.map((task) => (task.id === id ? next : task));
@@ -208,7 +209,14 @@ export function listsWithoutTask<T extends { id: string }>(lists: PreviewLists<T
 export function listsAfterDateChanges<T extends ListTask>(lists: PreviewLists<T>, changes: ReadonlyArray<{ task_id: string; due_at: string | null }>): PreviewLists<T> {
   if (changes.length === 0) return lists;
   const dueById = new Map(changes.map((change) => [change.task_id, change.due_at]));
-  const apply = (list: T[]) => (list.some((task) => dueById.has(task.id)) ? list.map((task) => (dueById.has(task.id) ? ({ ...task, due_at: dueById.get(task.id) ?? null } as T) : task)) : list);
+  // A due date moved before the plan pulls the plan along, as 081's trigger does on the server (Q4).
+  const moved = (task: T): T => {
+    const due_at = dueById.get(task.id) ?? null;
+    const dueDay = etDate(due_at);
+    const plan_day = task.plan_day && dueDay && dueDay < task.plan_day ? dueDay : task.plan_day;
+    return (task.plan_day === undefined ? { ...task, due_at } : { ...task, due_at, plan_day }) as T;
+  };
+  const apply = (list: T[]) => (list.some((task) => dueById.has(task.id)) ? list.map((task) => (dueById.has(task.id) ? moved(task) : task)) : list);
   const next = { tasks: apply(lists.tasks), waiting: apply(lists.waiting), done: apply(lists.done) };
   return next.tasks === lists.tasks && next.waiting === lists.waiting && next.done === lists.done ? lists : next;
 }

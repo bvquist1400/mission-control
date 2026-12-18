@@ -52,7 +52,7 @@ export interface PreviewBoardView {
   isCurrentWeek: boolean;
 }
 
-/** The sample week's drag-to-plan (the real preview never passes it). */
+/** Drag to plan: the sample week's (page memory) and, since step 3, the real preview's (a plan PATCH with Undo). */
 export interface BoardPlan {
   dragId: string | null;
   dropDate: string | null;
@@ -167,7 +167,10 @@ function moveCardFocus(event: ReactKeyboardEvent<HTMLElement>): void {
  * either the week (Mon–Fri side by side, today wider and tinted, the
  * multi-day lane, the weekend row) or one day as a list. Presentational:
  * the real preview and the sample week hand it the same view model and
- * their own handlers. Only the sample hands it `plan` (drag to plan).
+ * their own handlers. Both hand it `plan` (drag to plan): the sample into page
+ * memory, the real preview as a plan-only save (step 3), with `cardMenu`
+ * ("Plan for…") and `dragOverdue` (an Overdue row dropped on a day asks for a
+ * new due date).
  */
 export function PreviewBoard({
   view,
@@ -192,6 +195,8 @@ export function PreviewBoard({
   plan,
   panel,
   quickAdd,
+  cardMenu,
+  dragOverdue = false,
 }: {
   view: PreviewBoardView;
   mode: BoardMode;
@@ -220,6 +225,10 @@ export function PreviewBoard({
   panel?: ReactNode;
   /** Quick add on a day (Slice C); without it "Add task" calls `onAdd`. */
   quickAdd?: BoardQuickAdd;
+  /** "Plan for…" on a card or row (step 3, real tasks only): null for none (done, multi-day, waiting). */
+  cardMenu?: (item: PreviewItem) => ReactNode;
+  /** Overdue rows can be dragged onto a day (step 3: the drop asks for a new due date). */
+  dragOverdue?: boolean;
 }) {
   const drawerId = useId();
   const dayIndex = Math.max(0, view.days.findIndex((item) => item.date === day));
@@ -416,7 +425,14 @@ export function PreviewBoard({
         <ul className="btp-list" onKeyDown={moveCardFocus}>
           {(drawer === "overdue" ? view.overdue : view.waiting).map((item) => (
             <li key={item.id}>
-              <PreviewRow item={item} onOpen={onOpen} onToggleDone={onToggleDone} showCircle={drawer === "overdue"} />
+              <PreviewRow
+                item={item}
+                onOpen={onOpen}
+                onToggleDone={onToggleDone}
+                showCircle={drawer === "overdue"}
+                plan={drawer === "overdue" && dragOverdue ? planFor(item) : undefined}
+                menu={drawer === "overdue" ? cardMenu?.(item) : undefined}
+              />
             </li>
           ))}
         </ul>
@@ -464,7 +480,7 @@ export function PreviewBoard({
               ) : null}
               {column.late.map(faded)}
               {column.cards.map((item) => (
-                <PreviewCard key={item.id} item={item} onOpen={onOpen} onToggleDone={onToggleDone} plan={planFor(item)} />
+                <PreviewCard key={item.id} item={item} onOpen={onOpen} onToggleDone={onToggleDone} plan={planFor(item)} menu={cardMenu?.(item)} />
               ))}
               {fold.kind === "shown"
                 ? column.done.map((item) => <PreviewCard key={item.id} item={item} onOpen={onOpen} onToggleDone={onToggleDone} />)
@@ -529,6 +545,7 @@ export function PreviewBoard({
       ) : null}
       {view.days.map((column) => {
         const items = [...column.cards, ...column.done];
+        const openIds = new Set(column.cards.map((item) => item.id));
         if (items.length === 0) return null;
         return (
           <section key={column.date} data-day={column.date} aria-labelledby={`${drawerId}-${column.date}`}>
@@ -539,7 +556,7 @@ export function PreviewBoard({
             <ul className="btp-white btp-list">
               {items.map((item) => (
                 <li key={item.id}>
-                  <PreviewRow item={item} onOpen={onOpen} onToggleDone={onToggleDone} />
+                  <PreviewRow item={item} onOpen={onOpen} onToggleDone={onToggleDone} menu={openIds.has(item.id) ? cardMenu?.(item) : undefined} />
                 </li>
               ))}
             </ul>
@@ -578,7 +595,7 @@ export function PreviewBoard({
         <ul className="btp-list">
           {[...dayRows, ...shown.done].map((item) => (
             <li key={item.id}>
-              <PreviewRow item={item} onOpen={onOpen} onToggleDone={onToggleDone} />
+              <PreviewRow item={item} onOpen={onOpen} onToggleDone={onToggleDone} menu={shown.cards.includes(item) ? cardMenu?.(item) : undefined} />
             </li>
           ))}
         </ul>

@@ -11,7 +11,10 @@
  *   - the week model: every task once where it can be acted on (Waiting,
  *     Overdue, a day, or the multi-day lane), plus the faded late copies;
  *   - the small deadline label a card shows only when it adds something;
- *   - checklist ticks only when a checklist really exists.
+ *   - checklist ticks only when a checklist really exists;
+ *   - plan days (step 3, migration 081): a task sits on its plan day, else its
+ *     due day; a passed plan rolls forward to today ("from Tue", never late);
+ *     what "Plan for…" offers, what a drop does, and the words after a move.
  *
  * The board's own rules (`today-board.ts`, `multi-day-board.ts`,
  * `done-day.ts`) are reused, never re-derived. Nothing here writes.
@@ -23,6 +26,7 @@ import { placeWeekTasks, type LanePlacement } from './multi-day-board';
 import {
   dueTimeText,
   gridTracks,
+  isOverdueForRail,
   lateCopiesByDay,
   splitTodayBoard,
   weekdayOf,
@@ -200,6 +204,91 @@ export function doneFold(tense: DayTense, doneCount: number, expanded: boolean):
 
 export interface PreviewTaskLike extends BoardTaskLike {
   finished_at?: string | null;
+  /** Plan day (081): the ET day Brent means to work on it; null = it sits on its due day. */
+  plan_day?: string | null;
+}
+
+// ── Plan days (step 3) ────────────────────────────────────────────────────
+
+/**
+ * The day a one-day task sits on in the preview: its plan day, else its due
+ * day (Q1; a plan with no due date is placed by the plan, Q5). A plan that has
+ * passed on an open task rolls forward to today, with `from` the day it was
+ * planned for (Q3): the stored plan is never rewritten and it is never late.
+ */
+export function previewPlacedDay(task: { plan_day?: string | null; due_at?: string | null }, todayDate: string): { date: string | null; from: string | null } {
+  const plan = task.plan_day ?? null;
+  if (plan) return plan < todayDate ? { date: todayDate, from: plan } : { date: plan, from: null };
+  return { date: etDate(task.due_at ?? null), from: null };
+}
+
+/** "from Tue" on a rolled-forward card ("from Dec 2" when it was planned more than a week ago). */
+export function planFromText(from: string, todayDate: string): string {
+  return `from ${dueWords(from, todayDate)}`;
+}
+
+/** The words after a plan move (Q9): "Planned for Wed 16 · Due Thu 17", or "Planned for Wed 16" with no due date. */
+export function planMessage(planDay: string | null, dueAt: string | null | undefined): string {
+  const due = etDate(dueAt ?? null);
+  if (!planDay) return due ? `Not planned · sits on its due day, ${previewDayLabel(due)}` : 'Not planned';
+  return due ? `Planned for ${previewDayLabel(planDay)} · Due ${previewDayLabel(due)}` : `Planned for ${previewDayLabel(planDay)}`;
+}
+
+export interface PlanChoice {
+  date: string;
+  /** "Today", "Tomorrow", "Wed 16". */
+  label: string;
+  /** The day it is planned for (or sits on) now. */
+  current: boolean;
+  disabled: boolean;
+  /** Why a day is off: "after it's due (Thu 17)" (Q2). */
+  reason: string | null;
+}
+
+/**
+ * What "Plan for…" offers a card (Q2, Q9): today and the next six days. A
+ * day after the due day is shown but off, with the reason, so the way to a
+ * later day is "Move due date…" (the due-date path, unchanged). A task with no
+ * due date can go on any of them. The day it sits on now is marked current.
+ */
+export function planChoices(input: { dueAt: string | null | undefined; planDay: string | null | undefined; todayDate: string; days?: number }): PlanChoice[] {
+  const due = etDate(input.dueAt ?? null);
+  const placed = previewPlacedDay({ plan_day: input.planDay ?? null, due_at: input.dueAt ?? null }, input.todayDate).date;
+  const count = input.days ?? 7;
+  return Array.from({ length: count }, (_, index) => {
+    const date = addDateOnlyDays(input.todayDate, index);
+    const after = Boolean(due && date > due);
+    return {
+      date,
+      label: index === 0 ? 'Today' : index === 1 ? 'Tomorrow' : previewDayLabel(date),
+      current: date === placed,
+      disabled: after,
+      reason: after && due ? `after it's due (${previewDayLabel(due)})` : null,
+    };
+  });
+}
+
+export type PlanDrop =
+  | { kind: 'plan'; date: string }
+  | { kind: 'same' }
+  /** An Overdue task: a drop asks for a new due date through the due-date path (Q10). */
+  | { kind: 'due'; date: string }
+  | { kind: 'refuse'; message: string };
+
+/**
+ * What dropping a card on a day does (Q9, Q10): plan it there (today through
+ * its due day); nothing when it is already there; an Overdue task asks for a
+ * new due date instead; a day before today or after the due day is refused
+ * with the reference's words (the plan is never moved past the deadline).
+ */
+export function planDropOutcome(task: PreviewTaskLike, date: string, todayDate: string, now: Date): PlanDrop {
+  const due = etDate(task.due_at ?? null);
+  if (date < todayDate) return { kind: 'refuse', message: 'Pick a day from today on. A plan is never in the past.' };
+  if (isOverdueForRail(task, todayDate, now)) return { kind: 'due', date };
+  if (due && date > due) return { kind: 'refuse', message: `Pick a day from today through the deadline (${previewDayLabel(due)}). You can move the due date in the task.` };
+  if (previewPlacedDay(task, todayDate).date === date && (task.plan_day ?? null) !== null) return { kind: 'same' };
+  if (!task.plan_day && due === date) return { kind: 'same' };
+  return { kind: 'plan', date };
 }
 
 export interface PreviewDay<T> {
@@ -247,7 +336,15 @@ export function previewWeekModel<T extends PreviewTaskLike>(input: {
 }): PreviewWeekModel<T> {
   const { weekStart, todayDate, now } = input;
   const split = splitTodayBoard({ tasks: input.tasks, waiting: input.waiting, todayDate, now });
-  const placement = placeWeekTasks(split.board, weekStart, input.isInWeek);
+  // A planned task is in this week when its plan (rolled forward to today once passed) is; Overdue still goes by
+  // the due date alone (splitTodayBoard above), so a plan never hides a late task.
+  const weekEnd = addDateOnlyDays(weekStart, 6);
+  const inWeek = (task: T) => {
+    if (!task.plan_day) return input.isInWeek(task);
+    const date = previewPlacedDay(task, todayDate).date;
+    return Boolean(date && date >= weekStart && date <= weekEnd);
+  };
+  const placement = placeWeekTasks(split.board, weekStart, inWeek);
   const late = lateCopiesByDay(split.overdue, weekStart);
   const actionable = new Set<string>([...split.overdue, ...split.waiting, ...split.board].map((task) => task.id));
   const days: PreviewDay<T>[] = Array.from({ length: 7 }, (_, index) => {
@@ -257,7 +354,7 @@ export function previewWeekModel<T extends PreviewTaskLike>(input: {
   const byDate = new Map(days.map((day) => [day.date, day]));
 
   for (const task of placement.single) {
-    const date = etDate(task.due_at);
+    const date = previewPlacedDay(task, todayDate).date;
     if (date) byDate.get(date)?.open.push(task);
   }
   for (const item of placement.lane) {

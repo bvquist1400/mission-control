@@ -384,8 +384,8 @@ export const TaskPanelBody = memo(function TaskPanelBody({
         {view.title}
       </h2>
 
-      {/* On the Today preview "Plan for" and "Due" are two fields under the title (Slice B); Plan for is off on real tasks. */}
-      {deadlineMode === "explicit" ? <PreviewPlanDue dueAt={task.due_at} due={dueControl} /> : null}
+      {/* On the Today preview "Plan for" and "Due" are two fields under the title (Slice B); Plan for saves plan_day only (step 3). */}
+      {deadlineMode === "explicit" ? <PreviewPlanDue task={task} due={dueControl} disabled={busy} onPlan={(planDay) => void save({ plan_day: planDay })} /> : null}
 
       <div className="tp-facts" data-facts={deadlineMode === "explicit" ? "3" : undefined}>
         <div>

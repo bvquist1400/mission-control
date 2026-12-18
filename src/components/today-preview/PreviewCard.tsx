@@ -1,6 +1,6 @@
 "use client";
 
-import type { DragEvent, MouseEvent } from "react";
+import type { DragEvent, MouseEvent, ReactNode } from "react";
 import type { DeadlineLabel } from "@/lib/today/today-preview";
 
 /** What a card, row or lane bar on the preview shows (built from a real task or a sample one). */
@@ -84,19 +84,22 @@ export function Ticks({ ticks, inRow = false }: { ticks: PreviewItem["ticks"]; i
  * A task card on the week (reference `.ticket`): completion circle, title,
  * project square and name, the deadline label only when it adds something,
  * checklist ticks only when a checklist exists. Clicking the card or its
- * title opens the task. It is draggable only when `plan` is given, which
- * only the sample week does.
+ * title opens the task. It is draggable only when `plan` is given (the
+ * sample week, and since step 3 the real preview: a drop changes only the
+ * plan). `menu` is its "Plan for…" button (step 3), at the top right.
  */
 export function PreviewCard({
   item,
   onOpen,
   onToggleDone,
   plan,
+  menu,
 }: {
   item: PreviewItem;
   onOpen: (id: string) => void;
   onToggleDone?: (id: string) => void;
   plan?: PlanDrag;
+  menu?: ReactNode;
 }) {
   return (
     <article
@@ -132,6 +135,7 @@ export function PreviewCard({
           {item.title}
           {item.open ? <span className="btp-sr"> (open in the panel)</span> : null}
         </button>
+        {menu}
       </div>
       {item.project || item.label || item.note ? (
         <div className="btp-below">
@@ -158,14 +162,37 @@ export function PreviewRow({
   onOpen,
   onToggleDone,
   showCircle = true,
+  plan,
+  menu,
 }: {
   item: PreviewItem;
   onOpen: (id: string) => void;
   onToggleDone?: (id: string) => void;
   showCircle?: boolean;
+  /** Drag (step 3): an Overdue row dropped on a day asks for a new due date. */
+  plan?: PlanDrag;
+  /** "Plan for…" (step 3), at the row's end. */
+  menu?: ReactNode;
 }) {
   return (
-    <div className="btp-row" data-task-open={item.id} data-open={item.open ? "" : undefined} data-done={item.done ? "" : undefined}>
+    <div
+      className="btp-row"
+      data-task-open={item.id}
+      data-open={item.open ? "" : undefined}
+      data-done={item.done ? "" : undefined}
+      data-dragging={plan?.dragging ? "" : undefined}
+      draggable={plan && !item.done ? true : undefined}
+      onDragStart={
+        plan && !item.done
+          ? (event: DragEvent) => {
+              event.dataTransfer.setData("text/plain", item.id);
+              event.dataTransfer.effectAllowed = "move";
+              plan.onDragStart(item.id);
+            }
+          : undefined
+      }
+      onDragEnd={plan ? () => plan.onDragEnd() : undefined}
+    >
       {showCircle ? <CompletionCircle item={item} onToggleDone={onToggleDone} /> : null}
       <button type="button" className="btp-title" aria-current={item.open ? "true" : undefined} onClick={() => onOpen(item.id)}>
         {item.title}
@@ -179,6 +206,7 @@ export function PreviewRow({
         </span>
       ) : null}
       <Ticks ticks={item.ticks} inRow />
+      {menu}
     </div>
   );
 }

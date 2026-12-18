@@ -7,7 +7,8 @@
  * `data-theme` sets color-scheme; this file never does).
  */
 .btp,
-.btp-head {
+.btp-head,
+.btp-pm {
   --btp-paper: light-dark(#f6f6f1, #192326);
   --btp-card: light-dark(#fffefa, #243034);
   --btp-ink: light-dark(#193c40, #edf6ef);
@@ -1687,4 +1688,132 @@
   .btp-ticks i {
     border: 1px solid CanvasText;
   }
+}
+
+/* Plan days (step 3): "Plan for…" on a card or row. The button is quiet until the card is hovered or focused;
+   on touch screens it always shows (no hover). The pop-up is portalled to the page body (outside .btp), so it
+   carries the tokens itself (.btp-pm is in the token block above). */
+.btp-pm-btn {
+  flex: none;
+  display: inline-grid;
+  place-content: center;
+  width: 26px;
+  height: 26px;
+  margin: -4px -4px -4px 0;
+  border-radius: 7px;
+  color: var(--btp-soft);
+  opacity: 0.5;
+}
+.btp-ticket:hover .btp-pm-btn,
+.btp-row:hover .btp-pm-btn,
+.btp-pm-btn:focus-visible,
+.btp-pm-btn[aria-expanded="true"] {
+  opacity: 1;
+}
+.btp-pm-btn:hover,
+.btp-pm-btn[aria-expanded="true"] {
+  background: var(--btp-pale);
+  color: var(--btp-ink);
+}
+@media (pointer: coarse) {
+  .btp-pm-btn {
+    opacity: 1;
+    width: 44px;
+    height: 44px;
+    margin: -12px -12px -12px 0;
+  }
+}
+.btp-pm {
+  position: fixed;
+  z-index: 50;
+  width: 248px;
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 8px;
+  border-radius: var(--btp-rad);
+  background: var(--btp-card);
+  color: var(--btp-ink);
+  border: 1px solid var(--btp-rule);
+  box-shadow: 0 10px 30px var(--btp-shade);
+  font-family: var(--btp-sans);
+  font-size: 13px;
+}
+.btp-pm h4 {
+  margin: 4px 8px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--btp-soft);
+}
+.btp-pm ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.btp-pm-sep {
+  border-top: 1px solid var(--btp-rule);
+  margin-top: 6px;
+  padding-top: 6px;
+}
+.btp-pm-item {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  text-align: left;
+  color: inherit;
+  min-height: 32px;
+}
+.btp-pm-item em {
+  font-style: normal;
+  font-size: 12px;
+  color: var(--btp-soft);
+}
+.btp-pm-item:hover:not(:disabled),
+.btp-pm-item:focus-visible {
+  background: var(--btp-pale);
+}
+.btp-pm-item:disabled {
+  color: var(--btp-soft);
+  cursor: not-allowed;
+}
+.btp-pm-item[aria-current]:disabled {
+  color: var(--btp-ink);
+  font-weight: 560;
+  cursor: default;
+}
+.btp-pm-why {
+  margin: 0 8px 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--btp-soft);
+}
+@media (pointer: coarse) {
+  .btp-pm-item {
+    min-height: 44px;
+  }
+}
+@media (max-width: 520px) {
+  .btp-pm {
+    left: 8px !important;
+    right: 8px;
+    top: auto !important;
+    bottom: 8px;
+    width: auto;
+  }
+}
+/* The plan's history in the panel (Q11): quiet lines under Plan for / Due. */
+.btp .tp-plan-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+/* A card's planned-day hints ("from Tue", "Due Thu") are never red. */
+.btp-label[data-tone="plan"] {
+  color: var(--btp-soft);
 }

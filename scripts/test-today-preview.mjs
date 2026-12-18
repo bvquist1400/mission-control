@@ -78,6 +78,7 @@ const NOW = new Date("2026-12-15T14:05:00.000Z");
 const TODAY = "2026-12-15";
 const WEEK = "2026-12-14";
 const endOf = (date) => need(board, "today-board").dueAtForBoardDay(date);
+const addDays = (date, n) => new Date(Date.parse(`${date}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 const task = (id, extra = {}) => ({ id, title: id, status: "Planned", due_at: endOf(TODAY), start_at: null, tags: [], project: null, priority_score: 50, ...extra });
 const inWeek = (t) => {
   const due = t.due_at ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(t.due_at)) : null;
@@ -374,20 +375,30 @@ await test("no preview component can reach the due-date path (cascade, Move to�
   assert.ok(previewFiles.length >= 4, "the preview's components exist");
   for (const file of previewFiles) {
     const src = read(file);
-    assert.doesNotMatch(src, /useDateCascade|DateCascadeProvider|changeDueDate|dueAtForBoardDay|moveUpdates|moveToChoices|MoveToMenu|updateTaskWithUndo|updateTask\(/, `${file} has no due-date write`);
+    assert.doesNotMatch(src, /useDateCascade|DateCascadeProvider|changeDueDate|dueAtForBoardDay|moveUpdates|moveToChoices|MoveToMenu|updateTask\(/, `${file} has no due-date write`);
     assert.doesNotMatch(src, /due_at\s*:/, `${file} never builds a due_at update`);
     assert.doesNotMatch(src, /method:\s*["'](PATCH|POST|PUT|DELETE)["']/, `${file} sends no write of its own`);
   }
+  // Step 3: the one edit the preview makes itself is a plan move; its body and its Undo carry plan_day and nothing else.
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  const calls = [...real.matchAll(/updateTaskWithUndo\(([^,]+),\s*(\{[^}]*\}),\s*(\{[^}]*\}),/g)];
+  assert.equal(calls.length, 1, "one plan write, in handlePlan");
+  assert.equal(calls[0][2], "{ plan_day: planDay }", "the PATCH body is plan_day alone");
+  assert.equal(calls[0][3], "{ plan_day: undoPlan }", "and so is its Undo");
+  assert.equal((real.match(/updateTaskWithUndo/g) ?? []).length, 2, "imported once, called once");
 });
 
-await test("'Plan for' and dragging exist only in the sample week; the real preview has neither", () => {
+await test("step 3: the real preview plans by drag and 'Plan for…' (plan only); the sample week still never touches the network", () => {
   const real = readIf(`${previewDir}/TodayPreview.tsx`);
   assert.ok(real, "TodayPreview.tsx exists");
-  assert.doesNotMatch(real, /Plan for|draggable|onDragStart|onDrop|planDrag|plan=\{/, "real records: no planning, no drag");
-  for (const file of previewFiles) {
-    if (/Sample/.test(file)) continue;
-    assert.doesNotMatch(read(file).replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, ""), /"Plan for"|>Plan for</, `${file} has no Plan for control`);
-  }
+  assert.match(real, /plan=\{boardPlan\}/, "real cards are draggable (drag to plan)");
+  assert.match(real, /cardMenu=\{cardMenu\}/, "and have the Plan for… menu");
+  assert.match(real, /const outcome = planDropOutcome\(task, date, todayDate, now\);\s*if \(outcome\.kind === "plan"\) void handlePlan\(taskId, outcome\.date\);\s*else if \(outcome\.kind === "due"\) openMoveDue\(taskId, outcome\.date\);/, "a drop plans, or (Overdue) asks for a new due date");
+  assert.match(real, /function openMoveDue\(taskId: string, day: string \| null = null\) \{\s*requestMoveDue\(taskId, day\);\s*openTask\(/, "Move due date opens the task's own form (the due-date path), never a write here");
+  assert.match(real, /if \(!task \|\| item\.done \|\| task\.status === "Blocked\/Waiting"\) return null;/, "no menu on done or waiting tasks");
+  const menu = read(`${previewDir}/PlanForMenu.tsx`);
+  assert.match(menu, /<h4 id=\{headingId\}>Plan for…<\/h4>/, "the menu is called Plan for… (renamed from Move to…)");
+  assert.doesNotMatch(menu.replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, ""), /fetch\(|due_at|useTaskMutation/, "the menu itself writes nothing");
   const sample = readIf(`${previewDir}/SampleToday.tsx`) + readIf(`${previewDir}/SampleTaskSheet.tsx`);
   assert.match(sample, /Plan for/, "the sample week has Plan for");
   assert.match(sample, /type: "plan"/, "and it dispatches to the local reducer");
@@ -1048,25 +1059,34 @@ await test("Slice B: the sample never mounts a real task; its panel is the share
   assert.match(provider, /export function InlineTaskPanel\(\) \{[\s\S]*?const taskId = taskIdFromParams\(params, pathname\);[\s\S]*?if \(!panelDocksInPage\(pathname\)\) return null;\s*if \(!taskId\) return null;/, "the preview's inline panel resolves the task exactly as the host does (none on the sample)");
 });
 
-await test("Slice B: 'Plan for' on real tasks is off and can never write; Due is read-only until Move due date", async () => {
+await test("step 3: 'Plan for' on real tasks saves plan_day only (days after the due day off, none on multi-day); Due is read-only until Move due date", async () => {
   const src = readIf("src/components/tasks/panel/PreviewPlanDue.tsx");
   assert.ok(src, "PreviewPlanDue.tsx exists");
   const code = src.replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, "");
-  assert.doesNotMatch(code, /onChange|onInput|onBlur|\bsave\w*\(|update\w*\(|due_at\s*:|fetch\(|useTask|[Cc]ascade/, "no handler and no write path at all");
+  assert.doesNotMatch(code, /\bsave\w*\(|update\w*\(|due_at\s*:(?!\s*(?:string|task\.due_at\b))|useTask|[Cc]ascade|method:/, "its only write is the onPlan it is handed");
+  assert.match(code, /fetch\(`\/api\/tasks\/\$\{encodeURIComponent\(taskId\)\}\/plan-moves`/, "it reads the plan's history (GET)");
+  assert.equal((code.match(/fetch\(/g) ?? []).length, 1, "and that is its only request");
   const Plan = need(await load("src/components/tasks/panel/PreviewPlanDue.tsx"), "PreviewPlanDue");
   const fact = need(DueMod, "ExplicitDueFact");
   const writes = [];
-  const due = h(fact.ExplicitDueFact, { task: { id: "t", due_at: endOf("2026-12-17") }, disabled: false, onSave: (v) => writes.push(v), onClear: () => writes.push("clear") });
-  const html = renderToStaticMarkup(h(Plan.PreviewPlanDue, { dueAt: endOf("2026-12-17"), due }));
-  assert.match(html, /<label[^>]*>Plan for<\/label><select[^>]*disabled=""/, "Plan for is a disabled select");
-  assert.match(html, /<option value=""[^>]*>Thu 17 \(due day\)<\/option>/, "showing the day the task sits on");
-  assert.equal((html.match(/<option/g) ?? []).length, 1, "with nothing else to pick");
-  assert.match(html, /<span>Due<\/span><div class="tp-due-explicit"><b>[^<]*Dec 17[^<]*<\/b><button[^>]*class="tp-due-move"[^>]*>Move due date<\/button><\/div>/, "Due: the date as text and the labelled Move due date, a separate field");
+  const todayDate = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+  const dueDay = addDays(todayDate, 2);
+  const due = h(fact.ExplicitDueFact, { task: { id: "t", due_at: endOf(dueDay) }, disabled: false, onSave: (v) => writes.push(v), onClear: () => writes.push("clear") });
+  const html = renderToStaticMarkup(h(Plan.PreviewPlanDue, { task: { id: "t", due_at: endOf(dueDay), start_at: null, plan_day: null, status: "Not Started" }, due, onPlan: (v) => writes.push(v) }));
+  assert.match(html, /<label[^>]*>Plan for<\/label><select(?![^>]*disabled)[^>]*>/, "Plan for is a live select");
+  assert.match(html, /<option value="" selected="">Not planned · its due day, [A-Z][a-z]{2} \d+<\/option>/, "unplanned: it sits on its due day");
+  const options = [...html.matchAll(/<option value="(\d{4}-\d{2}-\d{2})"( disabled="")?>([^<]*)<\/option>/g)];
+  assert.equal(options.length, 14, "two weeks of days");
+  assert.deepEqual(options.slice(0, 3).map((o) => Boolean(o[2])), [false, false, false], "today through the due day can be picked");
+  assert.ok(options.slice(3).every((o) => o[2] && /after it&#x27;s due \(|after it's due \(/.test(o[3])), "every later day is off, with the reason");
+  assert.match(html, /<span>Due<\/span><div class="tp-due-explicit"><b>[^<]*<\/b><button[^>]*class="tp-due-move"[^>]*>Move due date<\/button><\/div>/, "Due: the date as text and the labelled Move due date, a separate field");
   assert.doesNotMatch(html, /<input/, "no date box until Move due date is pressed");
-  assert.match(html, /never move the deadline/, "it says why");
+  assert.match(html, /never the deadline/, "it says why");
   assert.deepEqual(writes, [], "rendering writes nothing");
+  const multi = renderToStaticMarkup(h(Plan.PreviewPlanDue, { task: { id: "t", due_at: endOf(dueDay), start_at: endOf(todayDate), plan_day: null, status: "In Progress" }, due, onPlan: () => {} }));
+  assert.doesNotMatch(multi, /Plan for/, "a multi-day task has no Plan for (its start says when work begins)");
   const body = read("src/components/tasks/panel/TaskPanelBody.tsx");
-  assert.match(body, /\{deadlineMode === "explicit" \? <PreviewPlanDue dueAt=\{task\.due_at\} due=\{dueControl\} \/> : null\}/, "the editor shows it only on the preview");
+  assert.match(body, /\{deadlineMode === "explicit" \? <PreviewPlanDue task=\{task\} due=\{dueControl\} disabled=\{busy\} onPlan=\{\(planDay\) => void save\(\{ plan_day: planDay \}\)\} \/> : null\}/, "the editor shows it only on the preview, and saves plan_day alone");
   assert.match(body, /\{deadlineMode === "explicit" \? null : \(\s*<div>\s*<span>Due<\/span>\s*\{dueControl\}/, "and the facts grid drops its Due there (one Due control, not two)");
   assert.match(body, /if \(fieldsStart === "unset"\) \{\s*setFieldsStart\("set"\);\s*if \(deadlineMode === "explicit"\) setFieldsOpen\(false\);\s*\}/, "All fields starts folded on the preview only (set in the first render)");
 });
@@ -2155,6 +2175,155 @@ await test("Slice C fix 6: the preview's Waiting rows read their checklist, so t
   assert.match(read(`${previewDir}/TodayPreviewSection.tsx`), /queryWaitingSummary\(supabase, userId, 100, mode, \{ progress: true \}\)/, "the preview asks for it");
   assert.match(read("src/components/today/sections/WeekBoardSection.tsx"), /queryWaitingSummary\(supabase, userId, 100, mode\),/, "/ does not");
   assert.match(read("src/app/api/tasks/route.ts"), /queryWaitingSummary\(supabase, userId, waitingLimit, scope\);/, "nor the API");
+});
+
+// ── Step 3: plan days (081) ─────────────────────────────────────────────
+// Tuesday 15 Dec is "today" here (NOW); Thu 17 is a typical due day.
+
+await test("step 3 placement: plan day, else due day (Q1); a plan with no due date by its plan (Q5)", () => {
+  const p = need(P, "today-preview");
+  const tasks = [
+    task("planned-wed", { due_at: endOf("2026-12-17"), plan_day: "2026-12-16" }),
+    task("due-thu", { due_at: endOf("2026-12-17"), plan_day: null }),
+    task("undated-fri", { due_at: null, plan_day: "2026-12-18" }),
+    task("due-next-week-planned-sat", { due_at: endOf("2026-12-22"), plan_day: "2026-12-19" }),
+    task("due-thu-planned-next-week", { due_at: null, plan_day: "2026-12-21" }),
+  ];
+  const model = p.previewWeekModel({ tasks, waiting: [], done: [], weekStart: WEEK, todayDate: TODAY, now: NOW, isInWeek: inWeek });
+  const byDay = Object.fromEntries(model.days.map((day) => [day.date, day.open.map((t) => t.id)]));
+  assert.deepEqual(byDay["2026-12-16"], ["planned-wed"], "on its plan day, not its due day");
+  assert.deepEqual(byDay["2026-12-17"], ["due-thu"], "unplanned: its due day, as before");
+  assert.deepEqual(byDay["2026-12-18"], ["undated-fri"], "undated but planned: on its plan day");
+  assert.deepEqual(byDay["2026-12-19"], ["due-next-week-planned-sat"], "planned this week, due next week: this week");
+  assert.ok(!Object.values(byDay).flat().includes("due-thu-planned-next-week"), "planned for next week: not this week");
+  assert.deepEqual(p.previewPlacedDay({ plan_day: null, due_at: null }, TODAY), { date: null, from: null }, "no plan, no due: no day (the Backlog)");
+});
+
+await test("step 3 roll-forward: a passed plan on an open task shows on today, with a quiet 'from Mon', never late, the plan unchanged (Q3)", () => {
+  const p = need(P, "today-preview");
+  const passed = task("passed", { due_at: endOf("2026-12-17"), plan_day: "2026-12-14" });
+  assert.deepEqual(p.previewPlacedDay(passed, TODAY), { date: TODAY, from: "2026-12-14" });
+  assert.equal(p.planFromText("2026-12-14", TODAY), "from Mon");
+  assert.equal(p.planFromText("2026-12-02", TODAY), "from Dec 2", "more than a week back: the date");
+  const undated = task("passed-undated", { due_at: null, plan_day: "2026-12-10" });
+  const model = p.previewWeekModel({ tasks: [passed, undated], waiting: [], done: [], weekStart: WEEK, todayDate: TODAY, now: NOW, isInWeek: inWeek });
+  const today = model.days.find((day) => day.date === TODAY);
+  assert.deepEqual(today.open.map((t) => t.id).sort(), ["passed", "passed-undated"], "both on today (an undated one too, even planned last week)");
+  assert.deepEqual(model.overdue, [], "a passed plan is never Overdue");
+  assert.equal(passed.plan_day, "2026-12-14", "the stored plan is not rewritten");
+  assert.equal(model.days.flatMap((day) => day.late).length, 0, "no faded copy for a plan");
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /const from = previewPlacedDay\(task, todayDate\)\.from;\s*return itemOf\(task, modelDay\.date, from \? \{ note: planFromText\(from, todayDate\) \} : \{\}\);/, "the card shows the note (as a quiet label, not a late tone)");
+});
+
+await test("step 3 Overdue ignores the plan: a task past its due date is in Overdue (and only there) whatever its plan", () => {
+  const p = need(P, "today-preview");
+  const late = task("late", { due_at: endOf("2026-12-14"), plan_day: "2026-12-14" });
+  const lateOddPlan = task("late-odd", { due_at: endOf("2026-12-11"), plan_day: "2026-12-16" });
+  const model = p.previewWeekModel({ tasks: [late, lateOddPlan], waiting: [], done: [], weekStart: WEEK, todayDate: TODAY, now: NOW, isInWeek: inWeek });
+  assert.deepEqual(model.overdue.map((t) => t.id).sort(), ["late", "late-odd"]);
+  assert.deepEqual(model.days.flatMap((day) => day.open).map((t) => t.id), [], "not also on a day");
+  for (const [id, count] of p.actionableCounts(model)) assert.equal(count, 1, `${id} once`);
+});
+
+await test("step 3 Waiting: a planned waiting task stays in Waiting saying 'planned Thu', and is on its plan day once unblocked (Q8)", () => {
+  const p = need(P, "today-preview");
+  const waits = task("waits", { status: "Blocked/Waiting", due_at: endOf("2026-12-18"), plan_day: "2026-12-17" });
+  const model = p.previewWeekModel({ tasks: [waits], waiting: [waits], done: [], weekStart: WEEK, todayDate: TODAY, now: NOW, isInWeek: inWeek });
+  assert.deepEqual(model.waiting.map((t) => t.id), ["waits"]);
+  assert.deepEqual(model.days.flatMap((day) => day.open), []);
+  const unblocked = { ...waits, status: "Planned" };
+  const after = p.previewWeekModel({ tasks: [unblocked], waiting: [], done: [], weekStart: WEEK, todayDate: TODAY, now: NOW, isInWeek: inWeek });
+  assert.deepEqual(after.days.find((day) => day.date === "2026-12-17").open.map((t) => t.id), ["waits"]);
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /const planned = task\.plan_day \? `planned \$\{previewDayLabel\(task\.plan_day\)\.split\(" "\)\[0\]\}` : null;/, "the waiting line says the plan day");
+});
+
+await test("step 3 Plan for… choices: today to six days on; days after the due day off with the reason (Q2); the current day marked", () => {
+  const p = need(P, "today-preview");
+  const choices = p.planChoices({ dueAt: endOf("2026-12-17"), planDay: null, todayDate: TODAY });
+  assert.deepEqual(choices.map((c) => c.label), ["Today", "Tomorrow", "Thu 17", "Fri 18", "Sat 19", "Sun 20", "Mon 21"]);
+  assert.deepEqual(choices.map((c) => c.disabled), [false, false, false, true, true, true, true]);
+  assert.deepEqual([...new Set(choices.filter((c) => c.disabled).map((c) => c.reason))], ["after it's due (Thu 17)"]);
+  assert.deepEqual(choices.filter((c) => c.current).map((c) => c.date), ["2026-12-17"], "unplanned: it sits on its due day");
+  const planned = p.planChoices({ dueAt: endOf("2026-12-17"), planDay: "2026-12-16", todayDate: TODAY });
+  assert.deepEqual(planned.filter((c) => c.current).map((c) => c.date), ["2026-12-16"]);
+  const passed = p.planChoices({ dueAt: endOf("2026-12-17"), planDay: "2026-12-14", todayDate: TODAY });
+  assert.deepEqual(passed.filter((c) => c.current).map((c) => c.date), [TODAY], "a passed plan sits on today");
+  assert.ok(p.planChoices({ dueAt: null, planDay: null, todayDate: TODAY }).every((c) => !c.disabled && !c.current), "no due date: every day open, none current");
+});
+
+await test("step 3 words after a plan move (Q9): 'Planned for Wed 16 · Due Thu 17'", () => {
+  const p = need(P, "today-preview");
+  assert.equal(p.planMessage("2026-12-16", endOf("2026-12-17")), "Planned for Wed 16 · Due Thu 17");
+  assert.equal(p.planMessage("2026-12-18", null), "Planned for Fri 18");
+  assert.equal(p.planMessage(null, endOf("2026-12-17")), "Not planned · sits on its due day, Thu 17");
+});
+
+await test("step 3 drops: plan today→due day; same day = nothing; past or after due refused; an Overdue card asks for a new due date (Q10)", () => {
+  const p = need(P, "today-preview");
+  const t = task("t", { due_at: endOf("2026-12-17"), plan_day: null });
+  assert.deepEqual(p.planDropOutcome(t, "2026-12-16", TODAY, NOW), { kind: "plan", date: "2026-12-16" });
+  assert.deepEqual(p.planDropOutcome(t, TODAY, TODAY, NOW), { kind: "plan", date: TODAY });
+  assert.deepEqual(p.planDropOutcome(t, "2026-12-17", TODAY, NOW), { kind: "same" }, "its own (due) day");
+  assert.deepEqual(p.planDropOutcome({ ...t, plan_day: "2026-12-16" }, "2026-12-16", TODAY, NOW), { kind: "same" });
+  assert.deepEqual(p.planDropOutcome({ ...t, plan_day: "2026-12-16" }, "2026-12-17", TODAY, NOW), { kind: "plan", date: "2026-12-17" }, "back to the due day is a plan of that day");
+  const after = p.planDropOutcome(t, "2026-12-18", TODAY, NOW);
+  assert.equal(after.kind, "refuse");
+  assert.match(after.message, /through the deadline \(Thu 17\)/);
+  assert.equal(p.planDropOutcome(t, "2026-12-14", TODAY, NOW).kind, "refuse", "a day that has passed");
+  assert.deepEqual(p.planDropOutcome(task("u", { due_at: null }), "2026-12-20", TODAY, NOW), { kind: "plan", date: "2026-12-20" }, "undated: any day from today");
+  const late = task("late", { due_at: endOf("2026-12-14") });
+  assert.deepEqual(p.planDropOutcome(late, "2026-12-18", TODAY, NOW), { kind: "due", date: "2026-12-18" }, "Overdue: a new due date, on the dropped day");
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /else if \(outcome\.kind === "refuse"\) toast\(\{ tone: "danger", message: outcome\.message \}\);/, "a refusal says why and writes nothing");
+});
+
+await test("step 3 Undo of a plan move puts the plan back (a passed one as today); a cascade that moves a due day earlier pulls the local plan along", async () => {
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /const undoPlan = restorablePlanDay\(before, task\.due_at, todayDate\);/);
+  const n = need(await load("src/lib/today/today-preview-nav.ts"), "today-preview-nav");
+  const lists = { tasks: [task("a", { due_at: endOf("2026-12-18"), plan_day: "2026-12-17" }), task("b", { due_at: endOf("2026-12-18"), plan_day: "2026-12-16" })], waiting: [], done: [] };
+  const moved = n.listsAfterDateChanges(lists, [{ task_id: "a", due_at: endOf("2026-12-16") }, { task_id: "b", due_at: endOf("2026-12-21") }]);
+  assert.equal(moved.tasks[0].plan_day, "2026-12-16", "due moved before the plan: the plan follows (as 081 does)");
+  assert.equal(moved.tasks[1].plan_day, "2026-12-16", "due moved later: the plan stays");
+  const unplanned = n.listsAfterDateChanges({ tasks: [{ id: "c", status: "Planned", due_at: endOf("2026-12-18") }], waiting: [], done: [] }, [{ task_id: "c", due_at: endOf("2026-12-16") }]);
+  assert.equal("plan_day" in unplanned.tasks[0], false, "a task without the field is left without it");
+});
+
+await test("step 3 cards: the Plan for… button sits in the card's top row; an Overdue row can be dragged (and a done one not)", () => {
+  const mod = need(CardMod, "PreviewCard");
+  const item = { id: "t1", title: "Check the export", project: null, label: { text: "Due Thu", tone: "normal" }, ticks: null, done: false, canComplete: true, open: false };
+  const html = renderToStaticMarkup(h(mod.PreviewCard, { item, onOpen: () => {}, menu: h("button", { className: "btp-pm-btn" }, "m") }));
+  assert.match(html, /<div class="btp-cardtop">[\s\S]*?<button class="btp-pm-btn">m<\/button><\/div>/);
+  assert.match(html, /Due Thu/, "a card planned before its due day says Due Thu (the board's deadline label)");
+  const drag = { onDragStart: () => {}, onDragEnd: () => {} };
+  assert.match(renderToStaticMarkup(h(mod.PreviewRow, { item, onOpen: () => {}, plan: drag })), /draggable="true"/);
+  assert.doesNotMatch(renderToStaticMarkup(h(mod.PreviewRow, { item: { ...item, done: true }, onOpen: () => {}, plan: drag })), /draggable/);
+  assert.doesNotMatch(renderToStaticMarkup(h(mod.PreviewRow, { item, onOpen: () => {} })), /draggable/, "rows are not draggable unless handed a plan");
+});
+
+await test("step 3 Move due date… opens the task's own Move due date form (on the dropped day); it saves only from that form's button", async () => {
+  const req = need(await load("src/components/tasks/panel/moveDueRequest.ts"), "moveDueRequest");
+  req.requestMoveDue("t1", "2026-12-18");
+  assert.equal(req.takeMoveDueRequest("t2"), null, "another task's form ignores it");
+  assert.deepEqual(req.takeMoveDueRequest("t1"), { taskId: "t1", day: "2026-12-18" });
+  assert.equal(req.takeMoveDueRequest("t1"), null, "taken once");
+  const fact = read("src/components/tasks/panel/ExplicitDueFact.tsx");
+  assert.match(fact, /const request = takeMoveDueRequest\(task\.id\);[\s\S]*?setState\(request\.day \? explicitDueStep\(opened, \{ type: "change", value: request\.day \}\)\.state : opened\);/, "it opens (and fills in) the form; no save");
+  const code = read("src/components/tasks/panel/moveDueRequest.ts").replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, "");
+  assert.doesNotMatch(code, /fetch\(|due_at|save|update/, "the request writes nothing");
+});
+
+await test("step 3 reads: the preview also loads tasks planned up to Sunday (same scope); another week asks with plans=1; / reads as before", () => {
+  const section = read(`${previewDir}/TodayPreviewSection.tsx`);
+  assert.match(section, /queryPlannedBoardTasks\(supabase, userId, \{ from: null, to: weekRange\.end \}, 200, mode\)/);
+  assert.match(section, /mergeBoardAndPlanned\(/);
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /scope: mode, plans: "1" \}\)/);
+  assert.doesNotMatch(read("src/components/today/sections/WeekBoardSection.tsx"), /plan_day|queryPlannedBoardTasks/, "/ is unchanged");
+  const route = read("src/app/api/tasks/route.ts");
+  assert.match(route, /plans/, "the API knows plans=1");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

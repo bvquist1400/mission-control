@@ -1226,5 +1226,17 @@ await test("fr4 2: with no install marker (080 not applied, or a log made by an 
   assert.deepEqual(lines, [["Edited then cascaded (root)", "2026-12-01"], ["Edited then cascaded", "2026-12-01"], ["Edited then unblocked", "2026-11-30"]]);
 });
 
+// Step 3 (plan days, 081): a plan move is not a due move, so it never draws a faded "Moved" copy.
+await test("plan days (081): a plan move never draws a Moved copy: the plan log is its own table, written only on a plan change, and the week history never reads it", async () => {
+  const { calls } = await movedOf();
+  assert.ok(!calls.some((c) => c.table === "task_plan_moves"), "the Moved read never touches the plan log");
+  assert.doesNotMatch(read("src/lib/today/week-history-queries.ts") + read("src/lib/today/week-history.ts"), /task_plan_moves|plan_day/);
+  const sql = read("supabase/migrations/081_task_plan_day.sql");
+  assert.match(sql, /CREATE TRIGGER trg_tasks_plan_moves\s+AFTER UPDATE ON tasks\s+FOR EACH ROW\s+WHEN \(OLD\.plan_day IS DISTINCT FROM NEW\.plan_day\)/, "the plan log fires on a plan change only");
+  assert.doesNotMatch(sql.replace(/--.*$/gm, ""), /INSERT INTO (public\.)?task_due_moves|UPDATE (public\.)?task_due_moves/, "and never writes the due-move log (the source of Moved lines)");
+  const real = read("src/components/today-preview/TodayPreview.tsx");
+  assert.match(real, /tag: `Moved \$\{movedToText\(item\.to_date\)\}`/, "Moved copies still come only from the week history (due moves)");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;

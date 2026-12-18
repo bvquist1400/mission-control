@@ -20,6 +20,7 @@ import { DEFAULT_WORKDAY_CONFIG } from "@/lib/workday";
 import { PERSONAL_TAG, type TaskScope } from "@/lib/personal-exclusion";
 import { addDateOnlyDays, getDisplayedWeekRange, isDueAtInWeekStarting } from "@/lib/today/week-board";
 import { etDate } from "@/lib/task-range";
+import { restorablePlanDay } from "@/lib/task-plan-day";
 import { mergeTasksById, rangeOverlapsWeek } from "@/lib/today/multi-day-board";
 import { lateCopyLabel, shortDayLabel } from "@/lib/today/today-board";
 import { progressRowsFor } from "@/lib/break-into-tasks";
@@ -43,15 +44,22 @@ import {
   currentBoardHref,
   deadlineLabel,
   laneReturnDay,
+  planChoices,
+  planDropOutcome,
+  planFromText,
+  planMessage,
   previewColumnHead,
   previewDayLabel,
   previewGridTracks,
   previewHref,
+  previewPlacedDay,
   previewWeekModel,
   progressTicks,
   weekPickerLabel,
 } from "@/lib/today/today-preview";
-import { PreviewBoard, focusAddControl, type BoardQuickAdd, type Drawer, type FadedItem, type PreviewBoardView } from "@/components/today-preview/PreviewBoard";
+import { PreviewBoard, focusAddControl, type BoardPlan, type BoardQuickAdd, type Drawer, type FadedItem, type PreviewBoardView } from "@/components/today-preview/PreviewBoard";
+import { PlanForMenu } from "@/components/today-preview/PlanForMenu";
+import { requestMoveDue } from "@/components/tasks/panel/moveDueRequest";
 import type { PreviewItem } from "@/components/today-preview/PreviewCard";
 import { PreviewHero, type HeroMeeting } from "@/components/today-preview/PreviewHero";
 import { PREVIEW_ADD_TASK_EVENT } from "@/components/today-preview/PreviewHead";
@@ -70,13 +78,21 @@ const BLOCKED_REASON_WORDS: Record<string, string> = {
 
 function waitingLine(task: TaskWithImplementation): string {
   const parts: string[] = [];
+  // Plan days (Q8): a waiting task keeps its one home here and says when it is planned for.
+  const planned = task.plan_day ? `planned ${previewDayLabel(task.plan_day).split(" ")[0]}` : null;
   if (task.waiting_on) parts.push(`on ${task.waiting_on}`);
   else if (task.blocked_reason) parts.push(BLOCKED_REASON_WORDS[task.blocked_reason] ?? "waiting");
   else if (task.dependency_blocked) parts.push("waits on another task");
   else parts.push("waiting");
   const followUp = etDate(task.follow_up_at ?? null);
   if (followUp) parts.push(`nudge ${shortDayLabel(followUp)}`);
+  if (planned) parts.push(planned);
   return parts.join(" · ");
+}
+
+/** The day a task sits on in the preview (its plan, else its due day; a passed plan rolls to today). */
+function placedDay(task: TaskWithImplementation, todayDate: string): string | null {
+  return previewPlacedDay(task, todayDate).date;
 }
 
 function dateInZone(date: Date): string {
@@ -126,8 +142,11 @@ export interface TodayPreviewProps {
  * the new style. What it can change is what the current board already
  * changes, through the same paths: Done (`completeTask`, with Undo) and a new
  * task (the board's create form). Cards open the existing task editor.
- * Planning (drag, or the sample's day picker) is OFF here: real tasks have no plan date
- * yet, and a plan must never become a deadline change.
+ * Plan days (step 3, migration 081): a task sits on its plan day, else its due
+ * day. Dragging a card to a day, or "Plan for…" on it, changes only its plan
+ * (`plan_day` alone, with Undo; never the due date or another task); "Move
+ * due date…" and an Overdue card dropped on a day open the task's Move due
+ * date form (the due-date path with its later-tasks review, unchanged).
  */
 export function TodayPreview({
   weekBoardTasks,
@@ -146,7 +165,7 @@ export function TodayPreview({
   const openTaskId = taskIdFromParams(params, "/preview/today");
   const { openTask, closeTask, seedTasks } = useTaskPanel();
   const { toast } = useToast();
-  const { completeTask } = useTaskMutation();
+  const { completeTask, updateTaskWithUndo } = useTaskMutation();
   const { sprints } = useSprints();
   const colors = useProjectColors();
 
@@ -174,6 +193,8 @@ export function TodayPreview({
   const [implementationsError, setImplementationsError] = useState<string | null>(null);
   // Quick add on a day (Slice C): the open line, and whether it is saving or was refused.
   const [quick, setQuick] = useState<{ date: string; busy: boolean; error: string | null } | null>(null);
+  // Drag to plan (step 3): the card being dragged and the day under it.
+  const [drag, setDrag] = useState<{ id: string | null; over: string | null }>({ id: null, over: null });
   const implementationsRequest = useRef<Promise<ImplementationSummary[]> | null>(null);
 
   // Fresh server props (a save refreshed the page): this week follows them; tasks loaded for other weeks stay.
@@ -181,9 +202,14 @@ export function TodayPreview({
   if (seen.weekBoardTasks !== weekBoardTasks || seen.waitingTasks !== waitingTasks || seen.doneTasks !== doneTasks) {
     if (seen.weekBoardTasks !== weekBoardTasks) {
       const currentWeek = getDisplayedWeekRange(new Date(), TIME_ZONE);
+      const today = dateInZone(new Date());
+      // Tasks loaded for later weeks stay: the ones that sit (plan, else due day) after this week.
       setTasks((current) =>
         mergeTasksById(
-          current.filter((task) => task.due_at && dateInZone(new Date(task.due_at)) > currentWeek.end && !rangeOverlapsWeek(task, currentWeek.start)),
+          current.filter((task) => {
+            const day = placedDay(task, today);
+            return Boolean(day && day > currentWeek.end) && !rangeOverlapsWeek(task, currentWeek.start);
+          }),
           weekBoardTasks
         )
       );
@@ -236,7 +262,8 @@ export function TodayPreview({
   useEffect(() => {
     if (isCurrentWeek) return;
     const controller = new AbortController();
-    const query = new URLSearchParams({ view: "weekly_board", week_start_date: weekStart, week_end_date: weekEnd, limit: "300", scope: mode });
+    // plans=1: also the tasks planned in that week (step 3); the reply is the board's otherwise.
+    const query = new URLSearchParams({ view: "weekly_board", week_start_date: weekStart, week_end_date: weekEnd, limit: "300", scope: mode, plans: "1" });
     fetch(`/api/tasks?${query.toString()}`, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error("Failed to load the selected week");
@@ -244,8 +271,17 @@ export function TodayPreview({
       })
       .then((selected) => {
         setLoadedWeek(weekStart);
+        const today = dateInZone(new Date());
         setTasks((current) =>
-          mergeTasksById(current.filter((task) => !isDueAtInWeekStarting(task.due_at, weekStart, TIME_ZONE) && !rangeOverlapsWeek(task, weekStart)), selected)
+          mergeTasksById(
+            current.filter((task) => {
+              if (rangeOverlapsWeek(task, weekStart)) return false;
+              if (!task.plan_day) return !isDueAtInWeekStarting(task.due_at, weekStart, TIME_ZONE);
+              const day = placedDay(task, today);
+              return !(day && day >= weekStart && day <= weekEnd);
+            }),
+            selected
+          )
         );
       })
       .catch((loadError: unknown) => {
@@ -435,6 +471,44 @@ export function TodayPreview({
     });
   }
 
+  /**
+   * Plan a task for a day, or clear its plan (step 3, Q9): the PATCH carries `plan_day` and nothing else, so the
+   * due date, the tasks after it, its priority and status never move. The toast says where it is planned and when
+   * it is due, with Undo (which puts the plan back; a passed plan comes back as today, see restorablePlanDay).
+   */
+  async function handlePlan(taskId: string, planDay: string | null) {
+    const task = tasks.find((item) => item.id === taskId);
+    if (!task) return;
+    const before = task.plan_day ?? null;
+    if (before === planDay) return;
+    const undoPlan = restorablePlanDay(before, task.due_at, todayDate);
+    const apply = (value: string | null) => setTasks((prev) => prev.map((item) => (item.id === taskId ? { ...item, plan_day: value } : item)));
+    setError(null);
+    await updateTaskWithUndo(taskId, { plan_day: planDay }, { plan_day: undoPlan }, {
+      message: planMessage(planDay, task.due_at),
+      onOptimistic: () => apply(planDay),
+      onRollback: () => apply(before),
+      onUndo: () => apply(undoPlan),
+      failureMessage: "Couldn't change the plan.",
+    });
+  }
+
+  /** "Move due date…" (and an Overdue drop, Q10): the task's own Move due date form, on that day when given. */
+  function openMoveDue(taskId: string, day: string | null = null) {
+    requestMoveDue(taskId, day);
+    openTask(rawById.get(taskId) ?? taskId);
+  }
+
+  function handleDrop(taskId: string, date: string) {
+    setDrag({ id: null, over: null });
+    const task = tasks.find((item) => item.id === taskId);
+    if (!task) return;
+    const outcome = planDropOutcome(task, date, todayDate, now);
+    if (outcome.kind === "plan") void handlePlan(taskId, outcome.date);
+    else if (outcome.kind === "due") openMoveDue(taskId, outcome.date);
+    else if (outcome.kind === "refuse") toast({ tone: "danger", message: outcome.message });
+  }
+
   function projectOf(task: TaskWithImplementation): PreviewItem["project"] {
     const input = squareInputOf(task);
     const square = resolveSquareFromCatalog(colors, input.app, input.project);
@@ -503,7 +577,11 @@ export function TodayPreview({
       return {
         date: modelDay.date,
         head: previewColumnHead(modelDay.date, todayDate, modelDay.open.length),
-        cards: modelDay.open.map((task) => itemOf(task, modelDay.date)),
+        cards: modelDay.open.map((task) => {
+          // A passed plan rolled forward to today says where it came from, quietly (never late, Q3).
+          const from = previewPlacedDay(task, todayDate).from;
+          return itemOf(task, modelDay.date, from ? { note: planFromText(from, todayDate) } : {});
+        }),
         done: modelDay.done.map((task) => itemOf(task, modelDay.date)),
         running: modelDay.running.map((task) => itemOf(task, etDate(task.due_at) ?? modelDay.date, { note: `through ${previewDayLabel(etDate(task.due_at) ?? modelDay.date)}` })),
         late,
@@ -511,6 +589,35 @@ export function TodayPreview({
         canAdd: canQuickAdd(modelDay.date, todayDate),
       };
     }),
+  };
+
+  // Drag to plan (step 3): open one-day cards in the columns and Overdue rows (whose drop asks for a new due date).
+  const boardPlan: BoardPlan = {
+    dragId: drag.id,
+    dropDate: drag.over,
+    onDragStart: (id) => setDrag({ id, over: null }),
+    onDragEnd: () => setDrag({ id: null, over: null }),
+    onDragOver: (date) => setDrag((current) => (current.over === date ? current : { ...current, over: date })),
+    onDrop: handleDrop,
+  };
+  const overdueIds = new Set(model.overdue.map((task) => task.id));
+  const cardMenu = (item: PreviewItem) => {
+    const task = tasks.find((entry) => entry.id === item.id);
+    if (!task || item.done || task.status === "Blocked/Waiting") return null;
+    const dueDay = etDate(task.due_at);
+    return (
+      <PlanForMenu
+        menu={{
+          title: task.title,
+          choices: planChoices({ dueAt: task.due_at, planDay: task.plan_day ?? null, todayDate }),
+          canClear: Boolean(task.plan_day),
+          dueLabel: dueDay ? previewDayLabel(dueDay) : null,
+          overdue: overdueIds.has(task.id),
+          onPlan: (date) => void handlePlan(task.id, date),
+          onMoveDue: () => openMoveDue(task.id),
+        }}
+      />
+    );
   };
 
   return (
@@ -542,6 +649,9 @@ export function TodayPreview({
           },
         }}
         panel={openTaskId ? <InlineTaskPanel /> : null}
+        plan={boardPlan}
+        dragOverdue
+        cardMenu={cardMenu}
         onOpen={handleOpen}
         onToggleDone={(id) => void handleComplete(id)}
         quickAdd={quickAdd}
@@ -589,7 +699,7 @@ export function TodayPreview({
         }
       />
       <footer className="btp-bottom">
-        <span>Preview of the new Today · your tasks, the same as the current board · planning by drag is off until plans can be saved</span>
+        <span>Preview of the new Today · your tasks, the same as the current board · drag a card or use Plan for… to plan a day; that never moves the due date</span>
         <div className="btp-fl">
           <Link href={previewHref(mode, true)}>Try the sample week</Link>
           <Link href={currentBoardHref(mode)}>Back to the current board</Link>

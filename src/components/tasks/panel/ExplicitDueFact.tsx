@@ -1,8 +1,9 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { timestampToLocalDateInputValue } from "@/components/utils/dates";
 import { EXPLICIT_DUE_CLOSED, explicitDueStep, isMovableDueDraft, type ExplicitDueEvent, type ExplicitDueState } from "@/lib/explicit-due";
+import { MOVE_DUE_REQUEST_EVENT, takeMoveDueRequest } from "@/components/tasks/panel/moveDueRequest";
 
 function dueWords(dateOnly: string): string {
   if (!dateOnly) return "No due date";
@@ -19,6 +20,10 @@ function dueWords(dateOnly: string): string {
  * `save` (the date cascade: dependency review, the >25 confirm, the toast
  * with Undo), exactly like the inline box. Removing the deadline is its own
  * "Clear due date" button (when `onClear` is given), and the caller offers Undo.
+ *
+ * Plan days (step 3): a card's "Move due date…" (or an Overdue card dropped on
+ * a day) opens this form for its task (`requestMoveDue`), on the dropped day
+ * when there is one; it still saves only from the button.
  */
 export function ExplicitDueFact({
   task,
@@ -39,6 +44,19 @@ export function ExplicitDueFact({
     setState(step.state);
     return step;
   };
+
+  // A card asked to move this task's due date: open the form (on the asked-for day).
+  useEffect(() => {
+    const open = () => {
+      const request = takeMoveDueRequest(task.id);
+      if (!request) return;
+      const opened = explicitDueStep(EXPLICIT_DUE_CLOSED, { type: "open", saved }).state;
+      setState(request.day ? explicitDueStep(opened, { type: "change", value: request.day }).state : opened);
+    };
+    open();
+    window.addEventListener(MOVE_DUE_REQUEST_EVENT, open);
+    return () => window.removeEventListener(MOVE_DUE_REQUEST_EVENT, open);
+  }, [task.id, saved]);
 
   if (!state.editing) {
     return (
