@@ -28,6 +28,8 @@ const PLAN_FIELD_DAYS = 14;
  * the field is left out and only Due shows. The deadline is the `due` control
  * the editor hands in (read-only until the labelled "Move due date"; see
  * ExplicitDueFact). Under them, the plan's history as quiet lines (Q11).
+ * A task past its due day can't be planned (every day is after it): the field
+ * is off and says to move the due date first.
  */
 export function PreviewPlanDue({
   task,
@@ -46,6 +48,8 @@ export function PreviewPlanDue({
   const dueDay = etDate(task.due_at);
   const multiDay = isMultiDayTask(task);
   const closed = task.status === "Parked" || task.status === "Done" || task.status === "Missed";
+  // Past its due day: every day from today is after the deadline, so there is nothing to plan until it gets a new due date (Q10).
+  const late = !closed && dueDay !== null && dueDay < today;
   const plan = task.plan_day ?? null;
   const placed = previewPlacedDay({ plan_day: plan, due_at: task.due_at }, today);
   const choices = planChoices({ dueAt: task.due_at, planDay: plan, todayDate: today, days: PLAN_FIELD_DAYS });
@@ -55,7 +59,9 @@ export function PreviewPlanDue({
     ? null
     : closed
       ? "A closed or parked task has no plan."
-      : plan && placed.from
+      : late
+        ? "It's past its due date: give it a new due date first (Move due date). A plan is never after the deadline."
+        : plan && placed.from
         ? `Planned for ${previewDayLabel(plan)}, which has passed: it shows on today until you plan it again. Planning never moves the deadline.`
         : plan && dueDay && plan < dueDay
           ? `${dayGap(plan, dueDay)} before the deadline. Planning moves the day you work on it, never the deadline.`
@@ -70,7 +76,7 @@ export function PreviewPlanDue({
             id={planId}
             className="tp-plan-select"
             value={plan ?? ""}
-            disabled={disabled || closed}
+            disabled={disabled || closed || late}
             aria-describedby={why ? whyId : undefined}
             onChange={(event) => {
               const next = event.target.value || null;

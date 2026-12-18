@@ -1085,6 +1085,9 @@ await test("step 3: 'Plan for' on real tasks saves plan_day only (days after the
   assert.deepEqual(writes, [], "rendering writes nothing");
   const multi = renderToStaticMarkup(h(Plan.PreviewPlanDue, { task: { id: "t", due_at: endOf(dueDay), start_at: endOf(todayDate), plan_day: null, status: "In Progress" }, due, onPlan: () => {} }));
   assert.doesNotMatch(multi, /Plan for/, "a multi-day task has no Plan for (its start says when work begins)");
+  const late = renderToStaticMarkup(h(Plan.PreviewPlanDue, { task: { id: "t", due_at: endOf(addDays(todayDate, -2)), start_at: null, plan_day: null, status: "Planned" }, due, onPlan: () => {} }));
+  assert.match(late, /<select[^>]*disabled=""/, "a task past its due day can't be planned (every day is after it)");
+  assert.match(late, /past its due date: give it a new due date first/, "and it says to move the due date first");
   const body = read("src/components/tasks/panel/TaskPanelBody.tsx");
   assert.match(body, /\{deadlineMode === "explicit" \? <PreviewPlanDue task=\{task\} due=\{dueControl\} disabled=\{busy\} onPlan=\{\(planDay\) => void save\(\{ plan_day: planDay \}\)\} \/> : null\}/, "the editor shows it only on the preview, and saves plan_day alone");
   assert.match(body, /\{deadlineMode === "explicit" \? null : \(\s*<div>\s*<span>Due<\/span>\s*\{dueControl\}/, "and the facts grid drops its Due there (one Due control, not two)");
