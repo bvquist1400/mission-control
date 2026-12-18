@@ -168,7 +168,7 @@ const SIGNATURE_SQL = `SELECT md5(string_agg(x, '|' ORDER BY x)) FROM (
   UNION ALL SELECT 'idx:' || indexname || ':' || indexdef FROM pg_indexes WHERE schemaname = 'public'
   UNION ALL SELECT 'fn:' || p.oid::regprocedure::text || ':' || md5(p.prosrc) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public'
   UNION ALL SELECT 'pol:' || tablename || '.' || policyname || ':' || cmd FROM pg_policies WHERE schemaname = 'public'
-  UNION ALL SELECT 'rel:' || c.relname || ':' || c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public'
+  UNION ALL SELECT 'rel:' || c.relname || ':' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public'
 ) s;`;
 
 const userA = await makeUser("plan-a");
@@ -181,19 +181,24 @@ try {
   } else {
     // ── Part 1: 081 itself ──────────────────────────────────────────────────
     await test("081: rollback leaves the schema exactly as before 081 (signature), apply twice is re-runnable, and down → up → down gives the same pre-081 schema again", () => {
-      psql(ROLLBACK);
-      assert.equal(hasColumn(), false);
-      const before = psql(SIGNATURE_SQL);
-      psql(MIGRATION);
-      psql(MIGRATION);
-      assert.equal(hasColumn(), true);
-      const applied = psql(SIGNATURE_SQL);
-      assert.notEqual(applied, before);
-      psql(ROLLBACK);
-      psql(ROLLBACK);
-      assert.equal(psql(SIGNATURE_SQL), before, "the rollback (run twice) restores the pre-081 schema");
-      psql(MIGRATION);
-      assert.equal(psql(SIGNATURE_SQL), applied, "re-applied: the same 081 schema");
+      try {
+        psql(ROLLBACK);
+        assert.equal(hasColumn(), false);
+        const before = psql(SIGNATURE_SQL);
+        psql(MIGRATION);
+        psql(MIGRATION);
+        assert.equal(hasColumn(), true);
+        const applied = psql(SIGNATURE_SQL);
+        assert.notEqual(applied, before);
+        psql(ROLLBACK);
+        psql(ROLLBACK);
+        assert.equal(psql(SIGNATURE_SQL), before, "the rollback (run twice) restores the pre-081 schema");
+        psql(MIGRATION);
+        assert.equal(psql(SIGNATURE_SQL), applied, "re-applied: the same 081 schema");
+      } finally {
+        // Whatever failed above, the rest of the suite runs with 081 on.
+        if (!hasColumn()) psql(MIGRATION);
+      }
     });
 
     await test("081: tasks.plan_day is a nullable DATE with no default and no backfill; the partial index (user_id, plan_day) WHERE plan_day IS NOT NULL", () => {
@@ -220,7 +225,7 @@ try {
         ["idx_task_plan_moves_task_moved", "idx_task_plan_moves_user_moved", "task_plan_moves_pkey"]
       );
       assert.deepEqual(
-        psql(`SELECT string_agg(confrelid::regclass::text || ':' || confdeltype, ',') FROM pg_constraint WHERE conrelid = 'public.task_plan_moves'::regclass AND contype = 'f';`).split(","),
+        psql(`SELECT string_agg(confrelid::regclass::text || ':' || confdeltype::text, ',') FROM pg_constraint WHERE conrelid = 'public.task_plan_moves'::regclass AND contype = 'f';`).split(","),
         ["tasks:c"]
       );
       assert.equal(psql(`SELECT column_default FROM information_schema.columns WHERE table_name = 'task_plan_moves' AND column_name = 'moved_at';`), "clock_timestamp()");

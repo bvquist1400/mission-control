@@ -234,10 +234,10 @@ await test("day list: steps n/m; the status drop-down (Planned · In Progress ·
   assert.equal(statusChange(plain, "Backlog").choice.kind, "backlog");
   assert.equal(statusChange(plain, "Parked").choice.kind, "park");
   assert.deepEqual(statusChange(plain, "Done"), { kind: "none" }, "Done is the Done box, not the drop-down");
-  // Backlog / Park are exactly Move to…'s writes.
+  // Backlog / Park are exactly Move to…'s writes (step 3, Q16: both also clear the plan day; Undo puts it back).
   const { moveUpdates } = need(board, "today-board");
-  assert.deepEqual(moveUpdates(statusChange(plain, "Backlog").choice), { kind: "status", updates: { status: "Backlog", due_at: null } });
-  assert.deepEqual(moveUpdates(statusChange(plain, "Parked").choice), { kind: "status", updates: { status: "Parked" } });
+  assert.deepEqual(moveUpdates(statusChange(plain, "Backlog").choice), { kind: "status", updates: { status: "Backlog", due_at: null, plan_day: null } });
+  assert.deepEqual(moveUpdates(statusChange(plain, "Parked").choice), { kind: "status", updates: { status: "Parked", plan_day: null } });
 });
 
 // ── 4. Keys ──────────────────────────────────────────────────────────────

@@ -431,12 +431,14 @@ try {
     await link(rows[2].id, rows[1].id);
     const state = () => psql(`SELECT string_agg(title || ':' || due_at || ':' || COALESCE(due_change_id::text, '-'), ',' ORDER BY title) FROM tasks WHERE id IN ('${rows[1].id}', '${rows[2].id}');`);
     const before = state();
+    // Linking already wrote 079's "Moved to Waiting" notes; the plan move must add none.
+    const notesBefore = [comments(rows[0].id), comments(rows[1].id), comments(rows[2].id)];
     const planned = await patch(rows[0].id, { plan_day: day(2) });
     assert.equal(planned.status, 200, JSON.stringify(planned.body).slice(0, 300));
     assert.equal("cascade" in planned.body, false);
     assert.equal(state(), before, "nothing after it moved");
     assert.equal(psql(`SELECT count(*) FROM task_date_cascades WHERE root_task_id = '${rows[0].id}';`), "0");
-    assert.equal(comments(rows[1].id), "");
+    assert.deepEqual([comments(rows[0].id), comments(rows[1].id), comments(rows[2].id)], notesBefore, "no comment on any of them");
     const later = await patch(rows[0].id, { due_at: at(day(9)) });
     assert.equal(later.body.cascade.status, "moved");
     assert.equal(psql(`SELECT plan_day FROM tasks WHERE id = '${rows[0].id}';`), day(2), "a later due date leaves the plan");
