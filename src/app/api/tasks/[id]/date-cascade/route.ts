@@ -37,7 +37,7 @@ export async function POST(
     }
 
     const reply = parsed.value.action === 'undo'
-      ? await undoDateChange(supabase, userId, id, parsed.value)
+      ? await undoDateChange(supabase, userId, id, parsed.value, auth.context.authSource)
       : await applyDateChange(supabase, userId, id, parsed.value, auth.context.authSource);
     return NextResponse.json(reply);
   } catch (error) {

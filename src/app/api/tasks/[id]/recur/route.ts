@@ -11,6 +11,7 @@ import {
 } from '@/lib/task-relations';
 import { queueTaskStatusTransition } from '@/lib/task-status-transitions';
 import { requireAuthenticatedRoute } from '@/lib/supabase/route-auth';
+import { withPlanSource } from '@/lib/task-plan-day';
 
 function isGeneratedRecurringInstance(
   taskId: string,
@@ -91,11 +92,15 @@ export async function POST(
       updates.sprint_id = null;
     }
 
-    const { error: updateError } = await supabase
-      .from('tasks')
-      .update(updates)
-      .eq('id', id)
-      .eq('user_id', userId)
+    // A repeating pattern holds no plan (081); the plan log says who made it repeat.
+    const { error: updateError } = await withPlanSource(
+      supabase
+        .from('tasks')
+        .update(updates)
+        .eq('id', id)
+        .eq('user_id', userId),
+      auth.context.authSource
+    )
 
     if (updateError) {
       throw updateError;

@@ -381,11 +381,15 @@ await test("no preview component can reach the due-date path (cascade, Move to�
   }
   // Step 3: the one edit the preview makes itself is a plan move; its body and its Undo carry plan_day and nothing else.
   const real = read(`${previewDir}/TodayPreview.tsx`);
-  const calls = [...real.matchAll(/updateTaskWithUndo\(([^,]+),\s*(\{[^}]*\}),\s*(\{[^}]*\}),/g)];
-  assert.equal(calls.length, 1, "one plan write, in handlePlan");
+  // Fix round 1: the plan write lives in savePlanWithUndo (shared with the task panel); the preview only hands it the mutation.
+  assert.equal((real.match(/savePlanWithUndo\(\{/g) ?? []).length, 1, "one plan write, in handlePlan");
+  assert.equal((real.match(/updateTaskWithUndo/g) ?? []).length, 2, "imported once, handed to it once");
+  assert.match(real, /mutate: updateTaskWithUndo,/);
+  const lib = read("src/lib/today/today-preview.ts");
+  const calls = [...lib.matchAll(/return mutate\(([^,]+),\s*(\{[^}]*\}),\s*(\{[^}]*\}),/g)];
+  assert.equal(calls.length, 1, "one write in savePlanWithUndo");
   assert.equal(calls[0][2], "{ plan_day: planDay }", "the PATCH body is plan_day alone");
   assert.equal(calls[0][3], "{ plan_day: undoPlan }", "and so is its Undo");
-  assert.equal((real.match(/updateTaskWithUndo/g) ?? []).length, 2, "imported once, called once");
 });
 
 await test("step 3: the real preview plans by drag and 'Plan for…' (plan only); the sample week still never touches the network", () => {
@@ -1089,7 +1093,7 @@ await test("step 3: 'Plan for' on real tasks saves plan_day only (days after the
   assert.match(late, /<select[^>]*disabled=""/, "a task past its due day can't be planned (every day is after it)");
   assert.match(late, /past its due date: give it a new due date first/, "and it says to move the due date first");
   const body = read("src/components/tasks/panel/TaskPanelBody.tsx");
-  assert.match(body, /\{deadlineMode === "explicit" \? <PreviewPlanDue task=\{task\} due=\{dueControl\} disabled=\{busy\} onPlan=\{\(planDay\) => void save\(\{ plan_day: planDay \}\)\} \/> : null\}/, "the editor shows it only on the preview, and saves plan_day alone");
+  assert.match(body, /\{deadlineMode === "explicit" \? <PreviewPlanDue task=\{task\} due=\{dueControl\} disabled=\{busy\} onPlan=\{planTask\} \/> : null\}/, "the editor shows it only on the preview, and saves plan_day alone (savePlanWithUndo, fix round 1)");
   assert.match(body, /\{deadlineMode === "explicit" \? null : \(\s*<div>\s*<span>Due<\/span>\s*\{dueControl\}/, "and the facts grid drops its Due there (one Due control, not two)");
   assert.match(body, /if \(fieldsStart === "unset"\) \{\s*setFieldsStart\("set"\);\s*if \(deadlineMode === "explicit"\) setFieldsOpen\(false\);\s*\}/, "All fields starts folded on the preview only (set in the first render)");
 });
@@ -1863,7 +1867,7 @@ await test("Slice C follow-up (a): a cascade Undo with the panel open shows the 
   assert.match(body, /useTaskPanelEvents\(\{\s*onDatesChanged: \(changes\) => \{\s*const own = ownDateChange\(changes, taskId\);\s*if \(!own\) return;\s*setTask\(\(current\) => \(current && current\.id === taskId \? \{ \.\.\.current, due_at: own\.due_at \} : current\)\);\s*setReloadKey\(\(key\) => key \+ 1\);/, "the panel's body hears date changes (the toast's Undo) and shows its own at once, then reads the task again");
   assert.match(body, /\}, \[taskId, loadCommitments, reloadKey\]\);/, "the read runs again for that");
   const cascade = read("src/components/tasks/DateCascadeProvider.tsx");
-  assert.match(cascade, /report\(datesChangedBy\(\{\s*restored: result\.reply\.cascade\?\.restored,\s*root: result\.reply\.root\.restored \? \{ task_id: session\.request\.taskId, due_at: result\.reply\.root\.due_at \} : null,/, "Undo reports the task's own restored date");
+  assert.match(cascade, /report\(datesChangedBy\(\{\s*restored: result\.reply\.cascade\?\.restored,\s*root: result\.reply\.root\.restored\s*\? result\.reply\.plan\s*\? \{ task_id: session\.request\.taskId, due_at: result\.reply\.root\.due_at, plan_day: result\.reply\.plan\.plan_day \}\s*: \{ task_id: session\.request\.taskId, due_at: result\.reply\.root\.due_at \}\s*: null,/, "Undo reports the task's own restored date (and the plan it put back, fix round 1)");
   assert.match(read("src/hooks/useTaskDetail.ts"), /onDatesChanged: \(changes\) => \{\s*onDatesChanged\?\.\(changes\);/, "through the panel's date changes (emitDatesChanged)");
   const frame = read("src/components/tasks/panel/TaskPanel.tsx");
   assert.match(frame, /<TaskPanelBody key=\{taskId\} taskId=\{taskId\} headingRef=\{headingRef\} onClose=\{closeTask\} deadlineMode=\{panelDeadlineMode\(pathname\)\} \/>/, "one body for both layouts: / (inline Due box) and the preview (Move due date)");
@@ -2283,8 +2287,8 @@ await test("step 3 drops: plan today→due day; same day = nothing; past or afte
 });
 
 await test("step 3 Undo of a plan move puts the plan back (a passed one as today); a cascade that moves a due day earlier pulls the local plan along", async () => {
-  const real = read(`${previewDir}/TodayPreview.tsx`);
-  assert.match(real, /const undoPlan = restorablePlanDay\(before, task\.due_at, todayDate\);/);
+  const lib = read("src/lib/today/today-preview.ts");
+  assert.match(lib, /const undoPlan = restorablePlanDay\(before, dueAt, todayDate\);/);
   const n = need(await load("src/lib/today/today-preview-nav.ts"), "today-preview-nav");
   const lists = { tasks: [task("a", { due_at: endOf("2026-12-18"), plan_day: "2026-12-17" }), task("b", { due_at: endOf("2026-12-18"), plan_day: "2026-12-16" })], waiting: [], done: [] };
   const moved = n.listsAfterDateChanges(lists, [{ task_id: "a", due_at: endOf("2026-12-16") }, { task_id: "b", due_at: endOf("2026-12-21") }]);
@@ -2327,6 +2331,97 @@ await test("step 3 reads: the preview also loads tasks planned up to Sunday (sam
   assert.doesNotMatch(read("src/components/today/sections/WeekBoardSection.tsx"), /plan_day|queryPlannedBoardTasks/, "/ is unchanged");
   const route = read("src/app/api/tasks/route.ts");
   assert.match(route, /plans/, "the API knows plans=1");
+});
+
+// ── Fix round 1 (reviews of 073bff0) ──────────────────────────────────────
+
+const earlierCascade = (extra = {}) => ({
+  status: "not_applicable", mode: "same_gap", delta_workdays: 0, reason: "earlier", cascade_id: null, change_id: "tok",
+  root_old_due_at: endOf("2026-12-17"), root_new_due_at: endOf("2026-12-16"), message: "", moves: [], skipped: [], project_flags: [], depth_limited: 0, planned_moves: 0, ...extra,
+});
+
+await test("fix r1 D1 (rule 5, Q4): a due date moved before the plan says so ('Due date moved to Wed 16 · plan moved to Wed 16 too') with Undo; no plan moved = no toast, as before", async () => {
+  const view = need(await load("src/lib/date-cascade-view.ts"), "date-cascade-view");
+  const model = view.toastForChange({ rootTitle: "Book the room", cascade: earlierCascade({ plan_moved: { from: "2026-12-17", to: "2026-12-16" } }), choice: "same_gap", origin: "patch" });
+  assert.ok(model, "a toast");
+  assert.equal(model.title, "Due date moved to Wed 16 · plan moved to Wed 16 too");
+  assert.deepEqual(model.primary, { label: "Undo", action: "undo" }, "Undo puts both back");
+  assert.equal(model.modes, null, "no How far (an earlier date moves no other task)");
+  assert.match(model.left ?? "", /planned for Thu 17/, "it says where the plan was");
+  assert.equal(view.toastForChange({ rootTitle: "Book the room", cascade: earlierCascade(), choice: "same_gap", origin: "patch" }), null, "no plan pulled: no toast (unchanged)");
+  const flag = { project_id: "p", name: "Intake", target_date: "2026-12-16", latest_due_date: "2026-12-17", tasks_past_target: 1, rag_before: "Green", rag_after: "Yellow", includes_edited_task: true };
+  const warned = view.toastForChange({ rootTitle: "Book the room", cascade: earlierCascade({ project_flags: [flag], plan_moved: { from: "2026-12-17", to: "2026-12-16" } }), choice: "same_gap", origin: "patch" });
+  assert.match(warned.left ?? "", /plan moved to Wed 16 too/, "a project warning toast says it too");
+});
+
+await test("fix r1 D1: the Undo's words say the plan is back; the board and the open panel take the restored plan from the Undo", async () => {
+  const view = need(await load("src/lib/date-cascade-view.ts"), "date-cascade-view");
+  const reply = (plan) => ({ status: "undone", task_id: "t", title: "Book the room", cascade: null, message: "", plan, root: { restored: true, due_at: endOf("2026-12-17"), restore_due_at: endOf("2026-12-17"), requested: true } });
+  const back = view.toastForUndo({ rootTitle: "Book the room", reply: reply({ restored: true, plan_day: "2026-12-17", restore_plan_day: "2026-12-17" }) });
+  assert.match(JSON.stringify(back.sub), /plan is back on Thu 17/);
+  const kept = view.toastForUndo({ rootTitle: "Book the room", reply: reply({ restored: false, plan_day: "2026-12-15", restore_plan_day: "2026-12-17" }) });
+  assert.match(JSON.stringify(kept.sub), /plan was changed since, so it stays on Tue 15/);
+  assert.doesNotMatch(JSON.stringify(view.toastForUndo({ rootTitle: "Book the room", reply: reply(null) }).sub), /plan/, "no plan in the change: not mentioned");
+  assert.deepEqual(view.datesChangedBy({ root: { task_id: "t", due_at: endOf("2026-12-17"), plan_day: "2026-12-17" } }), [{ task_id: "t", due_at: endOf("2026-12-17"), plan_day: "2026-12-17" }]);
+  const n = need(await load("src/lib/today/today-preview-nav.ts"), "today-preview-nav");
+  const lists = { tasks: [task("t", { due_at: endOf("2026-12-16"), plan_day: "2026-12-16" })], waiting: [], done: [] };
+  const undone = n.listsAfterDateChanges(lists, [{ task_id: "t", due_at: endOf("2026-12-17"), plan_day: "2026-12-17" }]);
+  assert.equal(undone.tasks[0].plan_day, "2026-12-17", "the board puts the plan back too");
+  const provider = read("src/components/tasks/DateCascadeProvider.tsx");
+  assert.match(provider, /plan_day: result\.reply\.plan\.plan_day/, "the toast's Undo reports the plan with the due date");
+});
+
+await test("fix r1 D2 (rule 11, Q11): one plan save for the card, the menu and the panel: plan_day only, 'Planned for … · Due …' with Undo, and a failed Undo puts the screen back and says so", async () => {
+  const p = need(P, "today-preview");
+  assert.equal(typeof p.savePlanWithUndo, "function", "savePlanWithUndo exists");
+  const calls = [];
+  const applied = [];
+  const mutate = async (taskId, updates, undoUpdates, handlers) => {
+    calls.push({ taskId, updates, undoUpdates, message: handlers.message, failureMessage: handlers.failureMessage, undoFailureMessage: handlers.undoFailureMessage });
+    handlers.onOptimistic?.();
+    handlers.onRollback?.();
+    handlers.onUndo?.();
+    handlers.onUndoFailed?.();
+    return true;
+  };
+  const apply = (value) => applied.push(value);
+  await p.savePlanWithUndo({ taskId: "t", before: TODAY, planDay: "2026-12-16", dueAt: endOf("2026-12-17"), todayDate: TODAY, apply, mutate });
+  assert.deepEqual(calls[0].updates, { plan_day: "2026-12-16" }, "plan_day only");
+  assert.deepEqual(calls[0].undoUpdates, { plan_day: TODAY }, "Undo puts the plan back");
+  assert.equal(calls[0].message, "Planned for Wed 16 · Due Thu 17");
+  assert.equal(calls[0].failureMessage, "Couldn't change the plan.");
+  assert.equal(calls[0].undoFailureMessage, "Couldn't undo: it's still planned for Wed 16.");
+  assert.deepEqual(applied, ["2026-12-16", TODAY, TODAY, "2026-12-16"], "optimistic, rollback, undo, and a failed undo shows the new plan again");
+  await p.savePlanWithUndo({ taskId: "t", before: "2026-12-16", planDay: null, dueAt: endOf("2026-12-17"), todayDate: TODAY, apply, mutate });
+  assert.equal(calls[1].message, "Not planned · sits on its due day, Thu 17", "clearing says where it sits");
+  assert.equal(calls[1].undoFailureMessage, "Couldn't undo: it's still not planned.");
+  await p.savePlanWithUndo({ taskId: "t", before: "2026-12-16", planDay: "2026-12-16", dueAt: endOf("2026-12-17"), todayDate: TODAY, apply, mutate });
+  assert.equal(calls.length, 2, "the same day: nothing sent");
+  const body = read("src/components/tasks/panel/TaskPanelBody.tsx");
+  assert.match(body, /savePlanWithUndo\(\{[\s\S]{0,400}mutate: updateTaskWithUndo/, "the panel's Plan for goes through it");
+  assert.match(body, /apply: \(value\) => onTaskUpdated\(task\.id, \{ plan_day: value \}\)/, "and keeps the panel and the board in step (each step, Undo and a failed Undo too)");
+  assert.doesNotMatch(body, /save\(\{ plan_day/, "never the plain save");
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /savePlanWithUndo\(\{[\s\S]{0,400}mutate: updateTaskWithUndo/, "the card and the menu use the same one");
+  const hook = read("src/hooks/useTaskMutation.ts");
+  assert.match(hook, /handlers\.onUndoFailed\?\.\(\);/, "a failed Undo puts the screen back");
+  assert.match(hook, /handlers\.undoFailureMessage/, "and says what stayed");
+});
+
+await test("fix r1 D3: a plan rolled forward onto its due day keeps 'Due Thu' (the mock's planTag compares the due day with the stored plan)", () => {
+  const p = need(P, "today-preview");
+  const thu = new Date("2026-12-17T14:05:00.000Z");
+  assert.deepEqual(p.deadlineLabel({ columnDate: "2026-12-17", dueAt: endOf("2026-12-17"), todayDate: "2026-12-17", now: thu, planDate: "2026-12-15" }), { text: "Due Thu", tone: "normal" });
+  assert.equal(p.deadlineLabel({ columnDate: "2026-12-17", dueAt: endOf("2026-12-17"), todayDate: "2026-12-17", now: thu }), null, "no plan: on its due day, as before");
+  assert.equal(p.deadlineLabel({ columnDate: "2026-12-17", dueAt: endOf("2026-12-17"), todayDate: "2026-12-17", now: thu, planDate: "2026-12-17" }), null, "planned for the due day: as before");
+  const real = read(`${previewDir}/TodayPreview.tsx`);
+  assert.match(real, /deadlineLabel\(\{ columnDate, dueAt: task\.due_at, todayDate, now, done: isDone, planDate: task\.plan_day \?\? null \}\)/);
+});
+
+await test("fix r1 D4: the MCP words about what clears a plan are exact (Backlog with no date)", () => {
+  const mcp = read("src/app/api/mcp/route.ts");
+  assert.doesNotMatch(mcp, /Park, Backlog and a multi-day start clear it/);
+  assert.match(mcp, /moving it to the Backlog with no date/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

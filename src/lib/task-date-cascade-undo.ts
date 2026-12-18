@@ -23,6 +23,7 @@ import {
   type CascadePlan,
   type CascadeReply,
 } from '@/lib/task-date-cascade';
+import { planDayLabel, withPlanSource } from '@/lib/task-plan-day';
 import { validateOptionalTimestamp } from '@/lib/validate';
 import type { Task } from '@/types/database';
 
@@ -198,7 +199,18 @@ export interface DateCascadeUndoReply {
   /** The dependents put back (null when the change had none to put back). */
   cascade: DateCascadeUndoPart | null;
   root: { restored: boolean; due_at: string | null; restore_due_at: string | null; requested: boolean };
+  /**
+   * Plan days (081, Q4 / rule 5): the plan this change's due date pulled along, and whether this Undo put
+   * it back (`plan_day` is the task's plan now). Null when the change pulled no plan, or it was re-planned since.
+   */
+  plan: DateCascadeUndoPlan | null;
   message: string;
+}
+
+export interface DateCascadeUndoPlan {
+  restored: boolean;
+  plan_day: string | null;
+  restore_plan_day: string;
 }
 
 export interface DateCascadeApplyReply {
@@ -386,7 +398,7 @@ function undoPart(raw: RawUndoPart | null | undefined, titles: Map<string, strin
 }
 
 /** Plain-English summary of an undo, for MCP and logs. */
-export function describeUndo(reply: Pick<DateCascadeUndoReply, 'cascade' | 'root' | 'title'>): string {
+export function describeUndo(reply: Pick<DateCascadeUndoReply, 'cascade' | 'root' | 'title'> & { plan?: DateCascadeUndoPlan | null }): string {
   const parts: string[] = [];
   const restored = reply.cascade?.restored.length ?? 0;
   const kept = reply.cascade?.kept.length ?? 0;
@@ -396,6 +408,11 @@ export function describeUndo(reply: Pick<DateCascadeUndoReply, 'cascade' | 'root
     parts.push(reply.root.restored
       ? `"${reply.title}" is back on ${reply.root.due_at ? formatEtDay(reply.root.due_at) : 'no due date'}.`
       : `"${reply.title}" was changed again since, so its date was left as it is.`);
+  }
+  if (reply.plan) {
+    parts.push(reply.plan.restored
+      ? `Its plan is back on ${planDayLabel(reply.plan.restore_plan_day)} too.`
+      : `Its plan was changed since, so it stays ${reply.plan.plan_day ? `on ${planDayLabel(reply.plan.plan_day)}` : 'as it is'}.`);
   }
   for (const project of reply.cascade?.projects ?? []) {
     parts.push(project.rag_after === 'Green' && project.rag_before !== 'Green'
@@ -407,11 +424,72 @@ export function describeUndo(reply: Pick<DateCascadeUndoReply, 'cascade' | 'root
 
 // ── Undo ─────────────────────────────────────────────────────────────────
 
+interface PlanMoveRow { old_plan_day: string | null; new_plan_day: string | null; reason: string; xact_id: number | string }
+interface DueMoveRow { new_due_at: string | null; xact_id: number | string }
+
+/**
+ * Plan days (081, Brent Q4 / rule 5, "the same Undo puts both back"): the plan the task's last due-date change
+ * pulled along, or null. It is that change's only when the newest plan move is a 'due_earlier' pull to the plan
+ * the task has now, made in the same transaction as the newest due move, which set the due date the task has
+ * now (the change this Undo is about; 062's token check refuses any other). A plan changed since, or pulled by
+ * an older change, is left alone. A read that fails leaves the plan alone too (the due date is still put back).
+ */
+async function planPulledBy(supabase: SupabaseClient, userId: string, root: Task): Promise<{ from: string; to: string } | null> {
+  const plan = (root as { plan_day?: string | null }).plan_day ?? null;
+  if (!plan || !root.due_at) return null;
+  const [planRead, dueRead] = await Promise.all([
+    supabase.from('task_plan_moves').select('old_plan_day, new_plan_day, reason, xact_id')
+      .eq('task_id', root.id).eq('user_id', userId).order('moved_at', { ascending: false }).limit(1).maybeSingle(),
+    supabase.from('task_due_moves').select('new_due_at, xact_id')
+      .eq('task_id', root.id).eq('user_id', userId).order('moved_at', { ascending: false }).limit(1).maybeSingle(),
+  ]);
+  if (planRead.error || dueRead.error) {
+    console.error('Reading the plan a due-date change pulled along failed; its plan stays:', planRead.error ?? dueRead.error);
+    return null;
+  }
+  const planMove = planRead.data as PlanMoveRow | null;
+  const dueMove = dueRead.data as DueMoveRow | null;
+  if (!planMove || !dueMove || planMove.reason !== 'due_earlier' || planMove.new_plan_day !== plan || !planMove.old_plan_day) return null;
+  if (String(planMove.xact_id) !== String(dueMove.xact_id)) return null;
+  if (!dueMove.new_due_at || Date.parse(dueMove.new_due_at) !== Date.parse(root.due_at)) return null;
+  return { from: plan, to: planMove.old_plan_day };
+}
+
+/** Puts the pulled plan back (plan_day only: nothing cascades); only while the task still has the pulled plan and the restored due date. */
+async function restorePulledPlan(
+  supabase: SupabaseClient,
+  userId: string,
+  taskId: string,
+  pulled: { from: string; to: string },
+  restoredDueAt: string | null,
+  authSource: string | null | undefined
+): Promise<DateCascadeUndoPlan> {
+  const kept: DateCascadeUndoPlan = { restored: false, plan_day: pulled.from, restore_plan_day: pulled.to };
+  if (!restoredDueAt) return kept;
+  const { data, error } = await withPlanSource(
+    supabase.from('tasks').update({ plan_day: pulled.to })
+      .eq('id', taskId).eq('user_id', userId).eq('plan_day', pulled.from).eq('due_at', restoredDueAt),
+    authSource
+  ).select('plan_day').maybeSingle();
+  if (error) {
+    console.error('Putting the plan back after the due-date Undo failed; the due date is back:', error);
+    return kept;
+  }
+  if (!data) {
+    // Changed meanwhile (re-planned, parked, another date): read what it is now.
+    const now = await supabase.from('tasks').select('plan_day').eq('id', taskId).eq('user_id', userId).maybeSingle();
+    return { ...kept, plan_day: ((now.data as { plan_day?: string | null } | null)?.plan_day) ?? null };
+  }
+  const planDay = (data as { plan_day: string | null }).plan_day ?? null;
+  return { restored: planDay === pulled.to, plan_day: planDay, restore_plan_day: pulled.to };
+}
+
 export async function undoDateChange(
   supabase: SupabaseClient,
   userId: string,
   taskId: string,
-  request: DateCascadeRequest
+  request: DateCascadeRequest,
+  authSource: string | null = null
 ): Promise<DateCascadeUndoReply> {
   const root = await readRoot(supabase, userId, taskId);
   // Without an id the caller says the change has no active cascade (it moved
@@ -428,8 +506,10 @@ export async function undoDateChange(
   const restoreDue = log ? log.row.root_old_due_at : request.fromDueAt;
   const names = request.restoreRoot ? await getHighPriorityStakeholderNames(supabase, userId) : [];
   const rootPriority = request.restoreRoot ? scoreFor(root, restoreDue, names) : null;
+  // Read before the due date goes back (after it, the newest moves are this Undo's own).
+  const pulled = request.restoreRoot ? await planPulledBy(supabase, userId, root) : null;
 
-  const { data, error } = await withCascadeRetry(() => supabase.rpc(CASCADE_UNDO_RPC, {
+  const { data, error } = await withCascadeRetry(() => withPlanSource(supabase.rpc(CASCADE_UNDO_RPC, {
     p_user_id: userId,
     p_root_task_id: taskId,
     p_cascade_id: log ? log.row.id : null,
@@ -439,7 +519,7 @@ export async function undoDateChange(
     p_root_priority: rootPriority,
     p_restore: restore,
     p_root_change_id: changeId,
-  }));
+  }), authSource));
   if (error) throw rpcFailure(error as { code?: string; message?: string }, 'undo');
   const result = (Array.isArray(data) ? data[0] : data) as {
     status: string;
@@ -462,6 +542,11 @@ export async function undoDateChange(
       restore_due_at: result.root?.restore_due_at ?? restoreDue ?? null,
       requested: request.restoreRoot,
     },
+    plan: pulled
+      ? result.root?.restored
+        ? await restorePulledPlan(supabase, userId, taskId, pulled, result.root.due_at ?? null, authSource)
+        : { restored: false, plan_day: pulled.from, restore_plan_day: pulled.to }
+      : null,
     message: '',
   };
   reply.message = describeUndo(reply);
@@ -588,7 +673,7 @@ async function applyDateChangeOnce(
   let undone: RawUndoPart | null = null;
   {
     const rootWasVisible = moves.length > 0 ? await isFamcalVisibleNow(supabase, userId, taskId) : false;
-    const { data, error } = await withCascadeRetry(() => supabase.rpc(CASCADE_REPLACE_RPC, {
+    const { data, error } = await withCascadeRetry(() => withPlanSource(supabase.rpc(CASCADE_REPLACE_RPC, {
       p_user_id: userId,
       p_root_task_id: taskId,
       p_replace_cascade_id: replaceId,
@@ -602,7 +687,7 @@ async function applyDateChangeOnce(
       p_root_was_visible: rootWasVisible,
       p_restore: restore,
       p_root_change_id: changeId,
-    }));
+    }), source));
     if (error) throw rpcFailure(error as { code?: string; message?: string }, 'switch');
     const result = (Array.isArray(data) ? data[0] : data) as { status: string; current_cascade_id?: string | null; undo: RawUndoPart | null; apply: CascadeApplyResult | null } | null;
     if (!result || result.status === 'not_found') throw new DateCascadeHttpError(404, NOT_FOUND);

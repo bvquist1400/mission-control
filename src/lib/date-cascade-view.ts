@@ -1,5 +1,6 @@
 import type { CascadeReply } from "@/lib/task-date-cascade";
 import type { DateCascadeUndoReply } from "@/lib/task-date-cascade-undo";
+import { planDayLabel } from "@/lib/task-plan-day";
 
 /**
  * What the cascade toast and the "more than 25" confirm box say (cascade S2,
@@ -187,8 +188,36 @@ export interface ChangeToastInput {
   weekStart?: string | null;
 }
 
-/** The toast after a date change (or a switch / retry); null when no toast should show. */
+/**
+ * The toast after a date change (or a switch / retry); null when no toast should show.
+ * Plan days (081, Brent Q4 / rule 5): when the due date moved before the task's plan, the plan moved with it;
+ * the toast says so ("Due date moved to Wed 16 · plan moved to Wed 16 too"), and its Undo puts both back.
+ */
 export function toastForChange(input: ChangeToastInput): CascadeToastModel | null {
+  const model = changeToast(input);
+  const pulled = input.origin === "patch" ? input.cascade.plan_moved ?? null : null;
+  if (!pulled) return model;
+  const dueDay = etDateOf(input.cascade.root_new_due_at);
+  if (!model) {
+    return {
+      tone: "info",
+      title: `Due date moved to ${dueDay ? planDayLabel(dueDay) : formatDay(input.cascade.root_new_due_at)} · plan moved to ${planDayLabel(pulled.to)} too`,
+      sub: rootSub(input.rootTitle, input.cascade.root_old_due_at, input.cascade.root_new_due_at),
+      moves: [],
+      left: `It was planned for ${planDayLabel(pulled.from)}. Undo puts both back.`,
+      warn: [],
+      modes: null,
+      primary: { label: "Undo", action: "undo" },
+      secondary: null,
+      nextWeek: null,
+      error: null,
+    };
+  }
+  const line = `Its plan moved to ${planDayLabel(pulled.to)} too (it was planned for ${planDayLabel(pulled.from)}).`;
+  return { ...model, left: model.left ? `${model.left} ${line}` : line };
+}
+
+function changeToast(input: ChangeToastInput): CascadeToastModel | null {
   const { cascade, rootTitle } = input;
   const base: CascadeToastModel = {
     tone: "success",
@@ -348,9 +377,16 @@ export function toastForUndo(input: { rootTitle: string; reply: DateCascadeUndoR
   const kept = input.reply.cascade?.kept ?? [];
   const projects = input.reply.cascade?.projects ?? [];
   const root = input.reply.root;
+  // Plan days (081, Q4): the plan the change pulled along, put back with the due date (or kept: changed since).
+  const plan = input.reply.plan ?? null;
+  const planLine: TextPart[] = plan
+    ? [{ text: plan.restored
+        ? ` Its plan is back on ${planDayLabel(plan.restore_plan_day)} too.`
+        : ` Its plan was changed since, so it stays ${plan.plan_day ? `on ${planDayLabel(plan.plan_day)}` : "as it is"}.` }]
+    : [];
   const rootLine: TextPart[] = root.requested
     ? root.restored
-      ? [{ text: `${quote(input.rootTitle)} is back on ` }, { text: formatDay(root.due_at), mono: true }, { text: restored.length > 0 ? " too." : "." }]
+      ? [{ text: `${quote(input.rootTitle)} is back on ` }, { text: formatDay(root.due_at), mono: true }, { text: restored.length > 0 ? " too." : "." }, ...planLine]
       : [{ text: `${quote(input.rootTitle)} was changed again since, so it stays on ` }, { text: formatDay(root.due_at), mono: true }, { text: "." }]
     : [];
 
@@ -460,13 +496,18 @@ export function confirmModel(input: { rootTitle: string; cascade: CascadeReply }
 export function datesChangedBy(input: {
   cascade?: Pick<CascadeReply, "moves"> | null;
   restored?: Array<{ task_id: string; to_due_at: string }> | null;
-  root?: { task_id: string; due_at: string | null } | null;
-}): Array<{ task_id: string; due_at: string | null }> {
-  const out = new Map<string, string | null>();
-  for (const item of input.restored ?? []) out.set(item.task_id, item.to_due_at);
-  for (const move of input.cascade?.moves ?? []) out.set(move.task_id, move.new_due_at);
-  if (input.root) out.set(input.root.task_id, input.root.due_at);
-  return [...out.entries()].map(([task_id, due_at]) => ({ task_id, due_at }));
+  /** The edited task; with `plan_day` when an Undo put its plan back too (081, Q4). */
+  root?: { task_id: string; due_at: string | null; plan_day?: string | null } | null;
+}): Array<{ task_id: string; due_at: string | null; plan_day?: string | null }> {
+  const out = new Map<string, { task_id: string; due_at: string | null; plan_day?: string | null }>();
+  for (const item of input.restored ?? []) out.set(item.task_id, { task_id: item.task_id, due_at: item.to_due_at });
+  for (const move of input.cascade?.moves ?? []) out.set(move.task_id, { task_id: move.task_id, due_at: move.new_due_at });
+  if (input.root) {
+    out.set(input.root.task_id, "plan_day" in input.root
+      ? { task_id: input.root.task_id, due_at: input.root.due_at, plan_day: input.root.plan_day ?? null }
+      : { task_id: input.root.task_id, due_at: input.root.due_at });
+  }
+  return [...out.values()];
 }
 
 /** The bold part of the line under the editor's Due Date field before saving (panel 1): how many waiting tasks would follow a later date. */

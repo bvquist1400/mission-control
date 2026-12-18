@@ -317,9 +317,14 @@ function CascadeToastCard({ session, initial, onClose }: { session: ToastSession
     setModel(toastForUndo({ rootTitle: session.rootTitle, reply: result.reply }));
     setExpanded(false);
     setPending(false);
+    // The plan the change pulled along comes back with the due date (081, Q4): the board and the panel take it too.
     report(datesChangedBy({
       restored: result.reply.cascade?.restored,
-      root: result.reply.root.restored ? { task_id: session.request.taskId, due_at: result.reply.root.due_at } : null,
+      root: result.reply.root.restored
+        ? result.reply.plan
+          ? { task_id: session.request.taskId, due_at: result.reply.root.due_at, plan_day: result.reply.plan.plan_day }
+          : { task_id: session.request.taskId, due_at: result.reply.root.due_at }
+        : null,
     }));
   }
 

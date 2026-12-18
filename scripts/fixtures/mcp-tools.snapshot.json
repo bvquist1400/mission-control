@@ -1034,7 +1034,7 @@
           "type": "string"
         },
         "plan_day": {
-          "description": "Plan day YYYY-MM-DD (New York): the day Brent means to work on the task; the Today board shows it on that day instead of its due day. It is not the due date: setting or moving it never changes due_at, never moves any other task (no cascade), never changes priority or status, and a passed plan is never late. Refused after the task's due day, in the past, and on a multi-day task (start before due), a Parked task or a repeating pattern. A due date moved earlier than the plan pulls the plan along; Park, Backlog and a multi-day start clear it. Plan changes are logged as made by an agent.",
+          "description": "Plan day YYYY-MM-DD (New York): the day Brent means to work on the task; the Today board shows it on that day instead of its due day. It is not the due date: setting or moving it never changes due_at, never moves any other task (no cascade), never changes priority or status, and a passed plan is never late. Refused after the task's due day, in the past, and on a multi-day task (start before due), a Parked task or a repeating pattern. A due date moved earlier than the plan pulls the plan along (the reply's cascade.plan_moved says so, and undo_date_cascade puts both back); Park, a repeating pattern, moving it to the Backlog with no date and a multi-day start clear it. Plan changes are logged as made by an agent.",
           "type": "string",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
         },
@@ -4331,7 +4331,7 @@
           ]
         },
         "plan_day": {
-          "description": "Plan day YYYY-MM-DD (New York): the day Brent means to work on the task; the Today board shows it on that day instead of its due day. It is not the due date: setting or moving it never changes due_at, never moves any other task (no cascade), never changes priority or status, and a passed plan is never late. Refused after the task's due day, in the past, and on a multi-day task (start before due), a Parked task or a repeating pattern. A due date moved earlier than the plan pulls the plan along; Park, Backlog and a multi-day start clear it. Plan changes are logged as made by an agent. Null clears it (the task goes back to its due day).",
+          "description": "Plan day YYYY-MM-DD (New York): the day Brent means to work on the task; the Today board shows it on that day instead of its due day. It is not the due date: setting or moving it never changes due_at, never moves any other task (no cascade), never changes priority or status, and a passed plan is never late. Refused after the task's due day, in the past, and on a multi-day task (start before due), a Parked task or a repeating pattern. A due date moved earlier than the plan pulls the plan along (the reply's cascade.plan_moved says so, and undo_date_cascade puts both back); Park, a repeating pattern, moving it to the Backlog with no date and a multi-day start clear it. Plan changes are logged as made by an agent. Null clears it (the task goes back to its due day).",
           "anyOf": [
             {
               "type": "string",

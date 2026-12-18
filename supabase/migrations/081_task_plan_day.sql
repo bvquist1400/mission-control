@@ -25,6 +25,11 @@
 --        due ET day): the plan is cleared (Q7, rule 8);
 --      * a Parked task holds no plan (Q16; every park path: the board, the
 --        panel, POST /api/tasks/park, MCP park_task, FamCal);
+--      * a task moved to the Backlog with no date holds no plan (Q16): an
+--        UPDATE that leaves it Backlog with no due date when it was not
+--        before (status moved to Backlog, or its date cleared there). Every
+--        path (the board's Move to…, MCP / API PATCH, the brief). A Backlog
+--        task without a date can still be planned afterwards on purpose (Q5);
 --      * a repeating task's pattern holds no plan (Q6, rule 7).
 --    It changes plan_day only. The API refuses each of these up front
 --    (a plan after the due day, in the past, on a multi-day task, a Parked
@@ -45,10 +50,13 @@
 --        unblock move pulling the plan along), else the request header
 --        x-baseline-plan-source that the API sets on its own writes ('user'
 --        for a signed-in session, 'agent' for the AI assistant's machine
---        keys / MCP, 'famcal' for the FamCal key), else the request's JWT
---        role ('authenticated', 'service_role'), else 'sql'. Informational
---        only (it labels a history line "agent"; it grants nothing).
---      * reason: 'plan' (set, moved or cleared directly), 'due_earlier' (the
+--        keys / MCP, 'famcal' for the FamCal key; the task PATCH, Park,
+--        repeat, and the date-change Undo / switch / Try again functions),
+--        else the request's JWT role ('authenticated', 'service_role'), else
+--        'sql'. Informational only (it labels a history line "agent"; it
+--        grants nothing).
+--      * reason: 'plan' (set, moved or cleared directly; also the plan the
+--        due-date Undo puts back, see below), 'due_earlier' (the
 --        due date moved before it and pulled it along), 'multi_day' (a start
 --        date made the task multi-day), 'parked', 'backlog' (moved to the
 --        Backlog with no date), 'repeat_pattern'.
@@ -65,6 +73,14 @@
 --    that transaction's plan changes are not attempted). SECURITY DEFINER with
 --    a fixed search_path, so the API roles need no write rights on the log.
 --
+-- Undo (Q4, rule 5: "the same Undo puts both back"): the date-change Undo
+-- (POST /api/tasks/[id]/date-cascade, MCP undo_date_cascade) finds the plan
+-- this change pulled along (the newest task_plan_moves row is 'due_earlier'
+-- and shares its transaction with the newest task_due_moves row, which is the
+-- change being undone) and, once 062's function has put the due date back,
+-- puts that plan back in a plan-only UPDATE (compare-and-set on the pulled
+-- plan and the restored due date; logged here as 'plan'; nothing cascades).
+
 -- Untouched: 080's due-move trigger fires only AFTER UPDATE OF due_at, so a
 -- plan-only write never reaches it; 062's due_change_id token changes only
 -- when due_at changes; 067's "Now unblocked" pill clears only on a due-date or
@@ -111,6 +127,14 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- Moved to the Backlog with no date (Q16): the plan goes with the date. Only
+  -- on the move itself, so an undated Backlog task can be planned afterwards.
+  IF TG_OP = 'UPDATE' AND NEW.status = 'Backlog' AND NEW.due_at IS NULL
+     AND (OLD.status IS DISTINCT FROM 'Backlog' OR OLD.due_at IS NOT NULL) THEN
+    NEW.plan_day := NULL;
+    RETURN NEW;
+  END IF;
+
   v_due := CASE WHEN NEW.due_at IS NULL THEN NULL ELSE (NEW.due_at AT TIME ZONE 'America/New_York')::date END;
   v_start := CASE WHEN NEW.start_at IS NULL THEN NULL ELSE (NEW.start_at AT TIME ZONE 'America/New_York')::date END;
 
@@ -130,7 +154,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION tasks_plan_day_rules() IS
-  '081: keeps tasks.plan_day on or before the due ET day (pulls it along when the due date moves earlier) and clears it on a multi-day task, a Parked task and a repeating pattern. Changes plan_day only.';
+  '081: keeps tasks.plan_day on or before the due ET day (pulls it along when the due date moves earlier) and clears it on a multi-day task, a Parked task, a repeating pattern and a move to the Backlog with no date. Changes plan_day only.';
 
 DROP TRIGGER IF EXISTS trg_tasks_plan_day_rules ON tasks;
 CREATE TRIGGER trg_tasks_plan_day_rules
@@ -221,10 +245,11 @@ BEGIN
     v_new_due := CASE WHEN NEW.due_at IS NULL THEN NULL ELSE (NEW.due_at AT TIME ZONE 'America/New_York')::date END;
     v_old_start := CASE WHEN OLD.start_at IS NULL THEN NULL ELSE (OLD.start_at AT TIME ZONE 'America/New_York')::date END;
     v_new_start := CASE WHEN NEW.start_at IS NULL THEN NULL ELSE (NEW.start_at AT TIME ZONE 'America/New_York')::date END;
-    IF NEW.plan_day IS NULL AND NEW.status = 'Parked' AND OLD.status IS DISTINCT FROM 'Parked' THEN
-      v_reason := 'parked';
-    ELSIF NEW.plan_day IS NULL AND NEW.is_recurring_template AND NOT OLD.is_recurring_template THEN
+    -- A pattern first: making a task repeat also parks it (the recur route), and the pattern is why.
+    IF NEW.plan_day IS NULL AND NEW.is_recurring_template AND NOT OLD.is_recurring_template THEN
       v_reason := 'repeat_pattern';
+    ELSIF NEW.plan_day IS NULL AND NEW.status = 'Parked' AND OLD.status IS DISTINCT FROM 'Parked' THEN
+      v_reason := 'parked';
     ELSIF NEW.plan_day IS NULL
       AND v_new_start IS NOT NULL AND v_new_due IS NOT NULL AND v_new_start < v_new_due
       AND NOT (v_old_start IS NOT NULL AND v_old_due IS NOT NULL AND v_old_start < v_old_due) THEN

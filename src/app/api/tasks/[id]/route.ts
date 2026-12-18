@@ -974,6 +974,17 @@ export async function PATCH(
       }
     }
 
+    // Plan days (081, Brent Q4 / rule 5): a due date moved before the plan pulled the plan along in the
+    // same UPDATE. The reply says so (the toast reads it: "plan moved to Wed 16 too"), and the due-change
+    // Undo puts that plan back with the due date (task-date-cascade-undo.ts). Not for the FamCal key.
+    if (!isFamcalKey && cascadeReply && currentTask && 'due_at' in updates && !('plan_day' in updates)) {
+      const planBefore = (currentTask as { plan_day?: string | null }).plan_day ?? null;
+      const planAfter = (data as { plan_day?: string | null }).plan_day ?? null;
+      if (planBefore && planAfter && planAfter < planBefore) {
+        cascadeReply = { ...cascadeReply, plan_moved: { from: planBefore, to: planAfter } };
+      }
+    }
+
     // The parent, now that the other fields (and any cascade) are saved (checked above against the
     // status just saved). Refused only by another edit that landed in between (the parent deleted or
     // closed, a loop made by another move): the reply says the other changes stand and the parent

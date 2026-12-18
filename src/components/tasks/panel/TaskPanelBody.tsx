@@ -18,11 +18,14 @@ import { NowUnblockedPill } from "@/components/tasks/task-state";
 import { ProjectSquare } from "@/components/project-colors/ProjectSquare";
 import { useTaskPanel, useTaskPanelEvents } from "@/components/tasks/panel/TaskPanelProvider";
 import { useTaskDetail } from "@/hooks/useTaskDetail";
+import { useTaskMutation } from "@/hooks/useTaskMutation";
 import { canBreakIntoTasks } from "@/lib/break-into-tasks";
 import { handBackTask } from "@/lib/task-handoff";
 import { buildTaskPageView } from "@/lib/task-page";
 import { formatShortDate } from "@/lib/portfolio";
 import { ownDateChange } from "@/lib/task-panel";
+import { etToday } from "@/lib/task-range";
+import { savePlanWithUndo } from "@/lib/today/today-preview";
 import { localDateInputToEndOfDayIso, timestampToLocalDateInputValue } from "@/components/utils/dates";
 import type { CommitmentSummary, TaskComment, TaskUpdatePayload, TaskWithImplementation } from "@/types/database";
 import type { DeadlineMode } from "@/lib/explicit-due";
@@ -226,6 +229,23 @@ export const TaskPanelBody = memo(function TaskPanelBody({
     [detail, task?.title, task?.due_at]
   );
 
+  // Plan for (step 3; fix round 1, Brent Q11): the same plan save as the card and its menu, so the panel says
+  // "Planned for … · Due …" with Undo too. Each step (the new plan, a failed save, Undo, a failed Undo) goes
+  // through onTaskUpdated, which shows it here and on the board at once.
+  const { updateTaskWithUndo } = useTaskMutation();
+  function planTask(planDay: string | null) {
+    if (!task) return;
+    void savePlanWithUndo({
+      taskId: task.id,
+      before: task.plan_day ?? null,
+      planDay,
+      dueAt: task.due_at,
+      todayDate: etToday(new Date()),
+      apply: (value) => onTaskUpdated(task.id, { plan_day: value }),
+      mutate: updateTaskWithUndo,
+    });
+  }
+
   async function handleMetaUpdate(_id: string, updates: TaskUpdatePayload): Promise<boolean | "cancelled"> {
     let cancelled = false;
     const saved = await detail.updateTask(updates, {
@@ -385,7 +405,7 @@ export const TaskPanelBody = memo(function TaskPanelBody({
       </h2>
 
       {/* On the Today preview "Plan for" and "Due" are two fields under the title (Slice B); Plan for saves plan_day only (step 3). */}
-      {deadlineMode === "explicit" ? <PreviewPlanDue task={task} due={dueControl} disabled={busy} onPlan={(planDay) => void save({ plan_day: planDay })} /> : null}
+      {deadlineMode === "explicit" ? <PreviewPlanDue task={task} due={dueControl} disabled={busy} onPlan={planTask} /> : null}
 
       <div className="tp-facts" data-facts={deadlineMode === "explicit" ? "3" : undefined}>
         <div>

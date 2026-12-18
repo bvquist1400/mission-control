@@ -6,6 +6,7 @@ import {
 } from '@/lib/task-relations';
 import { queueTaskStatusTransition } from '@/lib/task-status-transitions';
 import { requireAuthenticatedRoute } from '@/lib/supabase/route-auth';
+import { withPlanSource } from '@/lib/task-plan-day';
 import { FAMCAL_ELIGIBLE_FIELD, FAMCAL_REQUIRED_TAG, isFamcalVisibleTask, projectTaskForFamcal } from '@/lib/famcal-api-key';
 
 // POST /api/tasks/park/[id] - Convenience endpoint to move a task into Parked
@@ -56,14 +57,18 @@ export async function POST(
       highPriorityStakeholderNames
     );
 
-    let updateQuery = supabase
-      .from('tasks')
-      .update({
-        status: 'Parked',
-        priority_score: priorityScore,
-      })
-      .eq('id', id)
-      .eq('user_id', userId);
+    // Parking clears a plan (081); the plan log says who parked it (the AI assistant's keys are the agent).
+    let updateQuery = withPlanSource(
+      supabase
+        .from('tasks')
+        .update({
+          status: 'Parked',
+          priority_score: priorityScore,
+        })
+        .eq('id', id)
+        .eq('user_id', userId),
+      auth.context.authSource
+    );
     if (auth.context.authSource === 'famcal_api_key') {
       // Re-assert the personal tag in the UPDATE itself (no row → PGRST116 → 404).
       updateQuery = updateQuery.contains('tags', [FAMCAL_REQUIRED_TAG]).eq(FAMCAL_ELIGIBLE_FIELD, true);

@@ -20,7 +20,6 @@ import { DEFAULT_WORKDAY_CONFIG } from "@/lib/workday";
 import { PERSONAL_TAG, type TaskScope } from "@/lib/personal-exclusion";
 import { addDateOnlyDays, getDisplayedWeekRange, isDueAtInWeekStarting } from "@/lib/today/week-board";
 import { etDate } from "@/lib/task-range";
-import { restorablePlanDay } from "@/lib/task-plan-day";
 import { mergeTasksById, rangeOverlapsWeek } from "@/lib/today/multi-day-board";
 import { lateCopyLabel, shortDayLabel } from "@/lib/today/today-board";
 import { progressRowsFor } from "@/lib/break-into-tasks";
@@ -47,7 +46,7 @@ import {
   planChoices,
   planDropOutcome,
   planFromText,
-  planMessage,
+  savePlanWithUndo,
   previewColumnHead,
   previewDayLabel,
   previewGridTracks,
@@ -472,24 +471,21 @@ export function TodayPreview({
   }
 
   /**
-   * Plan a task for a day, or clear its plan (step 3, Q9): the PATCH carries `plan_day` and nothing else, so the
-   * due date, the tasks after it, its priority and status never move. The toast says where it is planned and when
-   * it is due, with Undo (which puts the plan back; a passed plan comes back as today, see restorablePlanDay).
+   * Plan a task for a day, or clear its plan (step 3, Q9): plan_day only, "Planned for Wed 16 · Due Thu 17" with
+   * Undo (savePlanWithUndo, the same save the task panel's Plan for uses).
    */
   async function handlePlan(taskId: string, planDay: string | null) {
     const task = tasks.find((item) => item.id === taskId);
     if (!task) return;
-    const before = task.plan_day ?? null;
-    if (before === planDay) return;
-    const undoPlan = restorablePlanDay(before, task.due_at, todayDate);
-    const apply = (value: string | null) => setTasks((prev) => prev.map((item) => (item.id === taskId ? { ...item, plan_day: value } : item)));
     setError(null);
-    await updateTaskWithUndo(taskId, { plan_day: planDay }, { plan_day: undoPlan }, {
-      message: planMessage(planDay, task.due_at),
-      onOptimistic: () => apply(planDay),
-      onRollback: () => apply(before),
-      onUndo: () => apply(undoPlan),
-      failureMessage: "Couldn't change the plan.",
+    await savePlanWithUndo({
+      taskId,
+      before: task.plan_day ?? null,
+      planDay,
+      dueAt: task.due_at,
+      todayDate,
+      apply: (value) => setTasks((prev) => prev.map((item) => (item.id === taskId ? { ...item, plan_day: value } : item))),
+      mutate: updateTaskWithUndo,
     });
   }
 
@@ -522,7 +518,7 @@ export function TodayPreview({
       id: task.id,
       title: task.title,
       project: projectOf(task),
-      label: deadlineLabel({ columnDate, dueAt: task.due_at, todayDate, now, done: isDone }),
+      label: deadlineLabel({ columnDate, dueAt: task.due_at, todayDate, now, done: isDone, planDate: task.plan_day ?? null }),
       ticks: progressTicks(progressRowsFor(task).rows),
       done: isDone,
       canComplete: !isDone && !completingIds.has(task.id),

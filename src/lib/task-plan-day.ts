@@ -36,6 +36,16 @@ export function planSourceForAuth(authSource: string | null | undefined): PlanSo
   return 'agent';
 }
 
+/**
+ * Puts the plan-source header on one PostgREST call (a query or an RPC), so the plan log (081) says who
+ * changed a plan the call moves: the PATCH, Park, repeat and the date-change Undo / switch / Try again.
+ * A builder without headers (a test double) is returned as it is.
+ */
+export function withPlanSource<T>(builder: T, authSource: string | null | undefined): T {
+  const call = builder as unknown as { setHeader?: (name: string, value: string) => T };
+  return typeof call.setHeader === 'function' ? call.setHeader(PLAN_SOURCE_HEADER, planSourceForAuth(authSource)) : builder;
+}
+
 /** A real calendar date written YYYY-MM-DD. */
 export function isPlanDayString(value: unknown): value is string {
   if (typeof value !== 'string' || !DATE_ONLY.test(value)) return false;

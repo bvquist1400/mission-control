@@ -20,6 +20,7 @@
  * `done-day.ts`) are reused, never re-derived. Nothing here writes.
  */
 import { etDate, isPastDue } from '../task-range';
+import { restorablePlanDay } from '../task-plan-day';
 import { addDateOnlyDays } from './week-board';
 import { doneDayOf } from './done-day';
 import { placeWeekTasks, type LanePlacement } from './multi-day-board';
@@ -234,6 +235,55 @@ export function planMessage(planDay: string | null, dueAt: string | null | undef
   return due ? `Planned for ${previewDayLabel(planDay)} · Due ${previewDayLabel(due)}` : `Planned for ${previewDayLabel(planDay)}`;
 }
 
+/** The handlers a plan save hands to `useTaskMutation().updateTaskWithUndo`. */
+export interface PlanSaveHandlers {
+  message: string;
+  failureMessage: string;
+  undoFailureMessage: string;
+  onOptimistic: () => void;
+  onRollback: () => void;
+  onUndo: () => void;
+  onUndoFailed: () => void;
+}
+
+export type PlanSaveMutation = (
+  taskId: string,
+  updates: { plan_day: string | null },
+  undoUpdates: { plan_day: string | null },
+  handlers: PlanSaveHandlers
+) => Promise<boolean>;
+
+/**
+ * Plan a task for a day, or clear its plan, from anywhere on the preview: a drag, the card's Plan for… menu and
+ * the task panel's Plan for field (Brent Q9, Q11: "Undo in the message every time"). The PATCH carries
+ * `plan_day` and nothing else (the due date, the tasks after it, priority and status never move). The message
+ * says where it is planned and when it is due, with Undo (a passed plan comes back as today, see
+ * restorablePlanDay). `apply` shows a plan on screen: the new one at once, the old one when the save fails or
+ * is undone, and the new one again when the Undo fails (the message then says so). The same day: nothing sent.
+ */
+export function savePlanWithUndo(input: {
+  taskId: string;
+  before: string | null;
+  planDay: string | null;
+  dueAt: string | null | undefined;
+  todayDate: string;
+  apply: (planDay: string | null) => void;
+  mutate: PlanSaveMutation;
+}): Promise<boolean> {
+  const { taskId, before, planDay, dueAt, todayDate, apply, mutate } = input;
+  if (before === planDay) return Promise.resolve(true);
+  const undoPlan = restorablePlanDay(before, dueAt, todayDate);
+  return mutate(taskId, { plan_day: planDay }, { plan_day: undoPlan }, {
+    message: planMessage(planDay, dueAt),
+    failureMessage: "Couldn't change the plan.",
+    undoFailureMessage: planDay ? `Couldn't undo: it's still planned for ${previewDayLabel(planDay)}.` : "Couldn't undo: it's still not planned.",
+    onOptimistic: () => apply(planDay),
+    onRollback: () => apply(before),
+    onUndo: () => apply(undoPlan),
+    onUndoFailed: () => apply(planDay),
+  });
+}
+
 export interface PlanChoice {
   date: string;
   /** "Today", "Tomorrow", "Wed 16". */
@@ -425,7 +475,18 @@ export interface DeadlineLabel {
  *   - a timed deadline on that day ("Due 2 PM").
  * An end-of-day deadline on the card's own day says nothing (the column says it).
  */
-export function deadlineLabel(input: { columnDate: string; dueAt: string | null | undefined; todayDate: string; now: Date; done?: boolean }): DeadlineLabel | null {
+export function deadlineLabel(input: {
+  columnDate: string;
+  dueAt: string | null | undefined;
+  todayDate: string;
+  now: Date;
+  done?: boolean;
+  /**
+   * The task's stored plan (081). A plan rolled forward onto a later column (Q3) is still compared with the
+   * due day from the day it was planned, as the mock's planTag does: planned Tue, due Thu, shown on Thu = "Due Thu".
+   */
+  planDate?: string | null;
+}): DeadlineLabel | null {
   if (input.done) return { text: 'Done', tone: 'done' };
   const dueAt = input.dueAt ?? null;
   const dueDate = etDate(dueAt);
@@ -435,8 +496,9 @@ export function deadlineLabel(input: { columnDate: string; dueAt: string | null 
     if (dueDate === input.todayDate) return { text: time ? `Late · was due ${time}` : 'Late', tone: 'late' };
     return { text: `Late · was due ${dueWords(dueDate, input.todayDate)}`, tone: 'late' };
   }
-  if (dueDate > input.columnDate) {
-    const words = dueDate > addDateOnlyDays(input.columnDate, 6) ? `${MONTH_SHORT[monthIndex(dueDate)]} ${dayOfMonth(dueDate)}` : WEEKDAY_SHORT[weekdayOf(dueDate)];
+  const from = input.planDate && input.planDate < input.columnDate ? input.planDate : input.columnDate;
+  if (dueDate > from) {
+    const words = dueDate > addDateOnlyDays(from, 6) ? `${MONTH_SHORT[monthIndex(dueDate)]} ${dayOfMonth(dueDate)}` : WEEKDAY_SHORT[weekdayOf(dueDate)];
     return { text: time ? `Due ${words} ${time}` : `Due ${words}`, tone: 'normal' };
   }
   if (time) return { text: `Due ${time}`, tone: 'normal' };

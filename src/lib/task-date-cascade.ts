@@ -3,6 +3,7 @@ import { addDateOnlyDays, getDateOnlyWeekday } from '@/lib/date-only';
 import { FAMCAL_ELIGIBLE_FIELD, FAMCAL_REQUIRED_TAG } from '@/lib/famcal-api-key';
 import { getHighPriorityStakeholderNames, recalculateTaskPriority } from '@/lib/priority';
 import { fetchAllPages } from '@/lib/task-dependency-links';
+import { withPlanSource } from '@/lib/task-plan-day';
 import type { Task } from '@/types/database';
 
 /**
@@ -907,7 +908,8 @@ export async function applyTaskDateCascade(
     rootChangeId?: string | null;
   }
 ): Promise<CascadeApplyResult> {
-  const { data, error } = await withCascadeRetry(() => supabase.rpc(CASCADE_APPLY_RPC, {
+  // The plan log (081) says who: a waiting task this moves can become multi-day, which clears its plan.
+  const { data, error } = await withCascadeRetry(() => withPlanSource(supabase.rpc(CASCADE_APPLY_RPC, {
     p_user_id: input.userId,
     p_root_task_id: input.rootTaskId,
     p_root_old_due_at: input.rootOldDueAt,
@@ -920,7 +922,7 @@ export async function applyTaskDateCascade(
     p_root_title: input.rootTitle,
     p_root_was_visible: input.rootWasVisible,
     p_root_change_id: input.rootChangeId ?? null,
-  }));
+  }), input.source));
   if (error) {
     const err = error as { message?: string; code?: string };
     throw new CascadeApplyError(err.message || 'The later tasks could not be moved', err.code ?? null);
@@ -1086,6 +1088,11 @@ export interface CascadeReply {
   depth_limited: number;
   /** How many moves the plan had (for `failed`, how many tasks did not move). */
   planned_moves: number;
+  /**
+   * Plan days (081, Q4): the edited task's plan, pulled along because its due date moved before it
+   * (YYYY-MM-DD from → to). Only on the PATCH reply, only when it happened; the due-change Undo puts it back.
+   */
+  plan_moved?: { from: string; to: string } | null;
 }
 
 export function buildCascadeReply(input: {

@@ -206,12 +206,18 @@ export function listsWithoutTask<T extends { id: string }>(lists: PreviewLists<T
 }
 
 /** The preview's rows after other tasks' due dates changed (a cascade, its "How far" switch, its Undo). */
-export function listsAfterDateChanges<T extends ListTask>(lists: PreviewLists<T>, changes: ReadonlyArray<{ task_id: string; due_at: string | null }>): PreviewLists<T> {
+export function listsAfterDateChanges<T extends ListTask>(
+  lists: PreviewLists<T>,
+  changes: ReadonlyArray<{ task_id: string; due_at: string | null; plan_day?: string | null }>
+): PreviewLists<T> {
   if (changes.length === 0) return lists;
   const dueById = new Map(changes.map((change) => [change.task_id, change.due_at]));
+  // A plan the server says it put back (the due-change Undo, Q4) is taken as it is.
+  const planById = new Map(changes.filter((change) => "plan_day" in change).map((change) => [change.task_id, change.plan_day ?? null]));
   // A due date moved before the plan pulls the plan along, as 081's trigger does on the server (Q4).
   const moved = (task: T): T => {
     const due_at = dueById.get(task.id) ?? null;
+    if (planById.has(task.id)) return { ...task, due_at, plan_day: planById.get(task.id) ?? null } as T;
     const dueDay = etDate(due_at);
     const plan_day = task.plan_day && dueDay && dueDay < task.plan_day ? dueDay : task.plan_day;
     return (task.plan_day === undefined ? { ...task, due_at } : { ...task, due_at, plan_day }) as T;

@@ -127,15 +127,17 @@ export function useTaskMutation() {
   );
 
   /**
-   * An edit with an Undo in its toast (Today's "Move to…" Backlog / Park):
+   * An edit with an Undo in its toast (Today's "Move to…" Backlog / Park, a plan):
    * optimistic, rolled back on failure, `undoUpdates` puts the old values back.
+   * A failed Undo calls `onUndoFailed` (the screen shows the edit again) and says
+   * `undoFailureMessage` when given.
    */
   const updateTaskWithUndo = useCallback(
     async (
       taskId: string,
       updates: TaskUpdatePayload,
       undoUpdates: TaskUpdatePayload,
-      handlers: LocalStateHandlers & { message: string; failureMessage?: string }
+      handlers: LocalStateHandlers & { message: string; failureMessage?: string; undoFailureMessage?: string; onUndoFailed?: () => void }
     ): Promise<boolean> => {
       handlers.onOptimistic?.();
 
@@ -160,9 +162,13 @@ export function useTaskMutation() {
             try {
               await patchTask(taskId, undoUpdates);
             } catch (error) {
+              handlers.onUndoFailed?.();
+              const reason = error instanceof Error ? error.message : null;
               toast({
                 tone: "danger",
-                message: error instanceof Error ? error.message : "Couldn't undo the move.",
+                message: handlers.undoFailureMessage
+                  ? `${handlers.undoFailureMessage}${reason ? ` ${reason}` : ""}`
+                  : reason ?? "Couldn't undo the move.",
               });
             } finally {
               router.refresh();
