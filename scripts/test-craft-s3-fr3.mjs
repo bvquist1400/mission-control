@@ -105,35 +105,24 @@ await test("A band close's \"Count …\" item (S2) is not a check: it never show
   assert.ok(ids(C.buildCraftView(v).checks).includes("count"), "on a task without a band close it is a plain check");
 });
 
-// ── Change total: lowering ───────────────────────────────────────────────────
-await test("Lowering Mitten 2's Cuff to 27 drops Rnd 25–28 (est.) and renumbers 29–31 to 25–27; the sheet says exactly that; \"Last (est.) round needed: 24\" gives the same total", () => {
+// ── Change total: lowering (retired by 083) ──────────────────────────────────
+// 083 (Craft interim fix): Change total only adds. The FR3 lowering (drop (est.) rows, renumber the rows after them) is
+// gone from the app and the database; each of these old cases is now refused "lowering_retired" and nothing moves.
+await test("Lowering Mitten 2's Cuff to 27 (083: refused lowering_retired; no row is dropped or renumbered, the renumber helpers are gone)", () => {
   const view = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 24 }));
   const rows = C.partRowsOf(view, "cuff");
-  const plan = A.setTotalPlan(rows, 31, 27);
-  assert.deepEqual(plan, { kind: "remove", total: 27, remove: [25, 26, 27, 28], moves: [{ from: 29, to: 25 }, { from: 30, to: 26 }, { from: 31, to: 27 }] });
-  assert.equal(A.renumberText("round", rows, plan), "Drops Rnd 25–28 (est.). Rnd 29–31 · knit (US 7) become Rnd 25–27. New total 27.");
-  assert.deepEqual(A.estRange(rows, 31), { min: 24, max: 28 }, "from the round before the lowest unticked (est.) round");
-  assert.equal(A.totalForLastEst(rows, 31, 24), 27);
-  assert.equal(A.totalForLastEst(rows, 31, 28), 31);
+  assert.deepEqual(A.setTotalPlan(rows, 31, 27), { kind: "refused", total: 27, reason: "lowering_retired", rows: [] });
+  for (const gone of ["renumberText", "estRange", "totalForLastEst", "renumberRowText"]) assert.equal(typeof A[gone], "undefined", gone);
 });
-await test("Lowering refuses what would drop a pattern row (not_est), a ticked (est.) row (ticked) or one in a sitting (in_sitting), in plain words", () => {
+await test("Lowering that would drop a pattern row, a ticked (est.) row or one in a sitting (083: all refused the same way, before any row is looked at)", () => {
   const rows = C.partRowsOf(C.buildCraftView(mitten({ castOnDone: true, cuffDone: 24 })), "cuff");
-  const tooFar = A.setTotalPlan(rows, 31, 20);
-  assert.deepEqual(tooFar, { kind: "refused", total: 20, reason: "not_est", rows: [22, 23, 24, 25, 26, 27, 28], need: 11 });
-  assert.equal(A.setTotalRefusalText("round", tooFar), "Can't drop 11 rounds: only rounds 22–28 are (est.) or blank rounds. Rounds with pattern steps are never dropped.");
-  const ticked = A.setTotalPlan(rows, 31, 25);
-  assert.deepEqual(ticked, { kind: "refused", total: 25, reason: "ticked", rows: [23, 24] });
-  const linked = rows.map((s) => (s.row === 27 ? { ...s, in_progress: true } : s));
-  assert.deepEqual(A.setTotalPlan(linked, 31, 27), { kind: "refused", total: 27, reason: "in_sitting", rows: [27] });
-  const noEst = rows.filter((s) => s.row <= 21 || s.row >= 29);
-  assert.equal(A.setTotalRefusalText("round", A.setTotalPlan(noEst, 31, 30)), "Can't drop 1 round: this part has no (est.) or blank rounds left. Rounds with pattern steps are never dropped.");
+  for (const [list, to] of [[rows, 20], [rows, 25], [rows.map((s) => (s.row === 27 ? { ...s, in_progress: true } : s)), 27], [rows.filter((s) => s.row <= 21 || s.row >= 29), 30]])
+    assert.deepEqual(A.setTotalPlan(list, 31, to), { kind: "refused", total: to, reason: "lowering_retired", rows: [] });
+  assert.equal(A.setTotalRefusalText("round", A.setTotalPlan(rows, 31, 20)), "Change total only adds now. To finish a stretch early, use Mark reached on the measuring step.");
 });
-await test("The scarf's blank \"Row N\" ending still lowers as in S2 (trailing rows, nothing renumbered)", () => {
+await test("The scarf's blank \"Row N\" ending (083: lowering refused too; Mark reached is the way to finish early)", () => {
   const rows = Array.from({ length: 519 }, (_, i) => ({ row: i + 1, done: i < 150, linked: false, today: false, text: `Row ${i + 1}` }));
-  const plan = A.setTotalPlan(rows, 519, 455);
-  assert.equal(plan.kind, "remove");
-  assert.deepEqual([plan.remove[0], plan.remove.at(-1), plan.remove.length, plan.moves.length], [456, 519, 64, 0]);
-  assert.equal(A.renumberText("row", rows, plan), "Drops Row 456–519. New total 455.");
+  assert.deepEqual(A.setTotalPlan(rows, 519, 455), { kind: "refused", total: 455, reason: "lowering_retired", rows: [] });
 });
 
 // ── Change total: raising ────────────────────────────────────────────────────
@@ -189,35 +178,38 @@ await test("Parts sheet: each part has Work on this part (unfinished, not on the
   const view = C.buildCraftView(mittenOneNow());
   const html = renderToStaticMarkup(createElement(PartsSheet, { open: true, onClose: () => {}, view, send, onChangeTotal: () => {} }));
   assert.match(html, /<li><strong>Cuff<\/strong><span>Finished<\/span><div class="craft-part-buttons"><button[^>]*aria-label="Change total: Cuff"[^>]*>Change total…<\/button><\/div><\/li>/);
-  assert.match(html, /<li aria-current="true"><strong>Thumb gusset<\/strong><span>Round 1 · on the screen<\/span>/);
+  // 083: the place is the section's own (this part's rows sit in no band, so its task names the section).
+  assert.match(html, /<li aria-current="true"><strong>Thumb gusset<\/strong><span>Mitten 1 · Thumb gusset · Round 1 of 20 · on the screen<\/span>/);
   const v = mittenOneNow(); v.craft_project.active_part_id = null; v.items.find((i) => i.id === "cuff-24").is_done = false;
   const two = renderToStaticMarkup(createElement(PartsSheet, { open: true, onClose: () => {}, view: C.buildCraftView(v), send, onChangeTotal: () => {} }));
   assert.match(two, /aria-label="Work on this part: Thumb gusset"[^>]*>Work on this part</);
 });
-await test("Change total sheet, lowering Mitten 2 at round 25: \"Last (est.) round needed\" (24) and the exact renumber line before Save", () => {
+// 083: the sheet is raise-only. No "Total rounds / Last (est.) round needed" toggle, no renumber line; the stepper's
+// minimum is the current total and a note points to Mark reached.
+await test("Change total sheet on Mitten 2 at round 25 (083: raise-only; opens on the current total, min = total, points to Mark reached, Save disabled)", () => {
   const view = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 24 }));
-  // FR4: it opens on no change (Total rounds 31, Save disabled); "Last (est.) round needed" is one tap away.
   const opened = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: view.active_part, send }));
-  assert.match(opened, /aria-pressed="true"[^>]*>Total rounds<\/button>/);
+  assert.doesNotMatch(opened, /Last \(est\.\) round needed|aria-pressed|Drops Rnd|become Rnd/);
+  assert.match(opened, /id="craft-total" type="number" inputMode="numeric" min="31"/);
+  assert.match(opened, /Use <strong>Mark reached<\/strong> on its measuring step/);
   assert.match(opened, /Same as now\./);
   assert.match(opened, /<button type="submit"[^>]*disabled=""[^>]*>Save total<\/button>/);
-  const html = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: view.active_part, send, initial: { mode: "est", lastEst: 24 } }));
-  assert.match(html, /aria-pressed="true"[^>]*>Last \(est\.\) round needed<\/button>/);
-  assert.match(html, /<label for="craft-total-est">Last \(est\.\) round needed<span>total 27<\/span><\/label>[\s\S]*value="24"/);
-  assert.match(html, /<p class="craft-sheet-preview">Drops Rnd 25–28 \(est\.\)\. Rnd 29–31 · knit \(US 7\) become Rnd 25–27\. New total 27\.<\/p>/);
+  const low = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: view.active_part, send, initial: { total: 27 } }));
+  assert.match(low, /value="31"/, "a lower starting total is lifted to the current total");
 });
 await test("Change total sheet on a finished part (Mitten 1's Cuff from the Parts list): the total stepper, and when raising the text field and work type picker", () => {
   const view = C.buildCraftView(mittenOneNow());
   const cuff = view.parts.find((p) => p.id === "cuff");
   const html = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: cuff, send }));
-  assert.match(html, /Cuff: 24 rounds now, all ticked\./);
+  assert.match(html, /Cuff: 24 rounds now, all ticked\. Change total adds rounds at the end\./); // 083
   assert.match(html, /<label for="craft-total">Total rounds<\/label>/);
   assert.match(html, /Same as now\./);
   const src = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
   // FR4: the text starts empty (placeholder only); the body carries the typed text, the work type and where the rows go.
   assert.match(src, /<Input id="craft-total-text" value=\{text\.value\} maxLength=\{200\} placeholder="e\.g\. knit \(US 7\)"/);
   assert.match(src, /<Select id="craft-total-type" value=\{type\}/);
-  assert.match(src, /\.\.\.\(plan\.kind === "add" \? \{ text: typed \|\| null, work_type: type \|\| null, \.\.\.\(steps\.length && place \? \{ how: place \} : \{\}\) \} : \{\}\)/);
+  // 083: only a raise is ever sent, so the body always carries them.
+  assert.match(src, /text: typed \|\| null, work_type: type \|\| null, \.\.\.\(steps\.length && place \? \{ how: place \} : \{\}\) \}\);/);
   assert.deepEqual(view.work_types, ["rib", "stockinette"]);
   const raise = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: cuff, send, initial: { total: 27, text: "knit (US 7)", type: "stockinette", place: "after_steps" } }));
   assert.match(raise, /<label for="craft-total-text">Pattern text for the new rounds<\/label><input[^>]*id="craft-total-text"[^>]*value="knit \(US 7\)"/);

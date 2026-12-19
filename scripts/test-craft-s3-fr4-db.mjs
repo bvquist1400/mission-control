@@ -142,9 +142,14 @@ try {
     for (const [role, can] of [["authenticated", "t"], ["service_role", "t"], ["anon", "f"]]) assert.equal(psql(`SELECT has_function_privilege('${role}', '${fn}', 'EXECUTE');`), can, role);
     assert.equal(psql("SELECT to_regprocedure('craft_set_total(uuid,uuid,integer,integer,text,text)') IS NULL AND to_regprocedure('craft_set_total(uuid,uuid,integer,integer)') IS NULL;"), "t");
     const m = mittenOne(a.id);
-    for (const [args, label] of [[{ p_total: 27, p_expected_total: 24, p_how: "sideways" }, "unknown how"], [{ p_total: 27, p_expected_total: 24, p_how: "take_back" }, "take_back raising"], [{ p_total: 20, p_expected_total: 24, p_how: "after_steps" }, "after_steps lowering"]]) {
+    for (const [args, label] of [[{ p_total: 27, p_expected_total: 24, p_how: "sideways" }, "unknown how"], [{ p_total: 27, p_expected_total: 24, p_how: "take_back" }, "take_back raising"]]) {
       const r = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: m.cuff, ...args });
       assert.equal(r.error?.code, "22023", label);
+    }
+    // 083: any lowering (after_steps / after_row / take_back / none) is refused lowering_retired, not 22023.
+    for (const how of ["after_steps", "after_row", "take_back", null]) {
+      const r = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: m.cuff, p_total: 20, p_expected_total: 24, p_how: how });
+      assert.deepEqual([r.error, r.data?.status, r.data?.reason], [null, "refused", "lowering_retired"], `${how} lowering`);
     }
     for (const body of [{ total: 27, expected_total: 24, how: "sideways" }, { total: 27, expected_total: 24, how: "take_back" }, { total: 20, expected_total: 24, how: "after_row" }]) {
       const r = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, ...body });
@@ -155,50 +160,41 @@ try {
     assert.deepEqual([s2.error, s2.data?.status], [null, "ok"]);
   });
 
-  await test("FR4 1 Fable R13 end to end: the wrong raise (Rnd 25–27 k1, p1 rib, after the check), the usual lowering refuses (22–24 ticked), the take-back drops 25–27 (nothing else changes), then the right raise: \"Before Round 25: Check…\" and Round 25 · knit (US 7)", async () => {
+  // 083 (Craft interim fix): Change total only adds, so FR4's take-back (drop the rows a raise added) is retired with
+  // the rest of lowering: route 400 lowering_retired before the database, craft_set_total refused lowering_retired.
+  await test("FR4 1 Fable R13 (083): after the wrong raise (Rnd 25–27 k1, p1 rib) the usual lowering and the take-back are both refused lowering_retired at the route and in craft_set_total; nothing changes", async () => {
     const m = mittenOne(a.id);
-    const before = itemsHash(m);
-    const segBefore = psql(`SELECT string_agg(from_row || '-' || to_row, ',' ORDER BY sort_order) FROM craft_segments WHERE part_id='${m.cuff}';`);
     const wrong = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 24, text: "k1, p1 rib", work_type: "rib", how: "after_steps" });
     assert.equal(wrong.status, 200, JSON.stringify(wrong.body).slice(0, 300));
     assert.equal(cuffText(m).split(" | ").slice(24).join(" | "), "25=Rnd 25 · k1, p1 rib/rib/false | 26=Rnd 26 · k1, p1 rib/rib/false | 27=Rnd 27 · k1, p1 rib/rib/false");
-    const usual = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 27 });
-    assert.deepEqual([usual.status, usual.body.reason], [409, "ticked"]);
-    // FR5: the real blocker in plain words (no "Undo" of knitted rows), and that the raised rows can be taken back.
-    assert.equal(usual.body.error, "Can't remove rounds 22–24: they are ticked; no unticked (est.) rounds are left to drop. Rounds 25–27 were added by a raise and can be taken back instead.");
-    // The sheet's take-back plan names exactly these rows.
-    const tb = A.takeBackPlan(C.partRowsOf(usual.body.view, m.cuff), 27, 24);
-    assert.deepEqual(tb, { kind: "remove", total: 24, remove: [25, 26, 27], moves: [] });
-    assert.equal(A.takeBackRowsText("round", C.partRowsOf(usual.body.view, m.cuff), tb.remove), "pattern rounds 25–27 · k1, p1 rib");
-    const back = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 27, how: "take_back" });
-    assert.equal(back.status, 200, JSON.stringify(back.body).slice(0, 300));
-    assert.deepEqual([back.body.result.removed, back.body.result.renumbered, back.body.result.dropped], [3, 0, [25, 26, 27]]);
-    assert.equal(itemsHash(m), before, "every other item exactly as before the wrong raise");
-    assert.equal(psql(`SELECT total_rows FROM craft_parts WHERE id='${m.cuff}';`), "24");
+    const before = itemsHash(m);
+    const segBefore = psql(`SELECT string_agg(from_row || '-' || to_row, ',' ORDER BY sort_order) FROM craft_segments WHERE part_id='${m.cuff}';`);
+    for (const how of [undefined, "take_back"]) {
+      const r = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 27, ...(how ? { how } : {}) });
+      assert.deepEqual([r.status, r.body.reason], [400, "lowering_retired"], String(how));
+      const d = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: m.cuff, p_total: 24, p_expected_total: 27, p_how: how ?? null });
+      assert.deepEqual([d.error, d.data?.status, d.data?.reason], [null, "refused", "lowering_retired"], String(how));
+    }
+    assert.equal(itemsHash(m), before, "nothing taken back");
+    assert.equal(psql(`SELECT total_rows FROM craft_parts WHERE id='${m.cuff}';`), "27");
     assert.equal(psql(`SELECT string_agg(from_row || '-' || to_row, ',' ORDER BY sort_order) FROM craft_segments WHERE part_id='${m.cuff}';`), segBefore);
-    assert.equal(back.body.view.active_part.name, "Thumb gusset", "the Cuff is finished again: the screen goes back to the Gusset");
-    const right = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 24, text: "knit (US 7)", work_type: "stockinette", how: "after_steps" });
-    assert.equal(right.status, 200, JSON.stringify(right.body).slice(0, 300));
-    const v = right.body.view;
-    assert.deepEqual([v.active_part.name, v.active_part.current_row, v.next_rows[0].text], ["Cuff", 25, "Rnd 25 · knit (US 7)"]);
-    assert.deepEqual(v.due_checks.map((c) => [C.checkBeforeText(c), c.text]), [["Before Round 25:", CHECK]]);
-    assert.deepEqual(v.earlier_checks, [], "the Cast on is ticked");
+    assert.equal(typeof A.takeBackPlan, "undefined", "the take-back planner is gone");
   });
 
-  await test("FR4 1 take-back refusals: a ticked row or a row in a sitting above the new total refuses it (nothing changes)", async () => {
+  await test("FR4 1 take-back (083): ticked or in a sitting or neither, a take_back is refused lowering_retired and nothing changes", async () => {
     const m = mittenOne(a.id);
     assert.equal((await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 24, text: "k1, p1 rib", work_type: "rib", how: "after_steps" })).status, 200);
     const ids = JSON.parse(psql(`SELECT json_object_agg(craft_row, id) FROM task_checklist_items WHERE craft_part_id='${m.cuff}' AND craft_row > 24;`));
     psql(`UPDATE task_checklist_items SET is_done = true WHERE id = '${ids[26]}';`);
     let before = itemsHash(m);
     let r = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 27, how: "take_back" });
-    assert.deepEqual([r.status, r.body.reason, r.body.result.rows], [409, "ticked", [26]]);
+    assert.deepEqual([r.status, r.body.reason], [400, "lowering_retired"]);
     assert.equal(itemsHash(m), before);
     psql(`UPDATE task_checklist_items SET is_done = false WHERE id = '${ids[26]}';`);
     psql(`SELECT work_session_create('${a.id}', jsonb_build_object('project_id','${m.projectId}','session_date','2026-11-11','minutes',20,'in_progress_item_ids', jsonb_build_array('${ids[27]}')), ARRAY[]::uuid[], false);`);
     before = itemsHash(m);
     r = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 27, how: "take_back" });
-    assert.deepEqual([r.status, r.body.reason, r.body.result.rows], [409, "in_sitting", [27]]);
+    assert.deepEqual([r.status, r.body.reason], [400, "lowering_retired"]);
     assert.equal(itemsHash(m), before);
   });
 
@@ -224,20 +220,21 @@ try {
     assert.deepEqual([C.checkBeforeText(bind), bind.after_last], ["Before Row 456:", false]);
   });
 
-  await test("FR4 6 renumber edges in SQL (Fable R3) match the TS mirror: rnd / RND / Round N:, a leading range as a whole, numbers later in the text left alone", async () => {
+  // 083: lowering never renumbers now, so 074's renumbering of row words never runs: the only path that changes a row's
+  // words is the previewed, undoable Check round labels… (craft_relabel).
+  await test("FR4 6 renumber edges (083): the lowering that renumbered rnd / RND / Round N: / ranges is refused lowering_retired; every row's words stay exactly as written", async () => {
     const rows = [
       [1, "Rnd 1 · rib", "rib"], [2, "Rnd 2 (est.) · rib", "rib"], [3, "Rnd 3 (est.) · rib", "rib"],
       [4, "Rnd 4–6 · knit", "st"], [5, "Round 5: knit, as Rnd 4", "st"], [6, "rnd 6 · knit", "st"], [7, "RND 7 · knit", "st"], [8, "Rnd  8 - k2tog (see Rnd 3)", "st"], [9, "K to end (Rnd 9)", "st"],
     ];
     const m = seedMitten(a.id, { castOnDone: true, cuffDone: 1, active: "cuff", cuffRows: rows });
+    const before = cuffText(m);
     const r = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 7, expected_total: 9 });
-    assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300));
-    assert.deepEqual(r.body.result.dropped, [2, 3]);
-    assert.equal(cuffText(m), "1=Rnd 1 · rib/rib/true | 2=Rnd 2–4 · knit/st/false | 3=Round 3: knit, as Rnd 4/st/false | 4=rnd 4 · knit/st/false | 5=RND 5 · knit/st/false | 6=Rnd  6 - k2tog (see Rnd 3)/st/false | 7=K to end (Rnd 9)/st/false");
-    for (const [from, text] of rows.filter(([row]) => row >= 4)) {
-      const now = psql(`SELECT text FROM task_checklist_items WHERE id='${m.items[`cuff:${from}`]}';`);
-      assert.equal(now, A.renumberRowText(text, from - 2), `row ${from}`);
-    }
+    assert.deepEqual([r.status, r.body.reason], [400, "lowering_retired"]);
+    const d = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: m.cuff, p_total: 7, p_expected_total: 9 });
+    assert.deepEqual([d.error, d.data?.status, d.data?.reason], [null, "refused", "lowering_retired"]);
+    assert.equal(cuffText(m), before);
+    assert.equal(before, "1=Rnd 1 · rib/rib/true | 2=Rnd 2 (est.) · rib/rib/false | 3=Rnd 3 (est.) · rib/rib/false | 4=Rnd 4–6 · knit/st/false | 5=Round 5: knit, as Rnd 4/st/false | 6=rnd 6 · knit/st/false | 7=RND 7 · knit/st/false | 8=Rnd  8 - k2tog (see Rnd 3)/st/false | 9=K to end (Rnd 9)/st/false");
   });
 
   await test("FR4 2 passed checks don't nag: Fix count past the gusset check leaves it an earlier step (not a card); Row done with Not yet at a current-row check ticks the row and leaves the check unticked, now an earlier step; Mark all done ticks them all", async () => {

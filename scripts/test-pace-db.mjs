@@ -63,6 +63,10 @@ const CRAFT_E3_ROLLBACK = readFileSync(new URL("../supabase/rollbacks/076_craft_
 const CRAFT_S4_MIGRATION = `${readFileSync(new URL("../supabase/migrations/075_craft_reset.sql", import.meta.url), "utf8")}\n${CRAFT_E3_MIGRATION}`;
 const CRAFT_S4_ROLLBACK = `${CRAFT_E3_ROLLBACK}\n${readFileSync(new URL("../supabase/rollbacks/075_craft_reset.down.sql", import.meta.url), "utf8")}`;
 let craftS4WasRemoved = false;
+// Craft interim (083) sits on 071–075 and replaces 074's craft_set_total: removed before them, restored last.
+const CRAFT_083_MIGRATION = readFileSync(new URL("../supabase/migrations/083_craft_interim.sql", import.meta.url), "utf8");
+const CRAFT_083_ROLLBACK = readFileSync(new URL("../supabase/rollbacks/083_craft_interim.down.sql", import.meta.url), "utf8");
+let craft083WasRemoved = false;
 // S3 FR1 (Fable 4): PACE_TEST_ON_074=1 runs every test on 074's work_session_create / work_session_update
 // bodies and its work_session_items.in_progress column (the "074 layer"), laid over each 059 apply, since
 // the craft schema that 074 sits on is rolled back for this suite. Without it the suite runs on 059's bodies.
@@ -330,6 +334,10 @@ function psqlConnection(label) {
 try {
   craftWasPresent = psql("SELECT to_regclass('public.craft_projects') IS NOT NULL;") === "t";
   if (craftWasPresent) {
+    if (psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)') IS NOT NULL;") === "t") {
+      psql(CRAFT_083_ROLLBACK);
+      craft083WasRemoved = true;
+    }
     if (psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t") {
       psql(CRAFT_S4_ROLLBACK);
       craftS4WasRemoved = true;
@@ -1227,6 +1235,10 @@ try {
     if (craftS4WasRemoved) {
       psql(CRAFT_S4_MIGRATION);
       craftS4WasRemoved = false;
+    }
+    if (craft083WasRemoved) {
+      psql(CRAFT_083_MIGRATION);
+      craft083WasRemoved = false;
     }
   });
   globalThis.fetch = realFetch;

@@ -25,6 +25,12 @@ const up076 = readFileSync(new URL("../supabase/migrations/076_craft_add_sitting
 const down076 = readFileSync(new URL("../supabase/rollbacks/076_craft_add_sitting_rows.down.sql", import.meta.url), "utf8").replace("DROP FUNCTION ", "DROP FUNCTION IF EXISTS ");
 const up075 = `${readFileSync(new URL("../supabase/migrations/075_craft_reset.sql", import.meta.url), "utf8")}\n${up076}`;
 const down075 = `${down076}\n${readFileSync(new URL("../supabase/rollbacks/075_craft_reset.down.sql", import.meta.url), "utf8")}`;
+// Craft interim (083) replaces 074's craft_set_total and sits on 071–075: it comes off before any 07x rollback here and
+// goes back after the last re-apply (its rollback keeps the stored changes; re-applying moves them back), so the
+// suites after this one run on 083 as shipped.
+const up083 = readFileSync(new URL("../supabase/migrations/083_craft_interim.sql", import.meta.url), "utf8");
+const down083 = readFileSync(new URL("../supabase/rollbacks/083_craft_interim.down.sql", import.meta.url), "utf8");
+const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)') IS NOT NULL;") === "t";
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 function connection(label) {
   const child = spawn("docker", ["exec", "-i", container, "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"]);
@@ -658,17 +664,19 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) VALUES ('$
       assert.equal(psql(`SELECT count(*) FROM craft_notes WHERE part_id='${part}' AND text='note in flight';`), "1");
     } finally { await holder.end(); }
   });
-  await test("FR3: Change total on a 'label' part (dropping an (est.) row renumbers the rest, labels with them; a raise adds labelled rows) keeps 'label'", async () => {
+  // 083 (Craft interim fix): lowering is retired, so the old "drop an (est.) row and renumber the labels" case is now
+  // refused lowering_retired with every row's words and 'label' unchanged; a raise still adds labelled rows.
+  await test("FR3: Change total on a 'label' part (083: lowering refused lowering_retired, words and 'label' unchanged; a raise adds labelled rows) keeps 'label'", async () => {
     const c = await user();
     const p = seed(c, { project: { name: "Fake Total", tags: ["knitting"] }, sections: [{ key: "s", name: "1. Body" }], tasks: [
       { key: "t", section: "s", title: "Rows 1–5", unit_count: null, work_type: null, created: 0, items: ["Row 1 · k", "Row 2 (est.) · k", "Row 3 · k", "Row 4 · k", "Row 5 · k"] }] });
     assert.equal((await create(c, p.projectId)).status, 201);
     const part = psql(`SELECT id FROM craft_parts WHERE project_id='${p.projectId}';`);
     const lower = JSON.parse(psql(`SELECT craft_set_total('${c.id}','${part}',4,5);`));
-    assert.equal(lower.status, "ok", JSON.stringify(lower));
-    assert.equal(psql(`SELECT string_agg(craft_row || '=' || text, ',' ORDER BY craft_row) FROM task_checklist_items WHERE craft_part_id='${part}';`), "1=Row 1 · k,2=Row 2 · k,3=Row 3 · k,4=Row 4 · k");
-    assert.equal(psql(`SELECT row_numbering FROM craft_parts WHERE id='${part}';`), "label", "the +1000000 step never trips it: the check runs on the rows as committed");
-    const raise = JSON.parse(psql(`SELECT craft_set_total('${c.id}','${part}',6,4,'k',NULL,NULL);`));
+    assert.deepEqual([lower.status, lower.reason, lower.total], ["refused", "lowering_retired", 5], JSON.stringify(lower));
+    assert.equal(psql(`SELECT string_agg(craft_row || '=' || text, ',' ORDER BY craft_row) FROM task_checklist_items WHERE craft_part_id='${part}';`), "1=Row 1 · k,2=Row 2 (est.) · k,3=Row 3 · k,4=Row 4 · k,5=Row 5 · k");
+    assert.equal(psql(`SELECT row_numbering FROM craft_parts WHERE id='${part}';`), "label");
+    const raise = JSON.parse(psql(`SELECT craft_set_total('${c.id}','${part}',6,5,'k',NULL,NULL);`));
     assert.equal(raise.status, "ok", JSON.stringify(raise));
     assert.equal(psql(`SELECT count(*) || ':' || (SELECT row_numbering FROM craft_parts WHERE id='${part}') FROM task_checklist_items WHERE craft_part_id='${part}';`), "6:label");
   });
@@ -753,6 +761,8 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) VALUES ('$
     const sigs = ["craft_setup_fingerprint(uuid,uuid)", "craft_setup_plan(uuid,uuid)", "craft_setup_project(uuid,uuid,jsonb,text)"];
     const data = () => psql("SELECT count(*) FROM craft_parts; SELECT count(*) FROM task_checklist_items WHERE unit_count IS NOT NULL; SELECT count(*) FROM craft_sitting_details;");
     const kept = data();
+    const had083 = has083();
+    if (had083) psql(down083);
     psql(down075);
     const at074 = sigs.map(fn);
     for (const gone of ["craft_reset_project(uuid,uuid,jsonb,text)", "craft_plan_core(uuid,uuid,boolean)", "delete_task_checked(uuid,uuid,boolean)", "checklist_insert_items(uuid,uuid,jsonb,uuid,boolean)", "craft_checklist_heal()", "craft_checklist_numbering_check()"]) {
@@ -769,6 +779,7 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) VALUES ('$
     assert.deepEqual(sigs.map(fn), at074, "the same as a fresh 073 + 074");
     psql(up075);
     assert.ok(has075());
+    if (had083) psql(up083);
     assert.equal(psql("SELECT has_function_privilege('authenticated','craft_reset_project(uuid,uuid,jsonb,text)','EXECUTE') AND NOT has_function_privilege('anon','craft_reset_project(uuid,uuid,jsonb,text)','EXECUTE');"), "t");
     await waitForRpc(true);
   });

@@ -145,43 +145,24 @@ await test("FR4 1 the raise's line names where the rows go when a step follows t
   assert.deepEqual(C.trailingStepsOf(C.buildCraftView(mittenOneNow({ checkDone: true })), "cuff"), [], "a ticked step isn't asked about");
 });
 
-// ── 1. Take back rows a raise added ─────────────────────────────────────────────
-await test("FR4 1 take back (Fable R13): after the wrong raise the usual lowering 27 → 24 refuses (22–24 ticked); the take-back drops Rnd 25–27 whatever their text, named first", () => {
+// ── 1. Take back rows a raise added (retired by 083) ────────────────────────────
+// 083 (Craft interim fix): Change total only adds; the take-back and the usual lowering are gone from the sheet, the
+// route and craft_set_total. The R13 case (a wrong raise to 27, lower to 24) is now refused "lowering_retired".
+await test("FR4 1 take back (Fable R13) after the wrong raise, 27 → 24 (083: refused lowering_retired; the take-back helpers are gone)", () => {
   const view = C.buildCraftView(mittenOneWrongRaise());
   const rows = C.partRowsOf(view, "cuff");
-  assert.deepEqual(A.setTotalPlan(rows, 27, 24), { kind: "refused", total: 24, reason: "ticked", rows: [22, 23, 24] });
-  const plan = A.takeBackPlan(rows, 27, 24);
-  assert.deepEqual(plan, { kind: "remove", total: 24, remove: [25, 26, 27], moves: [] });
-  assert.equal(A.takeBackRowsText("round", rows, plan.remove), "pattern rounds 25–27 · k1, p1 rib");
-  // Never a ticked row or one in a sitting.
-  assert.deepEqual(A.takeBackPlan(rows.map((s) => (s.row === 26 ? { ...s, done: true } : s)), 27, 24), { kind: "refused", total: 24, reason: "ticked", rows: [26], remove: [25, 26, 27] });
-  assert.deepEqual(A.takeBackPlan(rows.map((s) => (s.row === 27 ? { ...s, in_progress: true } : s)), 27, 24), { kind: "refused", total: 24, reason: "in_sitting", rows: [27], remove: [25, 26, 27] });
-  // Not offered when it is what the usual lowering does (the scarf's blank tail) or for a raise.
-  const s = C.partRowsOf(C.buildCraftView(scarf({ n: 519, done: 300 })), "scarf");
-  assert.equal(A.takeBackPlan(s, 519, 455), null);
-  assert.equal(A.takeBackPlan(rows, 27, 30), null);
-  assert.equal(A.takeBackRowsText("round", [{ row: 5, text: "Rnd 5 · a" }, { row: 6, text: "Rnd 6 · b" }], [5, 6]), "pattern rounds 5 · a and 6 · b");
+  assert.deepEqual(A.setTotalPlan(rows, 27, 24), { kind: "refused", total: 24, reason: "lowering_retired", rows: [] });
+  for (const gone of ["takeBackPlan", "takeBackRowsText", "takeBackRefusalText", "lowestTotalPlan", "lowerRefusal"]) assert.equal(typeof A[gone], "undefined", gone);
 });
-await test("FR4 1 take-back sheet: the refusal, then \"Remove the last 3 rounds instead (Rnd 25–27)…\"; the second, explicit question \"Also remove pattern rounds 25–27 · k1, p1 rib?\" with Keep them / Yes, remove them; the body says take_back", () => {
+await test("FR4 1 take-back sheet (083: gone; a lower start is lifted to the total, no \"Remove the last … instead\", no second question, the body never says take_back)", () => {
   const view = C.buildCraftView(mittenOneWrongRaise());
   const cuff = view.active_part;
   const html = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: cuff, send, initial: { total: 24 } }));
-  // FR5: the refusal names what is ticked and never says to undo knitted rounds.
-  assert.match(html, /<p class="craft-sheet-warn">Can&#x27;t remove rounds 22–24: they are ticked; no unticked \(est\.\) rounds are left to drop\.<\/p>/);
-  assert.match(html, />Remove the last 3 rounds instead \(Rnd 25–27\)…<\/button>/);
-  assert.match(html, /<button type="submit"[^>]*disabled=""[^>]*>Save total<\/button>/, "the usual Save can't do it");
-  const ask = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: cuff, send, initial: { total: 24, takeBack: true } }));
-  assert.match(ask, /<p class="craft-check-q">Also remove pattern rounds 25–27 · k1, p1 rib\?<\/p>/);
-  assert.match(ask, /A raise added them; they are unticked and in no sitting\. Their pattern text goes with them\. New total 24\./);
-  assert.match(ask, />Keep them<\/button>[\s\S]*<button type="submit"[^>]*>Yes, remove them<\/button>/);
+  assert.match(html, /<input id="craft-total" type="number"[^>]*min="27"[^>]*value="27"/);
+  assert.doesNotMatch(html, /instead|Also remove|Keep them|Yes, remove them|Can&#x27;t remove/);
+  assert.match(html, /<button type="submit"[^>]*disabled=""[^>]*>Save total<\/button>/);
   const src = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
-  assert.match(src, /void save\(asking \? "take_back" : null\);/);
-  assert.match(src, /\.\.\.\(how \? \{ how \} : \{\}\) \}\);/);
-  // The usual lowering stays the default: Mitten 2 at round 25 lowering to 27 drops the (est.) rounds; the take-back is only offered beside it.
-  const v2 = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 24, active: "cuff" }));
-  const two = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view: v2, part: v2.active_part, send, initial: { total: 27 } }));
-  assert.match(two, /<p class="craft-sheet-preview">Drops Rnd 25–28 \(est\.\)\. Rnd 29–31 · knit \(US 7\) become Rnd 25–27\. New total 27\.<\/p>/);
-  assert.doesNotMatch(two, /Also remove/);
+  assert.doesNotMatch(src, /take_back|takeBack/);
 });
 
 // ── 2. Passed checks don't nag ──────────────────────────────────────────────────
@@ -236,11 +217,9 @@ await test("FR4 3 Change total opens on the current total everywhere, before the
     assert.match(html, /Same as now\./);
     assert.match(html, /<button type="submit"[^>]*disabled=""[^>]*>Save total<\/button>/);
   }
-  // The "(est.)" mode, once picked, waits for the stepper too.
+  // 083: the "(est.)" mode is gone with the lowering.
   const view = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 9, active: "cuff" }));
-  const est = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: view.active_part, send, initial: { mode: "est" } }));
-  assert.match(est, /<label for="craft-total-est">Last \(est\.\) round needed<span>total 31<\/span><\/label>/);
-  assert.match(est, /Same as now\./);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: view.active_part, send })), /Last \(est\.\) round needed/);
 });
 
 // ── 4. Check order and the step after the last row ─────────────────────────────
@@ -287,16 +266,10 @@ await test("FR4 5 (Fable R4/R17) the reply carries the screen part's rows once (
 });
 
 // ── 6. Renumber edges ────────────────────────────────────────────────────────────
-await test("FR4 6 renumbering (Fable R3): any case (rnd / Rnd / RND, row, round), a leading range as a whole, numbers later in the text left alone (TS mirror of 074)", () => {
-  assert.equal(A.renumberRowText("rnd 6 · knit", 5), "rnd 5 · knit");
-  assert.equal(A.renumberRowText("RND 6 · knit", 5), "RND 5 · knit");
-  assert.equal(A.renumberRowText("row 12: purl", 9), "row 9: purl");
-  assert.equal(A.renumberRowText("Round 5: knit, as Rnd 4", 4), "Round 4: knit, as Rnd 4");
-  assert.equal(A.renumberRowText("Rnd 4–6 · knit", 3), "Rnd 3–5 · knit");
-  assert.equal(A.renumberRowText("Rnd 4-6 · knit", 3), "Rnd 3-5 · knit");
-  assert.equal(A.renumberRowText("Rnd  8 - k2tog (see Rnd 3)", 6), "Rnd  6 - k2tog (see Rnd 3)");
-  assert.equal(A.renumberRowText("K to end (Rnd 9)", 7), "K to end (Rnd 9)");
-  assert.equal(A.renumberRowText("Rnd 7 (EST.) · maybe", 5), "Rnd 5 (EST.) · maybe");
+// 083: nothing in the app renumbers row words any more (the TS mirror of 074's renumbering is gone); the only word
+// change left is the previewed, undoable label check (craft_relabel, digits only, test-craft-interim-db.mjs S6b/S6c).
+await test("FR4 6 renumbering (083: the TS renumber mirror is gone); labels and descriptions are still read in any case and with a leading range", () => {
+  assert.equal(typeof A.renumberRowText, "undefined");
   assert.equal(A.rowLabelOf([{ text: "rnd 1 · rib" }], "round"), "rnd");
   assert.equal(A.rowDescription("Rnd 4–6 · knit"), "knit");
   assert.equal(A.rowDescription("rnd 6 · knit"), "knit");

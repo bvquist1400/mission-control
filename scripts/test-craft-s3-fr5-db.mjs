@@ -46,7 +46,7 @@ const totalRoute = await import("../src/app/api/craft/[projectId]/total/route.ts
 const checkRoute = await import("../src/app/api/craft/[projectId]/check/route.ts");
 const detailRoute = await import("../src/app/api/craft/[projectId]/route.ts");
 const A = await import("../src/lib/craft/actions.ts");
-const C = await import("../src/lib/craft.ts");
+// (083: the take-back tests that read the view rows via craft.ts are retired.)
 
 const lit = (t) => `$lit$${t}$lit$`;
 const ctx = (projectId) => ({ params: Promise.resolve({ projectId }) });
@@ -139,76 +139,40 @@ try {
   a = await user();
   process.env.MISSION_CONTROL_USER_ID = a.id;
 
-  await test("FR5 1 Mitten 2 at total 27: no take-back is offered by the view, a take_back call is refused not_raised (route and direct), and Rnd 29–31 · knit (US 7) survive; the usual lowering renumbers them to 25–27", async () => {
+  // 083 (Craft interim fix): Change total only adds. FR5's take-back (not_raised / ticked refusals, the raised-row marks
+  // it planned from) and its lowering refusal texts are retired: every lowering, take_back or not, ticked or not, is
+  // refused lowering_retired at the route (400, before the database) and in craft_set_total, and nothing changes.
+  await test("FR5 1 Mitten 2 at total 27 and 24 (083): take_back and the usual lowering are refused lowering_retired (route, direct, service role); Rnd 29–31 · knit (US 7) stay as they are", async () => {
     const m = mittenTwo(a.id);
-    const v = await getView(a, m.projectId);
-    const rows = C.partRowsOf(v, m.cuff);
-    assert.deepEqual(rows.filter((s) => s.raised), [], "every round came with the set-up");
-    assert.equal(A.takeBackPlan(rows, 31, 27), null);
-    const knit = knitIds(m), before = itemsHash(m);
-    const r = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 31, how: "take_back" });
-    assert.deepEqual([r.status, r.body.reason, r.body.result.rows, r.body.result.above], [409, "not_raised", [28, 29, 30, 31], [28, 29, 30, 31]]);
-    assert.equal(r.body.error, "Can't take back rounds 28–31: rounds 28–31 weren't added by a raise or are (est.). Only rounds a raise added can be taken back; (est.) rounds go with the usual lowering.");
-    const direct = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: m.cuff, p_total: 27, p_expected_total: 31, p_how: "take_back" });
-    assert.deepEqual([direct.error, direct.data?.status, direct.data?.reason], [null, "refused", "not_raised"]);
-    assert.equal(itemsHash(m), before, "nothing changed");
-    const usual = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 31 });
-    assert.equal(usual.status, 200, JSON.stringify(usual.body).slice(0, 300));
-    assert.equal(knitIds(m), knit, "the same three items");
-    assert.equal(cuffText(m).split(" | ").slice(24).join(" | "), "25=Rnd 25 · knit (US 7)/stockinette/false | 26=Rnd 26 · knit (US 7)/stockinette/false | 27=Rnd 27 · knit (US 7)/stockinette/false");
-  });
-
-  await test("FR5 1 Mitten 2 at total 24: take_back refused not_raised (route and direct; Rnd 29–31 survive); the usual lowering's refusal says \"Can't remove rounds 22–24: they are ticked; drop only (est.) rounds 25–28 → total 27.\" and that total saves", async () => {
-    const m = mittenTwo(a.id);
-    const rows = C.partRowsOf(await getView(a, m.projectId), m.cuff);
-    assert.equal(A.takeBackPlan(rows, 31, 24), null);
-    assert.equal(A.lowerRefusal("round", rows, 31, 24).suggest, 27);
-    const knit = knitIds(m), before = itemsHash(m);
-    const r = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 31, how: "take_back" });
-    assert.deepEqual([r.status, r.body.reason, r.body.result.rows], [409, "not_raised", [25, 26, 27, 28, 29, 30, 31]]);
-    const direct = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: m.cuff, p_total: 24, p_expected_total: 31, p_how: "take_back" });
-    assert.deepEqual([direct.data?.status, direct.data?.reason], ["refused", "not_raised"]);
-    const usual = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 31 });
-    assert.deepEqual([usual.status, usual.body.reason, usual.body.error], [409, "ticked", "Can't remove rounds 22–24: they are ticked; drop only (est.) rounds 25–28 → total 27."]);
+    const knit = knitIds(m), before = itemsHash(m), text = cuffText(m);
+    for (const total of [27, 24]) for (const how of [undefined, "take_back"]) {
+      const r = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total, expected_total: 31, ...(how ? { how } : {}) });
+      assert.deepEqual([r.status, r.body.reason, r.body.error], [400, "lowering_retired", "Change total only adds now. To finish a stretch early, use Mark reached on the measuring step."], `${total} ${how}`);
+      const direct = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: m.cuff, p_total: total, p_expected_total: 31, p_how: how ?? null });
+      assert.deepEqual([direct.error, direct.data?.status, direct.data?.reason], [null, "refused", "lowering_retired"]);
+    }
+    assert.equal(psql(`SELECT craft_set_total('${a.id}','${m.cuff}',24,31,NULL,NULL,'take_back')->>'reason';`), "lowering_retired", "a service-role caller too");
     assert.equal(itemsHash(m), before, "nothing changed");
     assert.equal(knitIds(m), knit);
-    // A service-role caller (the API path) is held to the same rule.
-    const svc = psql(`SELECT craft_set_total('${a.id}','${m.cuff}',24,31,NULL,NULL,'take_back')->>'reason';`);
-    assert.equal(svc, "not_raised");
-    const use = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 31 });
-    assert.equal(use.status, 200);
-    assert.equal(knitIds(m), knit, "Rnd 29–31 kept (now 25–27)");
+    assert.equal(cuffText(m), text);
+    assert.equal(typeof A.takeBackPlan, "undefined");
+    assert.equal(typeof A.lowerRefusal, "undefined");
   });
 
-  await test("FR5 1 R13's wrong raise still takes back: Mitten 1 raised 24 → 27 by mistake (k1, p1 rib), the view marks 25–27 raised, take_back drops exactly them, then the right raise", async () => {
+  await test("FR5 1/2 R13's wrong raise (083): Mitten 1 raised 24 → 27 by mistake, then Round 25 ticked: take_back and the usual lowering are refused lowering_retired, never \"Undo\" rounds 22–24; nothing changes", async () => {
     const m = mittenOne(a.id);
-    const before = itemsHash(m);
     const wrong = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 24, text: "k1, p1 rib", work_type: "rib", how: "after_steps" });
     assert.equal(wrong.status, 200);
-    const rows = C.partRowsOf(wrong.body.view, m.cuff);
-    assert.deepEqual(rows.filter((s) => s.raised).map((s) => s.row), [25, 26, 27]);
-    assert.equal(psql(`SELECT bool_and(i.created_at > p.created_at) FROM task_checklist_items i JOIN craft_parts p ON p.id = i.craft_part_id WHERE i.craft_part_id='${m.cuff}' AND i.craft_row > 24;`), "t");
-    assert.deepEqual(A.takeBackPlan(rows, 27, 24), { kind: "remove", total: 24, remove: [25, 26, 27], moves: [] });
-    const back = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 27, how: "take_back" });
-    assert.equal(back.status, 200, JSON.stringify(back.body).slice(0, 300));
-    assert.deepEqual(back.body.result.dropped, [25, 26, 27]);
+    let before = itemsHash(m);
+    let back = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 27, how: "take_back" });
+    assert.deepEqual([back.status, back.body.reason], [400, "lowering_retired"]);
     assert.equal(itemsHash(m), before);
-    const right = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 24, text: "knit (US 7)", work_type: "stockinette", how: "after_steps" });
-    assert.equal(right.status, 200);
-    assert.equal(right.body.view.next_rows[0].text, "Rnd 25 · knit (US 7)");
-  });
-
-  await test("FR5 2 after the wrong raise with Rnd 25 ticked: take_back is refused naming round 25; the usual lowering to 24 says the same (\"Can't take back rounds 25–27, added by a raise: round 25 is ticked.\"), never \"Undo\" rounds 22–24", async () => {
-    const m = mittenOne(a.id);
-    const wrong = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 24, text: "k1, p1 rib", work_type: "rib", how: "after_steps" });
-    assert.equal(wrong.status, 200);
     const row = await post(rowRoute, a, m.projectId, "row", { part_id: m.cuff, mode: "done", expected_row: 25 });
     assert.equal(row.status, 200);
-    const before = itemsHash(m);
-    const back = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 27, how: "take_back" });
-    assert.deepEqual([back.status, back.body.reason, back.body.result.rows, back.body.error], [409, "ticked", [25], "Can't take back rounds 25–27, added by a raise: round 25 is ticked."]);
+    before = itemsHash(m);
+    back = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 27, how: "take_back" });
     const usual = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 24, expected_total: 27 });
-    assert.deepEqual([usual.status, usual.body.error], [409, "Can't take back rounds 25–27, added by a raise: round 25 is ticked."]);
+    assert.deepEqual([back.body.reason, usual.body.reason], ["lowering_retired", "lowering_retired"]);
     assert.doesNotMatch(usual.body.error, /22–24|Undo/);
     assert.equal(itemsHash(m), before);
   });

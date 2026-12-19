@@ -120,9 +120,10 @@ await test("Log sitting body: in_progress follows the toggle; a quarter is alway
   assert.doesNotMatch(sheets, /once the next update ships/);
   assert.match(sheets, /Partway through \{word\} \{partRow\}/);
 });
-await test("Change total refuses to remove a row in progress in a sitting (074 counts it as in the sitting)", () => {
+// 083: lowering is retired, so a lower total is refused before any row is looked at (in progress or not).
+await test("Change total refuses to remove a row in progress in a sitting (083: every lowering is refused, lowering_retired)", () => {
   const s = states(10, 6).map((r) => (r.row === 10 ? { ...r, in_progress: true } : r));
-  assert.deepEqual(A.setTotalPlan(s, 10, 8), { kind: "refused", total: 8, reason: "in_sitting", rows: [10] });
+  assert.deepEqual(A.setTotalPlan(s, 10, 8), { kind: "refused", total: 8, reason: "lowering_retired", rows: [] });
 });
 
 // ── F3: the rows actually saved ───────────────────────────────────────────────

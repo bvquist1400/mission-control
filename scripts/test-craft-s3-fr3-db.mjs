@@ -153,61 +153,54 @@ try {
     assert.equal(psql("SELECT has_function_privilege('authenticated', 'craft_timer(uuid,text,uuid,uuid,integer,integer,boolean)', 'EXECUTE');"), "t");
   });
 
-  await test("Mitten 2 lowered to 27: drops Rnd 25–28 (est.), Rnd 29–31 become Rnd 25–27 (text, type, units, tick and sitting links kept); segments, notes, frogs, sitting details, the timer and the quarter move with them; the check now comes before Round 25", async () => {
+  // 083 (Craft interim fix): Change total only adds. FR3's lowering (drop (est.) rows, renumber the rows after them and
+  // move segments, notes, frogs, details, the timer and the quarter with them) is retired at the route and in
+  // craft_set_total; each old case is now refused lowering_retired and nothing at all moves.
+  await test("Mitten 2 lowered to 27 (083: refused lowering_retired at the route and in craft_set_total; rows, links, segments, notes, frogs, details, timer and quarter unchanged)", async () => {
     const m = seedMitten(a.id, { castOnDone: true, cuffDone: 24, active: "cuff" });
-    const old = { r29: m.items["cuff:29"], r30: m.items["cuff:30"], r31: m.items["cuff:31"], r26: m.items["cuff:26"] };
-    // Round 31 ticked ahead and finished in a sitting; round 30 linked in progress there; details, notes, a frog, the timer, a quarter.
+    const old = { r30: m.items["cuff:30"], r31: m.items["cuff:31"] };
     psql(`UPDATE task_checklist_items SET is_done = true WHERE id='${old.r31}';`);
     const sid = psql(`SELECT (work_session_create('${a.id}', jsonb_build_object('project_id','${m.projectId}','session_date','2026-11-11','minutes',20,'in_progress_item_ids', jsonb_build_array('${old.r30}')), ARRAY['${old.r31}']::uuid[], false))->>'session_id';`);
     psql(`INSERT INTO craft_sitting_details (session_id, user_id, part_id, from_row, to_row, in_progress_row) VALUES ('${sid}','${a.id}','${m.cuff}',30,31,30);
-      INSERT INTO craft_notes (user_id, project_id, part_id, row, text) VALUES ('${a.id}','${m.projectId}','${m.cuff}',30,'note on 30'), ('${a.id}','${m.projectId}','${m.cuff}',26,'note on 26'), ('${a.id}','${m.projectId}','${m.cuff}',12,'note on 12');
+      INSERT INTO craft_notes (user_id, project_id, part_id, row, text) VALUES ('${a.id}','${m.projectId}','${m.cuff}',30,'note on 30'), ('${a.id}','${m.projectId}','${m.cuff}',26,'note on 26');
       INSERT INTO craft_frogs (user_id, part_id, from_row, to_row, idempotency_key) VALUES ('${a.id}','${m.cuff}',29,30,'fr3-frog');
       INSERT INTO craft_timers (user_id, project_id, part_id, sitting_started_at, running_since, start_row, version) VALUES ('${a.id}','${m.projectId}','${m.cuff}', now(), now(), 30, 4);
       UPDATE craft_parts SET quarter = 2, quarter_row = 30 WHERE id='${m.cuff}';`);
-    const plan = A.setTotalPlan(rowStates(m.cuff), 31, 27);
-    assert.equal(A.renumberText("round", rowStates(m.cuff), plan), "Drops Rnd 25–28 (est.). Rnd 29–31 · knit (US 7) become Rnd 25–27. New total 27.");
+    const everything = () => psql(`SELECT md5(concat_ws('|',
+      (SELECT string_agg(to_jsonb(i)::text, ',' ORDER BY i.id) FROM task_checklist_items i WHERE i.task_id IN ('${m.cuffTask}','${m.gussetTask}')),
+      (SELECT string_agg(to_jsonb(w)::text, ',' ORDER BY w.checklist_item_id) FROM work_session_items w WHERE w.session_id='${sid}'),
+      (SELECT string_agg(to_jsonb(s)::text, ',' ORDER BY s.id) FROM craft_segments s WHERE s.part_id='${m.cuff}'),
+      (SELECT string_agg(to_jsonb(n)::text, ',' ORDER BY n.id) FROM craft_notes n WHERE n.part_id='${m.cuff}'),
+      (SELECT string_agg(to_jsonb(f)::text, ',' ORDER BY f.id) FROM craft_frogs f WHERE f.part_id='${m.cuff}'),
+      (SELECT string_agg(to_jsonb(d)::text, ',') FROM craft_sitting_details d WHERE d.session_id='${sid}'),
+      (SELECT start_row || '/' || version FROM craft_timers WHERE user_id='${a.id}'),
+      (SELECT total_rows || '/' || quarter || '/' || quarter_row FROM craft_parts WHERE id='${m.cuff}')));`);
+    const before = everything();
+    assert.deepEqual(A.setTotalPlan(rowStates(m.cuff), 31, 27), { kind: "refused", total: 27, reason: "lowering_retired", rows: [] });
     const r = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 31 });
-    assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 400));
-    assert.deepEqual([r.body.result.dropped, r.body.result.removed, r.body.result.renumbered, r.body.result.total], [[25, 26, 27, 28], 4, 3, 27]);
-    assert.equal(cuffText(m).split(" | ").slice(23).join(" | "), "24=Rnd 24 (est.) · k1, p1 rib/rib/true | 25=Rnd 25 · knit (US 7)/stockinette/false | 26=Rnd 26 · knit (US 7)/stockinette/false | 27=Rnd 27 · knit (US 7)/stockinette/true");
-    assert.deepEqual([rowOf(old.r29), rowOf(old.r30), rowOf(old.r31), rowOf(old.r26)], ["25", "26", "27", "gone"], "the same items, renumbered; the (est.) rows gone");
-    assert.equal(psql(`SELECT string_agg(trim_scale(unit_count)::text, ',' ORDER BY craft_row) FROM task_checklist_items WHERE craft_part_id='${m.cuff}' AND craft_row >= 25;`), "36,36,36");
-    assert.equal(psql(`SELECT string_agg(checklist_item_id::text || CASE WHEN in_progress THEN '~' ELSE '' END, ',' ORDER BY in_progress) FROM work_session_items WHERE session_id='${sid}';`), `${old.r31},${old.r30}~`, "sitting links kept");
-    assert.equal(psql(`SELECT string_agg(name || ' ' || from_row || '-' || to_row, ', ' ORDER BY sort_order) FROM craft_segments WHERE part_id='${m.cuff}';`), "Mitten · Cuff 1-27, Knit (US 7) 25-27", "the (est.)-only band goes");
-    assert.equal(psql(`SELECT string_agg(text || '@' || coalesce(row::text, '-'), ', ' ORDER BY text) FROM craft_notes WHERE part_id='${m.cuff}';`), "note on 12@12, note on 26@24, note on 30@26");
-    assert.equal(psql(`SELECT from_row || '-' || to_row FROM craft_frogs WHERE idempotency_key='fr3-frog';`), "25-26");
-    assert.equal(psql(`SELECT from_row || '-' || to_row || '/' || in_progress_row FROM craft_sitting_details WHERE session_id='${sid}';`), "26-27/26");
-    assert.equal(psql(`SELECT start_row || '/' || version FROM craft_timers WHERE user_id='${a.id}';`), "26/5", "start row moved, version bumped");
-    assert.equal(psql(`SELECT total_rows || '/' || quarter || '/' || quarter_row FROM craft_parts WHERE id='${m.cuff}';`), "27/2/26");
-    assert.equal(psql(`SELECT sort_order || ':' || is_done FROM task_checklist_items WHERE id='${m.items.check}';`), "29:false", "the check stays where it was");
-    psql(`DELETE FROM craft_timers WHERE user_id='${a.id}';`);
-    const view = await getView(a, m.projectId);
-    assert.equal(view.active_part.current_row, 25);
-    assert.deepEqual(view.due_checks.map((c) => [C.checkBeforeText(c), c.text]), [["Before Round 25:", CHECK]]);
-    assert.equal(view.next_rows[0].text, "Rnd 25 · knit (US 7)");
+    assert.deepEqual([r.status, r.body.reason], [400, "lowering_retired"]);
+    const direct = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: m.cuff, p_total: 27, p_expected_total: 31 });
+    assert.deepEqual([direct.error, direct.data?.status, direct.data?.reason, direct.data?.total], [null, "refused", "lowering_retired", 31]);
+    assert.equal(everything(), before, "nothing dropped, renumbered or moved");
+    assert.equal(cuffText(m).split(" | ").slice(28).join(" | "), "29=Rnd 29 · knit (US 7)/stockinette/false | 30=Rnd 30 · knit (US 7)/stockinette/false | 31=Rnd 31 · knit (US 7)/stockinette/true");
   });
 
-  await test("Lowering refuses, in plain words, a total that would drop a pattern row (not_est), a ticked (est.) row (ticked) or one in a sitting (in_sitting); nothing changes; the TS plan says the same", async () => {
+  await test("Lowering that would drop a pattern row, a ticked (est.) row or one in a sitting (083: all refused lowering_retired, route and direct, S2's 4-argument call too; nothing changes)", async () => {
     const m = seedMitten(a.id, { castOnDone: true, cuffDone: 24, active: "cuff" });
     const before = itemsHash(m);
-    const tooFar = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 20, expected_total: 31 });
-    assert.deepEqual([tooFar.status, tooFar.body.reason, tooFar.body.result.rows, tooFar.body.result.need], [409, "not_est", [22, 23, 24, 25, 26, 27, 28], 11]);
-    // FR5: the route adds the total that can be reached (the ticked 22–24 stay).
-    assert.equal(tooFar.body.error, "Can't drop 11 rounds: only rounds 22–28 are (est.) or blank rounds. Rounds with pattern steps are never dropped. Drop only (est.) rounds 25–28 → total 27.");
-    assert.deepEqual(A.setTotalPlan(rowStates(m.cuff), 31, 20), { kind: "refused", total: 20, reason: "not_est", rows: [22, 23, 24, 25, 26, 27, 28], need: 11 });
-    const ticked = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 25, expected_total: 31 });
-    assert.deepEqual([ticked.status, ticked.body.reason, ticked.body.result.rows], [409, "ticked", [23, 24]]);
-    assert.match(ticked.body.error, /Can't remove rounds 23–24: they are ticked/);
+    for (const total of [20, 25, 27]) {
+      const r = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total, expected_total: 31 });
+      assert.deepEqual([r.status, r.body.reason], [400, "lowering_retired"], `total ${total}`);
+      assert.equal(A.setTotalPlan(rowStates(m.cuff), 31, total).reason, "lowering_retired");
+    }
     psql(`SELECT work_session_create('${a.id}', jsonb_build_object('project_id','${m.projectId}','session_date','2026-11-11','minutes',5,'in_progress_item_ids', jsonb_build_array('${m.items["cuff:27"]}')), '{}'::uuid[], false);`);
-    const linked = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 31 });
-    assert.deepEqual([linked.status, linked.body.reason, linked.body.result.rows], [409, "in_sitting", [27]]);
-    assert.equal(itemsHash(m), before, "nothing dropped or renumbered");
-    assert.equal(psql(`SELECT total_rows FROM craft_parts WHERE id='${m.cuff}';`), "31");
-    // S2's own 4-argument call (the live screen before the app ships) gets the same rule: 24 would need the 7 highest
-    // (est.) rounds, 22–28, and 22–24 are ticked (S2 deleted 25–31 here, Brent's 11/12 incident).
+    assert.equal((await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 31 })).body.reason, "lowering_retired");
+    // S2's own 4-argument call (Brent's 11/12 incident) gets the same answer from 083's craft_set_total.
     const direct = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: m.cuff, p_total: 24, p_expected_total: 31 });
     assert.equal(direct.error, null);
-    assert.deepEqual([direct.data.status, direct.data.reason, direct.data.rows], ["refused", "ticked", [22, 23, 24]]);
+    assert.deepEqual([direct.data.status, direct.data.reason], ["refused", "lowering_retired"]);
+    assert.equal(itemsHash(m), before, "nothing dropped or renumbered");
+    assert.equal(psql(`SELECT total_rows FROM craft_parts WHERE id='${m.cuff}';`), "31");
   });
 
   await test("Raising with text and a work type: Rnd 25–27 \"knit (US 7)\" / stockinette, unticked, after the check, the part's 36 stitches, the segment extended, and the part becomes the screen's part; a bad work type is a 400", async () => {
@@ -354,7 +347,8 @@ try {
     psql(`DELETE FROM craft_timers WHERE user_id='${a.id}';`);
   });
 
-  await test("Lock order: a held renumbering Change total makes Ripped back, a chat sitting create and Row done wait (and the reverse: a held rip-back, chat edit or Row done makes Change total wait); every call finishes, no 40P01", async () => {
+  // 083: lowering is retired, so the held Change total is a raise (31 → 33, same locks as before); nothing renumbers.
+  await test("Lock order: a held Change total (083: a raise) makes Ripped back, a chat sitting create and Row done wait (and the reverse: a held rip-back, chat edit or Row done makes Change total wait); every call finishes, no 40P01", async () => {
     const pairs = [];
     const run = async (holdSql, waitSql, waitMarker, label) => {
       const one = connection(`hold-${label}`), two = connection(`wait-${label}`);
@@ -379,19 +373,19 @@ try {
       const sid = psql(`SELECT (work_session_create('${a.id}', jsonb_build_object('project_id','${m.projectId}','session_date','2026-11-11','minutes',20), ARRAY['${m.items["cuff:23"]}','${m.items["cuff:24"]}']::uuid[], false))->>'session_id';`);
       return { m, sid };
     };
-    const lower = (m) => `SELECT 'st:' || ((craft_set_total('${a.id}','${m.cuff}',27,31))->>'status')`;
+    const lower = (m) => `SELECT 'st:' || ((craft_set_total('${a.id}','${m.cuff}',33,31))->>'status')`;
     const frog = (m) => `SELECT 'fr:' || ((craft_frog('${a.id}','${m.cuff}',25,23,24,NULL,'{}','${randomUUID()}'))->>'status')`;
     let f = fresh();
     let out = await run(lower(f.m), frog(f.m), "fr:", "total-then-frog");
     assert.match(out, /fr:ok/);
-    assert.equal(rowOf(f.m.items["cuff:29"]), "25");
+    assert.equal(rowOf(f.m.items["cuff:29"]), "29", "083: nothing renumbers");
     f = fresh();
     out = await run(frog(f.m), lower(f.m), "st:", "frog-then-total");
     assert.match(out, /st:ok/);
     f = fresh();
     out = await run(lower(f.m), `SELECT 'ws:' || ((work_session_create('${a.id}', jsonb_build_object('project_id','${f.m.projectId}','session_date','${today()}','minutes',5), ARRAY['${f.m.items["cuff:30"]}']::uuid[], false))->>'session_id')`, "ws:", "total-then-chat-create");
     assert.match(out, /ws:[0-9a-f-]{36}/);
-    assert.equal(rowOf(f.m.items["cuff:30"]), "26", "the chat sitting links the renumbered row");
+    assert.equal(rowOf(f.m.items["cuff:30"]), "30", "083: the chat sitting links the row as it was");
     f = fresh();
     // A chat edit that re-links the sitting's rows (session first, then the rows' tasks: 059's order).
     out = await run(`SELECT (work_session_update('${a.id}','${f.sid}','{"note":"chat edit"}'::jsonb, ARRAY['${f.m.items["cuff:22"]}','${f.m.items["cuff:23"]}','${f.m.items["cuff:24"]}']::uuid[]))->>'session_id'`, lower(f.m), "st:", "chat-edit-then-total");

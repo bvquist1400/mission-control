@@ -24,6 +24,12 @@ const down076 = readFileSync(new URL("../supabase/rollbacks/076_craft_add_sittin
 const up075 = `${readFileSync(new URL("../supabase/migrations/075_craft_reset.sql", import.meta.url), "utf8")}\n${up076}`;
 const down075 = `${down076}\n${readFileSync(new URL("../supabase/rollbacks/075_craft_reset.down.sql", import.meta.url), "utf8")}`;
 // Craft S4: 075 sits on 074, so it comes off before any 074 rollback and goes back right after 074 is re-applied.
+// Craft interim (083) replaces 074's craft_set_total and sits on 071–075: it comes off before any 07x rollback here and
+// goes back after the last re-apply (its rollback keeps the stored changes; re-applying moves them back), so the
+// suites after this one run on 083 as shipped.
+const up083 = readFileSync(new URL("../supabase/migrations/083_craft_interim.sql", import.meta.url), "utf8");
+const down083 = readFileSync(new URL("../supabase/rollbacks/083_craft_interim.down.sql", import.meta.url), "utf8");
+const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)') IS NOT NULL;") === "t";
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function connection(label) {
@@ -367,13 +373,16 @@ try {
     assert.deepEqual([chatOut.item_ids, chatOut.in_progress_item_ids], [[s.items["Blanket:63"]], []]);
   });
 
-  await test("Change total refuses to remove a row in progress in a sitting (in_sitting); the move guard keeps a task with only an in-progress link in its project (55006)", async () => {
+  await test("Change total refuses to remove a row in progress in a sitting (083: every lowering is refused lowering_retired, before the rows are read); the move guard keeps a task with only an in-progress link in its project (55006)", async () => {
     const s = scarf(a.id, 96), [part] = s.parts;
     psql(`UPDATE task_checklist_items SET craft_part_id = NULL, craft_row = NULL WHERE craft_part_id='${part}' AND craft_row BETWEEN 101 AND 519; UPDATE craft_parts SET total_rows = 100 WHERE id='${part}';`);
     const r = await typed(a, s, part, 96, 98, 97, 10, true);
     assert.equal(links(r.body.result.session_id), "Body:97,Body:98,Body:99~");
     const t = await post(totalRoute, a, s.projectId, "total", { part_id: part, total: 98, expected_total: 100 });
-    assert.deepEqual([t.status, t.body.reason, t.body.result.rows], [409, "in_sitting", [99]]);
+    assert.deepEqual([t.status, t.body.reason], [400, "lowering_retired"]);
+    const direct = await rpc(a, "craft_set_total", { p_user_id: a.id, p_part_id: part, p_total: 98, p_expected_total: 100 });
+    assert.deepEqual([direct.error, direct.data?.status, direct.data?.reason], [null, "refused", "lowering_retired"]);
+    assert.equal(links(r.body.result.session_id), "Body:97,Body:98,Body:99~", "the in-progress link stays");
     // A task whose only link is in progress (a project sitting, no craft rows on it) can't move away.
     const proj = randomUUID(), other = randomUUID(), task = randomUUID(), item = randomUUID();
     psql(`INSERT INTO projects (id, user_id, name) VALUES ('${proj}','${a.id}','Fake A'), ('${other}','${a.id}','Fake B');
@@ -814,14 +823,16 @@ try {
     assert.equal(A.savedSittingText(r.body.result, "row", "Blanket", r.body.view.parts), "Saved rows 61–62, 30 min.");
   });
 
-  await test("F5 (SQL): Change total re-checks the rows under its lock: a row past the new total ticked after the sheet opened refuses the save (409 ticked), nothing removed", async () => {
+  // 083: craft_set_total re-checks the total under its lock; a stale screen asking for a lower total than the part has
+  // now (it showed 400, the part has 519) is refused lowering_retired by the database itself, nothing removed.
+  await test("F5 (SQL): Change total re-checks under its lock (083: a lower total, even from a stale screen that passes the route, is refused lowering_retired in the database; nothing removed)", async () => {
     const s = scarf(a.id, 96), [part] = s.parts;
     const view = await getView(a, s.projectId);
-    assert.equal(A.setTotalPlan(view.row_states, 519, 455).kind, "remove");
-    psql(`UPDATE task_checklist_items SET is_done = true WHERE craft_part_id='${part}' AND craft_row = 500;`);
-    const r = await post(totalRoute, a, s.projectId, "total", { part_id: part, total: 455, expected_total: 519 });
-    assert.deepEqual([r.status, r.body.reason], [409, "ticked"]);
+    assert.equal(A.setTotalPlan(view.row_states, 519, 455).reason, "lowering_retired");
+    const r = await post(totalRoute, a, s.projectId, "total", { part_id: part, total: 455, expected_total: 400 });
+    assert.deepEqual([r.status, r.body.reason], [409, "lowering_retired"]);
     assert.equal(total(part), 519);
+    assert.equal(psql(`SELECT count(*) FROM task_checklist_items WHERE craft_part_id='${part}';`), "519");
   });
 
   // ── 074's rollback ──────────────────────────────────────────────────────
@@ -830,6 +841,8 @@ try {
     const kept = sessions();
     const finished = psql("SELECT count(*) FROM work_session_items WHERE NOT in_progress;");
     assert.notEqual(psql("SELECT count(*) FROM work_session_items WHERE in_progress;"), "0", "there are in-progress links to drop");
+    const had083 = has083();
+    if (had083) psql(down083);
     if (has075()) psql(down075);
     psql(down074);
     psql(down073);
@@ -850,6 +863,7 @@ try {
     assert.equal(psql("SELECT count(*) FROM work_session_items;"), finished, "only the in-progress links went");
     psql(up074);
     psql(up075);
+    if (had083) psql(up083);
     for (const fn of [...NEW_FUNCTIONS, ...REPLACED]) assert.equal(psql(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), "t", fn);
   });
 } finally {

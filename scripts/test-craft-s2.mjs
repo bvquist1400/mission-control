@@ -72,20 +72,19 @@ await test("New row items keep the part's own word: \"Rnd 15 · k1, p1 rib\" →
   const rule = /^(Row|Rnd|Round)[ \t]+([0-9]+)(?![0-9A-Za-z_])/;
   for (const text of ["Rnd 32", "Row 520", "Round 3"]) assert.match(text, rule);
 });
-await test("Change total plan: more adds at the end; fewer removes trailing unticked rows in no sitting; ticked or linked trailing rows refuse; 0 and 2,001 refuse", () => {
+// 083 (Craft interim fix): Change total only adds. Every lowering (fewer rows, ticked or linked trailing rows) is refused
+// "lowering_retired" before anything is looked at; the old remove/ticked/in_sitting answers are gone with the lowering.
+await test("Change total plan: more adds at the end; fewer is refused (083: lowering retired), whatever the trailing rows are; 0 and 2,001 refuse", () => {
   const s = states(519, 96);
   assert.deepEqual(A.setTotalPlan(s, 519, 522), { kind: "add", total: 522, add: [520, 521, 522] });
   assert.deepEqual(A.setTotalPlan(s, 519, 519), { kind: "same", total: 519 });
-  const cut = A.setTotalPlan(s, 519, 455);
-  assert.equal(cut.kind, "remove");
-  assert.equal(cut.remove.length, 64);
-  assert.deepEqual(A.setTotalPlan(s, 519, 90), { kind: "refused", total: 90, reason: "ticked", rows: [91, 92, 93, 94, 95, 96] });
+  assert.deepEqual(A.setTotalPlan(s, 519, 455), { kind: "refused", total: 455, reason: "lowering_retired", rows: [] });
+  assert.deepEqual(A.setTotalPlan(s, 519, 90), { kind: "refused", total: 90, reason: "lowering_retired", rows: [] });
   s[499].linked = true;
-  assert.deepEqual(A.setTotalPlan(s, 519, 455), { kind: "refused", total: 455, reason: "in_sitting", rows: [500] });
+  assert.deepEqual(A.setTotalPlan(s, 519, 455), { kind: "refused", total: 455, reason: "lowering_retired", rows: [] });
   assert.equal(A.setTotalPlan(s, 519, 0).reason, "range");
   assert.equal(A.setTotalPlan(s, 519, 2001).reason, "range");
-  assert.equal(A.setTotalRefusalText("row", { reason: "ticked", rows: [91, 92] }), "Can't remove rows 91–92: they are ticked. Undo them first if that was a mistake.");
-  assert.equal(A.setTotalRefusalText("round", { reason: "in_sitting", rows: [33] }), "Can't remove round 33: it is part of a saved sitting.");
+  assert.equal(A.setTotalRefusalText("row", { reason: "lowering_retired", rows: [] }), "Change total only adds now. To finish a stretch early, use Mark reached on the measuring step.");
 });
 await test("Log sitting defaults: with the timer from its start row, minutes from the clock (capped at 1,440); without, from the first row ticked today that no sitting has, else zero rows", () => {
   const s = states(157, 61);
@@ -389,7 +388,8 @@ await test("Screen: another project's unsaved timer is named on the idle timer c
 await test("Screen: Row done is the big button with the next existing row (gaps skipped); Undo rows…, Fix count… and Note under it; rounds say round", () => {
   const gap = input([part("Cuff", 31, { row_word: "round" })], rows("Cuff", 31, 20).filter((r) => r.craft_row < 22 || r.craft_row > 28).map((r) => ({ ...r, text: `Rnd ${r.craft_row}` })));
   const html = screen(gap);
-  assert.match(html, /<button type="button" class="craft-done"><span>✓ Round done<\/span><small>round 21 → 29<\/small><\/button>/);
+  // 083: counted among the existing rows (22–28 are gone), so round 29 is the 22nd.
+  assert.match(html, /<button type="button" class="craft-done"><span>✓ Round done<\/span><small>round 21 → 22<\/small><\/button>/);
   // S3: Ripped back… sits next to Fix count.
   assert.match(html, /<div class="craft-actions-more"><button type="button">Undo rounds…<\/button><button type="button">Fix count…<\/button><button type="button">Ripped back…<\/button><button type="button">Note<\/button><\/div>/);
   const last = input([part("Body", 3)], rows("Body", 3, 2));
@@ -403,7 +403,8 @@ await test("Screen: a pending band check is a button (\"Tree 2 is finished · Co
   v.notes = [{ id: "n1", part_id: "Blanket", row: 72, text: "extra dc in the turning chain", session_id: null, created_at: "2026-11-08T17:00:00Z" }];
   const html = screen(v);
   assert.match(html, /<button type="button" class="craft-check"><strong>Tree 2 is finished<\/strong><span>Count is 195\? Confirm to close the band<\/span><\/button>/);
-  assert.match(html, /<ul class="craft-pf-notes" aria-label="Notes on row 72"><li>extra dc in the turning chain<\/li><\/ul>/);
+  // 083: the card names the row by its section number (row 72 is Waffle 3's first); the Notes list keeps the row's own number.
+  assert.match(html, /<ul class="craft-pf-notes" aria-label="Notes on row 1"><li>extra dc in the turning chain<\/li><\/ul>/);
   assert.match(html, /<h2>Notes<\/h2>[\s\S]*Row 72 · 2026-11-08[\s\S]*aria-label="Delete note: extra dc in the turning chain">Delete<\/button>/);
 });
 await test("Screen copy: plain words, no vendor names; the header has no Read only label", () => {

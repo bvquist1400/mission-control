@@ -34,11 +34,11 @@ const bands = [["Foundation", 1, 1], ["Waffle 1", 2, 18], ["Tree 1", 19, 37], ["
 const blanket = input([part("Blanket", 157, { stitch_count: 195 }), part("Border", 2, { sort_order: 1, row_word: "round" })], [...rows("Blanket", 157, 58), ...rows("Border", 2, 0).map((row) => ({ ...row, text: `Round ${row.craft_row}` }))]);
 blanket.craft_project.craft = "crochet";
 blanket.segments = bands.map(([name, from_row, to_row], i) => ({ id: `band-${i}`, part_id: "Blanket", task_id: `task-${i}`, name, from_row, to_row, sort_order: i, close_check: true }));
-await test("Scarf: row 119, ridge 60, 30 stitches, 519 rows", () => { const v = buildCraftView(scarf); assert.equal(v.active_part.current_row, 119); assert.equal(v.active_part.ridge, 60); assert.equal(v.active_part.row_label, "Row 119 · ridge 60"); assert.equal(v.active_part.stitch_count, 30); assert.equal(v.active_part.total_rows, 519); });
+await test("Scarf: row 119, ridge 60, 30 stitches, 519 rows", () => { const v = buildCraftView(scarf); assert.equal(v.active_part.current_row, 119); assert.equal(v.active_part.ridge, 60); assert.equal(v.active_part.row_label, "Rows 101–200 · Row 19 of 100 · ridge 60"); /* 083: the section's own number */ assert.equal(v.active_part.stitch_count, 30); assert.equal(v.active_part.total_rows, 519); });
 await test("Scarf chunks show done/current/upcoming, with next chunk peek", () => { const v = buildCraftView(scarf); assert.deepEqual(v.segments.map(s => s.state), ["done", "current", "upcoming", "upcoming", "upcoming", "upcoming"]); assert.equal(v.next_segment.from_row, 201); assert.equal(v.segments.at(-1).to_row, 519); });
 await test("Next five unticked checklist texts", () => { assert.deepEqual(buildCraftView(scarf).next_rows.map(r => r.text), [119, 120, 121, 122, 123].map(n => `Row ${n}`)); });
 await test("Blanket: row 59 is Tree 2, next Waffle 3, exact 11 bands", () => { const v = buildCraftView(blanket); assert.equal(v.active_part.current_row, 59); assert.equal(v.active_part.stitch_count, 195); assert.equal(v.current_segment.name, "Tree 2"); assert.equal(v.next_segment.name, "Waffle 3"); assert.equal(v.segments.length, 11); assert.equal(v.active_part.quarter, 0); });
-await test("Border has its own two-round counter", () => { const v = structuredClone(blanket); v.craft_project.active_part_id = "Border"; const out = buildCraftView(v); assert.equal(out.active_part.row_label, "Round 1"); assert.equal(out.active_part.total_rows, 2); assert.equal(out.next_rows[0].text, "Round 1"); assert.equal(out.segments.length, 0); });
+await test("Border has its own two-round counter", () => { const v = structuredClone(blanket); v.craft_project.active_part_id = "Border"; const out = buildCraftView(v); assert.equal(out.active_part.row_label, "Border · Round 1 of 2"); /* 083: no segment, so its task (here the part) is the section */ assert.equal(out.active_part.total_rows, 2); assert.equal(out.next_rows[0].text, "Round 1"); assert.equal(out.segments.length, 0); });
 await test("Finished part is past last row; fallback chooses next unfinished by sort order", () => { const v = structuredClone(blanket); v.items.forEach(r => { if (r.craft_part_id === "Blanket")
     r.is_done = true; }); const out = buildCraftView(v); assert.equal(out.parts[0].current_row, 158); assert.equal(out.parts[0].finished, true); assert.equal(out.parts[0].row_label, "Finished"); assert.equal(out.active_part.id, "Border"); });
 await test("Explicit finished active part remains selected", () => { const v = structuredClone(scarf); v.items.forEach(r => r.is_done = true); v.craft_project.active_part_id = "Body"; const out = buildCraftView(v); assert.equal(out.active_part.current_row, 520); assert.equal(out.active_part.ridge, null); assert.equal(out.next_rows.length, 0); });
@@ -48,7 +48,7 @@ await test("Quarter appears only on its current row", () => { const v = structur
 await test("Quarters disabled hides stored fraction", () => { const v = structuredClone(scarf); Object.assign(v.parts[0], { quarters: false, quarter: 3, quarter_row: 119 }); assert.equal(buildCraftView(v).active_part.quarter, 0); });
 await test("Ridge labels: odd/even rows, always explicitly labelled", () => { for (const [row, ridge] of [[1, 1], [2, 1], [95, 48], [96, 48], [119, 60]]) {
     const v = input([part("Body", 120, { ridges: true })], rows("Body", 120, row - 1));
-    assert.equal(buildCraftView(v).active_part.row_label, `Row ${row} · ridge ${ridge}`);
+    assert.equal(buildCraftView(v).active_part.row_label, `Body · Row ${row} of 120 · ridge ${ridge}`); // 083: section number
 } });
 await test("Empty project is a valid empty view", () => { const out = buildCraftView(input()); assert.equal(out.active_part, null); assert.deepEqual(out.parts, []); assert.deepEqual(out.today, { date: "2026-11-08", rows: 0, minutes: 0 }); });
 await test("ET midnight: UTC same date can belong to yesterday", () => { const v = input([part("Body", 4)], rows("Body", 4, 4)); v.items.forEach((r, i) => r.completed_at = ["2026-11-08T04:59:59Z", "2026-11-08T05:00:00Z", "2026-11-09T04:59:59Z", null][i]); assert.equal(buildCraftView(v).today.rows, 2); });
@@ -95,11 +95,11 @@ const render = (data) => renderToStaticMarkup(createElement(CraftScreen, { view:
 const withoutMenu = (html) => { const out = html.replace(/<div class="craft-menu">.*?<\/div><\/div>/, ""); assert.notEqual(out, html, "craft screen menu missing"); return out; };
 await test("SSR (S2): row/ridge, the timer card with Start, Log sitting and the big Row done (row 119 → 120); no fields on the screen itself", () => {
     const html = render(scarf);
-    assert.match(html, /Row 119 · ridge 60/);
+    assert.match(html, /Rows 101–200 · Row 19 of 100 · ridge 60/); // 083: the section's own number
     assert.match(html, /<span class="craft-timer-clock" role="timer" aria-label="Timer 0:00">0:00<\/span>/);
     assert.match(html, />Start<\/button>/);
     assert.match(html, />Log sitting<\/button>/);
-    assert.match(html, /<button type="button" class="craft-done"><span>✓ Row done<\/span><small>row 119 → 120<\/small><\/button>/);
+    assert.match(html, /<button type="button" class="craft-done"><span>✓ Row done<\/span><small>row 19 → 20<\/small><\/button>/);
     assert.doesNotMatch(withoutMenu(html), /<input|<textarea|<select|Read only|Timer arrives/);
     assert.match(html, /aria-label="Back to project"/);
 });
@@ -136,12 +136,12 @@ await test("SSR pattern first: current row's own text is the card's big line, wi
     const html = render(chartBlanket);
     assert.equal(nowText(html), "Chart row 59: ivory waffle as set; olive 3 sts per tree (trunk).");
     const c = card(html);
-    assert.match(c, /<span class="craft-pf-lab">Now · row<\/span><span class="craft-pf-num">59<\/span><span class="craft-pf-of">of 157<\/span>/);
+    assert.match(c, /<span class="craft-pf-lab">Now · row<\/span><span class="craft-pf-num">7<\/span><span class="craft-pf-of">of 19<\/span>/); // 083: Tree 2 is rows 53–71, so row 59 is its 7th of 19
     assert.match(c, /<strong>Tree 2<\/strong> · 58 of 157 rows ticked/);
     assert.doesNotMatch(c, /craft-quarter|data-quarter|ridge/);
 });
 await test("SSR pattern first: next three rows follow the current row (CSS shows 2 on phones, 3 from 600px)", () => {
-    assert.deepEqual(thenRows(render(chartBlanket)), [60, 61, 62].map(n => [`row ${n}`, `Chart row ${n}: ivory waffle as set; olive 3 sts per tree (trunk).`]));
+    assert.deepEqual(thenRows(render(chartBlanket)), [60, 61, 62].map(n => [`row ${n - 52}`, `Chart row ${n}: ivory waffle as set; olive 3 sts per tree (trunk).`]));
     assert.match(css, /\.craft-pf-then li:nth-child\(n\+3\), \.craft-pf\[data-quarter\] \.craft-pf-then li:nth-child\(n\+2\) \{ display: none; \}/);
     assert.match(css, /@media \(min-width: 600px\) \{\n(?: {2}[^\n]*\n)*? {2}\.craft-pf-then li:nth-child\(n\+3\), \.craft-pf\[data-quarter\] \.craft-pf-then li:nth-child\(n\+2\) \{ display: grid; \}/);
 });
@@ -149,8 +149,8 @@ await test("SSR pattern first: current row without a checklist item falls back t
     const view = buildCraftView(chartBlanket);
     view.next_rows = view.next_rows.slice(1);
     const html = renderView(view);
-    assert.equal(nowText(html), "Row 59");
-    assert.deepEqual(thenRows(html).map(r => r[0]), ["row 60", "row 61", "row 62"]);
+    assert.equal(nowText(html), "Tree 2 · Row 7 of 19"); // 083: row_label is the section's own place
+    assert.deepEqual(thenRows(html).map(r => r[0]), ["row 8", "row 9", "row 10"]);
 });
 await test("SSR pattern first: quarter shows FINISH, the ½ chip and only one row on phones", () => {
     const data = structuredClone(scarf);
@@ -158,11 +158,11 @@ await test("SSR pattern first: quarter shows FINISH, the ½ chip and only one ro
     const c = card(render(data));
     assert.match(c, /^<section class="craft-pf" aria-label="Current row instructions" data-quarter="2">/);
     assert.match(c, /<span class="craft-pf-lab">Finish · row<\/span>/);
-    assert.match(c, /<p class="craft-quarter">½ of this row done<\/p><p class="craft-pf-now">Row 119<\/p>/);
+    assert.match(c, /<p class="craft-quarter">½ of this row done<\/p><p class="craft-pf-now">Row 19<\/p>/); // 083: a bare label reads as its section number
 });
 await test("SSR pattern first: scarf header shows row, total and ridge", () => {
     const c = card(render(scarf));
-    assert.match(c, /Now · row<\/span><span class="craft-pf-num">119<\/span><span class="craft-pf-of">of 519<span class="craft-pf-ridge"> · ridge 60<\/span><\/span>/);
+    assert.match(c, /Now · row<\/span><span class="craft-pf-num">19<\/span><span class="craft-pf-of">of 100<span class="craft-pf-ridge"> · ridge 60<\/span><\/span>/);
     assert.match(c, /<strong>Rows 101–200<\/strong> · 118 of 519 rows ticked/);
 });
 await test("SSR pattern first: Border counts rounds", () => {
@@ -172,7 +172,7 @@ await test("SSR pattern first: Border counts rounds", () => {
     assert.match(card(html), /Now · round<\/span><span class="craft-pf-num">1<\/span><span class="craft-pf-of">of 2<\/span>/);
     assert.equal(nowText(html), "Round 1");
     assert.deepEqual(thenRows(html), [["round 2", "Round 2"]]);
-    assert.match(card(html), /No band for this row<\/strong> · 0 of 2 rounds ticked/);
+    assert.match(card(html), /<strong>Border<\/strong> · 0 of 2 rounds ticked/); // 083: the section (here the part) names the band line
 });
 await test("SSR pattern first: finished active part shows Finished in the card, no rows", () => {
     const data = structuredClone(scarf);
@@ -222,32 +222,34 @@ const listInput = () => {
         craft_projects: [{ project_id: scarfId, craft: "knit", active_part_id: null }, { project_id: blanketId, craft: "crochet", active_part_id: null }, { project_id: emptyId, craft: "other", active_part_id: null }],
         projects: [{ id: scarfId, name: "Personal — Test Scarf" }, { id: blanketId, name: "Personal — Test Blanket" }, { id: emptyId, name: "Personal — Empty Craft" }],
         parts: [...owned(scarf.parts, scarfId), ...owned(blanket.parts, blanketId)],
-        items: [...scarf.items, ...blanket.items].filter((item) => !item.is_done),
+        // 083: every row (and the segments): the switcher shows the section's own number, counted among its rows.
+        items: [...scarf.items, ...blanket.items],
+        segments: [...scarf.segments, ...blanket.segments],
     };
 };
 await test("Switcher list: one entry per craft project with its active part's row word and current row", () => {
     const list = craftModel.buildCraftProjectList(listInput());
     assert.deepEqual(list, [
         { id: emptyId, name: "Personal — Empty Craft", craft: "other", progress: null },
-        { id: blanketId, name: "Personal — Test Blanket", craft: "crochet", progress: "row 59" },
-        { id: scarfId, name: "Personal — Test Scarf", craft: "knit", progress: "row 119" },
+        { id: blanketId, name: "Personal — Test Blanket", craft: "crochet", progress: "row 7 of 19" },
+        { id: scarfId, name: "Personal — Test Scarf", craft: "knit", progress: "row 19 of 100" },
     ]);
-    assert.deepEqual(list.map(craftModel.craftProjectOptionLabel), ["Personal — Empty Craft", "Personal — Test Blanket · row 59", "Personal — Test Scarf · row 119"]);
+    assert.deepEqual(list.map(craftModel.craftProjectOptionLabel), ["Personal — Empty Craft", "Personal — Test Blanket · row 7 of 19", "Personal — Test Scarf · row 19 of 100"]);
 });
 await test("Switcher list: rounds say round, a finished active part says done, all finished says done", () => {
     const data = listInput();
     data.craft_projects[1].active_part_id = "Border";
     data.craft_projects[0].active_part_id = "Body";
     data.items = data.items.filter((item) => item.craft_part_id !== "Body");
-    assert.deepEqual(craftModel.buildCraftProjectList(data).map((p) => p.progress), [null, "round 1", "done"]);
+    assert.deepEqual(craftModel.buildCraftProjectList(data).map((p) => p.progress), [null, "round 1 of 2", "done"]);
     data.craft_projects[0].active_part_id = null;
     assert.equal(craftModel.buildCraftProjectList(data).find((p) => p.id === scarfId).progress, "done");
 });
-await test("Switcher list: matches the screen's own current row (only unticked rows are read for the list)", () => {
+await test("Switcher list: matches the screen's own current place (083: the section's number, so every row is read)", () => {
     for (const [data, id] of [[scarf, scarfId], [blanket, blanketId]]) {
         const fromList = craftModel.buildCraftProjectList(listInput()).find((p) => p.id === id).progress;
         const part = buildCraftView(data).active_part;
-        assert.equal(fromList, `${part.row_word} ${part.current_row}`);
+        assert.equal(fromList, `${part.row_word} ${part.section.n} of ${part.section.of}`);
     }
 });
 await test("Switcher list: a craft project whose project row is not visible is left out", () => {
@@ -284,8 +286,8 @@ await test("SSR switcher: two or more projects make the title a labelled select 
     const options = [...block.matchAll(/<option value="([^"]+)"( selected="")?>([^<]*)<\/option>/g)].map((m) => [m[1], Boolean(m[2]), m[3]]);
     assert.deepEqual(options, [
         [emptyId, false, "Personal — Empty Craft"],
-        [blanketId, true, "Personal — Test Blanket · row 59 (current)"],
-        [scarfId, false, "Personal — Test Scarf · row 119"],
+        [blanketId, true, "Personal — Test Blanket · row 7 of 19 (current)"],
+        [scarfId, false, "Personal — Test Scarf · row 19 of 100"],
     ]);
     assert.equal((html.match(/<select/g) ?? []).length, 1);
     assert.equal((html.match(/<h2>/g) ?? []).length, 1 + 5, "one title heading plus the five inside headings (craft estimates E2 adds Pace first)");
@@ -325,6 +327,7 @@ function fakeDb(tables, { blockers = () => ({ data: [], error: null }) } = {}) {
                 select(cols) { entry.cols = cols; return q; },
                 eq(col, val) { entry.filters.push(`eq ${col}`); conds.push((row) => row[col] === val); return q; },
                 in(col, vals) { entry.filters.push(`in ${col}`); conds.push((row) => vals.includes(row[col])); return q; },
+                is(col, val) { entry.filters.push(`is ${col}`); conds.push((row) => (row[col] ?? null) === val); return q; },
                 order() { return q; }, limit() { return q; },
                 range(from, to) { return Promise.resolve({ data: rows().slice(from, to + 1), error: null }); },
                 single() { const found = rows(); return Promise.resolve(found.length === 1 ? { data: found[0], error: null } : { data: null, error: { code: "PGRST116", message: "none" } }); },
@@ -346,14 +349,14 @@ const dbRows = () => {
         work_sessions: [], work_session_items: [], craft_sitting_details: [], craft_timers: [],
     };
 };
-await test("Loader: the switcher list is 4 reads however many projects (no per-project reads), all filtered by user", async () => {
+await test("Loader: the switcher list is 5 reads (083 adds segments) however many projects (no per-project reads), all filtered by user", async () => {
     const db = fakeDb(dbRows());
     const list = await craftLoader.loadCraftProjects(db, "user");
-    assert.deepEqual(list.map((p) => [p.name, p.progress]), [["Personal — Test Blanket", "row 59"], ["Personal — Test Scarf", "row 119"]]);
-    assert.deepEqual(db.log.map((q) => q.table), ["craft_projects", "projects", "craft_parts", "task_checklist_items"]);
+    assert.deepEqual(list.map((p) => [p.name, p.progress]), [["Personal — Test Blanket", "row 7 of 19"], ["Personal — Test Scarf", "row 19 of 100"]]);
+    assert.deepEqual(db.log.map((q) => q.table), ["craft_projects", "projects", "craft_parts", "task_checklist_items", "craft_segments"]);
     for (const q of db.log)
         assert.ok(q.filters.includes("eq user_id"), `${q.table} not filtered by user`);
-    assert.ok(db.log[3].filters.includes("eq is_done"), "only unticked rows are read for the list");
+    // 083: every row of the part is read (the section's own number counts them); still never the row text.
     assert.ok(!db.log[3].cols.includes("text"), "the list never reads row text");
     const rows = dbRows();
     for (let i = 0; i < 5; i++) {
@@ -363,14 +366,14 @@ await test("Loader: the switcher list is 4 reads however many projects (no per-p
     }
     const more = fakeDb(rows);
     assert.equal((await craftLoader.loadCraftProjects(more, "user")).length, 7);
-    assert.equal(more.log.length, 4);
+    assert.equal(more.log.length, 5);
 });
 await test("Real GET detail and last-used carry the projects list, with the same auth path", async () => {
     const detail = await detailGet(request(fakeDb(dbRows()), `/api/craft/${blanketId}`), { params: Promise.resolve({ projectId: blanketId }) });
     assert.equal(detail.status, 200);
     const body = await detail.json();
     assert.equal(body.project.id, blanketId);
-    assert.deepEqual(body.projects, [{ id: blanketId, name: "Personal — Test Blanket", craft: "crochet", progress: "row 59" }, { id: scarfId, name: "Personal — Test Scarf", craft: "knit", progress: "row 119" }]);
+    assert.deepEqual(body.projects, [{ id: blanketId, name: "Personal — Test Blanket", craft: "crochet", progress: "row 7 of 19" }, { id: scarfId, name: "Personal — Test Scarf", craft: "knit", progress: "row 19 of 100" }]);
     const last = await lastGet(request(fakeDb(dbRows()), "/api/craft"), { params: Promise.resolve({}) });
     assert.equal(last.status, 200);
     assert.equal((await last.json()).projects.length, 2);
@@ -378,7 +381,8 @@ await test("Real GET detail and last-used carry the projects list, with the same
 await test("FR1 loader: can_remove and remove_blockers come from one craft_remove_blockers call for the shown project", async () => {
     const db = fakeDb(dbRows(), { blockers: () => ({ data: ["links", "quarters"], error: null }) });
     const view = await craftLoader.loadCraftView(db, "user", scarfId);
-    assert.deepEqual(db.rpcCalls, [["craft_remove_blockers", { p_user_id: "user", p_project_id: scarfId }]]);
+    // 083: the view also asks craft_reach_preview once for the screen's part (the Mark reached cue); one remove-blockers call still.
+    assert.deepEqual(db.rpcCalls, [["craft_remove_blockers", { p_user_id: "user", p_project_id: scarfId }], ["craft_reach_preview", { p_user_id: "user", p_part_id: "Body" }]]);
     assert.deepEqual([view.can_remove, view.remove_blockers], [false, ["links", "quarters"]]);
     const clean = await craftLoader.loadCraftView(fakeDb(dbRows()), "user", scarfId);
     assert.deepEqual([clean.can_remove, clean.remove_blockers], [true, []]);

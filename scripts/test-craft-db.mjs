@@ -34,6 +34,11 @@ const down075 = `${down076}\n${readFileSync(new URL("../supabase/rollbacks/075_c
 const up078 = readFileSync(new URL("../supabase/migrations/078_craft_yarn_yards_min.sql", import.meta.url), "utf8");
 const down078 = readFileSync(new URL("../supabase/rollbacks/078_craft_yarn_yards_min.down.sql", import.meta.url), "utf8");
 const has078 = () => psql("SELECT to_regclass('public.craft_gear_commits') IS NOT NULL;") === "t";
+// Craft interim (083): its functions and its two tables sit on 071/074, so 083 comes off first (its rollback keeps the
+// stored changes as *_083_kept tables) and goes back last, which moves them back; those kept tables are not 071's.
+const up083 = readFileSync(new URL("../supabase/migrations/083_craft_interim.sql", import.meta.url), "utf8");
+const down083 = readFileSync(new URL("../supabase/rollbacks/083_craft_interim.down.sql", import.meta.url), "utf8");
+const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)') IS NOT NULL;") === "t";
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const asyncSql = (sql, dbUser = "postgres") => new Promise(resolve => { const child = spawn("docker", ["exec", "-i", container, "psql", "-U", dbUser, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"]); let stdout = "", stderr = ""; child.stdout.on("data", c => stdout += c); child.stderr.on("data", c => stderr += c); child.on("close", code => resolve({ code, stdout, stderr })); child.stdin.end(sql); });
 // Interactive sessions make the reviewed lock order reproducible, without timing luck.
@@ -333,7 +338,7 @@ UPDATE craft_parts SET project_id='${project2.id}' WHERE id='${p.id}'; ROLLBACK;
         assert.equal(res.status, 200);
         const { projects } = await res.json();
         assert.deepEqual(projects.map(p => p.id).sort(), [project.id, project2.id].sort());
-        assert.deepEqual(projects.find(p => p.id === project.id), { id: project.id, name: "Craft local A", craft: "knit", progress: "row 2" });
+        assert.deepEqual(projects.find(p => p.id === project.id), { id: project.id, name: "Craft local A", craft: "knit", progress: "row 2 of 3" }); // 083: the section's own place
         assert.equal(projects.find(p => p.id === project2.id).craft, "crochet");
         const listB = await craftModule.loadCraftProjects(b.client, b.id);
         assert.ok(!listB.some(p => [project.id, project2.id].includes(p.id)), "the other user's list never shows A's projects");
@@ -531,7 +536,8 @@ ROLLBACK;`, target === "auth user" ? "supabase_admin" : "postgres");
         const had072 = psql("SELECT to_regprocedure('craft_setup_project(uuid,uuid,jsonb,text)') IS NOT NULL") === "t";
         const had073 = psql("SELECT to_regprocedure('craft_rows(uuid,uuid,integer,integer,text,uuid)') IS NOT NULL") === "t";
         const had074 = psql("SELECT to_regclass('public.craft_frogs') IS NOT NULL") === "t";
-        const had078 = has078();
+        const had078 = has078(), had083 = has083();
+        if (had083) psql(down083);
         if (had078) psql(down078);
         if (has075()) psql(down075);
         if (had074) psql(down074);
@@ -540,7 +546,7 @@ ROLLBACK;`, target === "auth user" ? "supabase_admin" : "postgres");
         psql(down);
         assert.equal(psql("SELECT count(*) FROM pg_trigger WHERE tgname='trg_tasks_guard_project_move'"), "1");
         assert.equal(fingerprint(), before);
-        assert.equal(psql("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'craft_%'"), "0");
+        assert.equal(psql("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'craft_%' AND tablename NOT LIKE '%\\_083\\_kept'"), "0");
         assert.equal(psql("SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND (proname LIKE 'craft_%' OR proname='tasks_guard_project_move_with_craft')"), "0");
         assert.equal(psql("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='task_checklist_items' AND column_name IN ('craft_part_id','craft_row')"), "0");
         psql(migration);
@@ -549,8 +555,9 @@ ROLLBACK;`, target === "auth user" ? "supabase_admin" : "postgres");
         if (had074) psql(migration074);
         if (had074) psql(up075);
         assert.equal(fingerprint(), before);
-        assert.equal(psql("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'craft_%'"), had074 ? "10" : "9");
+        assert.equal(psql("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'craft_%' AND tablename NOT LIKE '%\\_083\\_kept'"), had074 ? "10" : "9");
         if (had078) psql(up078);
+        if (had083) psql(up083);
     });
 }
 finally {

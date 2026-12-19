@@ -109,80 +109,40 @@ await test("FR5 1 rows a raise added are marked `raised` (item made after the pa
   const noTimes = mittenOneWrongRaise(); for (const p of noTimes.parts) delete p.created_at;
   assert.deepEqual(C.partRowsOf(C.buildCraftView(noTimes), "cuff").filter((s) => s.raised), [], "unknown = set-up (never taken back)");
 });
-await test("FR5 1 Mitten 2 at total 27: the usual lowering (drop Rnd 25–28 (est.), Rnd 29–31 become 25–27) and NO take-back: no \"Remove the last 4 rounds instead (Rnd 28–31)\"", () => {
+// 083 (Craft interim fix): Change total only adds. The usual lowering, the take-back, "Use total N" and their refusal
+// texts are gone from the sheet, the route and craft_set_total; each FR5 case below is now refused "lowering_retired"
+// and the sheet never offers anything but a raise (min = the current total).
+await test("FR5 1 Mitten 2 at total 27 (083: no lowering and no take-back; refused lowering_retired; the sheet lifts 27 to 31)", () => {
   const view = mittenTwo(), rows = C.partRowsOf(view, "cuff");
-  assert.equal(A.takeBackPlan(rows, 31, 27), null);
+  assert.deepEqual(A.setTotalPlan(rows, 31, 27), { kind: "refused", total: 27, reason: "lowering_retired", rows: [] });
   const html = sheet(view, view.active_part, { total: 27 });
-  assert.match(html, /<p class="craft-sheet-preview">Drops Rnd 25–28 \(est\.\)\. Rnd 29–31 · knit \(US 7\) become Rnd 25–27\. New total 27\.<\/p>/);
-  assert.doesNotMatch(html, /instead|Remove the last|Also remove/);
-  // Even asked for directly (a stale screen), the confirm can't appear.
-  assert.doesNotMatch(sheet(view, view.active_part, { total: 27, takeBack: true }), /Also remove|Yes, remove them/);
+  assert.match(html, /<input id="craft-total" type="number"[^>]*min="31"[^>]*value="31"/);
+  assert.doesNotMatch(html, /instead|Remove the last|Also remove|Drops Rnd|become Rnd/);
 });
-await test("FR5 1 Mitten 2 at total 24: no take-back (\"Remove the last 7 rounds instead (Rnd 25–31)\" is gone); the sheet says \"Can't remove rounds 22–24: they are ticked; drop only (est.) rounds 25–28 → total 27.\" and offers Use total 27, which is the usual plan", () => {
+await test("FR5 1 Mitten 2 at total 24 (083: refused lowering_retired at any lower total; no \"Use total 27\"; the lowering helpers are gone)", () => {
   const view = mittenTwo(), rows = C.partRowsOf(view, "cuff");
-  assert.equal(A.takeBackPlan(rows, 31, 24), null);
-  for (const next of [30, 29, 28, 26, 25, 24, 23, 20, 1]) assert.equal(A.takeBackPlan(rows, 31, next), null, `never for set-up rows (total ${next})`);
-  assert.deepEqual(A.lowestTotalPlan(rows, 31), { total: 27, rows: [25, 26, 27, 28] });
-  assert.deepEqual(A.lowerRefusal("round", rows, 31, 24), { text: "Can't remove rounds 22–24: they are ticked; drop only (est.) rounds 25–28 → total 27.", suggest: 27 });
+  for (const next of [30, 29, 28, 26, 25, 24, 23, 20, 1]) assert.equal(A.setTotalPlan(rows, 31, next).reason, "lowering_retired", `total ${next}`);
+  for (const gone of ["takeBackPlan", "lowestTotalPlan", "lowerRefusal"]) assert.equal(typeof A[gone], "undefined", gone);
   const html = sheet(view, view.active_part, { total: 24 });
-  assert.match(html, /<p class="craft-sheet-warn">Can&#x27;t remove rounds 22–24: they are ticked; drop only \(est\.\) rounds 25–28 → total 27\.<\/p>/);
-  assert.match(html, />Use total 27<\/button>/);
-  assert.doesNotMatch(html, /instead|Remove the last|Undo/);
+  assert.doesNotMatch(html, /Use total|Can&#x27;t remove|Undo/);
   assert.match(html, /<button type="submit"[^>]*disabled=""[^>]*>Save total<\/button>/);
-  const use = sheet(view, view.active_part, { total: 27 });
-  assert.match(use, /Drops Rnd 25–28 \(est\.\)\. Rnd 29–31 · knit \(US 7\) become Rnd 25–27\. New total 27\./);
-  // Too far: not_est, the same reachable total.
-  assert.equal(A.lowerRefusal("round", rows, 31, 20).text, "Can't drop 11 rounds: only rounds 22–28 are (est.) or blank rounds. Rounds with pattern steps are never dropped. Drop only (est.) rounds 25–28 → total 27.");
-  // Rows in a sitting: named, and the total above them.
-  const sat = rows.map((s) => (s.row === 26 ? { ...s, in_progress: true } : s));
-  assert.deepEqual(A.lowerRefusal("round", sat, 31, 28), { text: "Can't remove round 26: it is part of a saved sitting; drop only (est.) rounds 27–28 → total 29.", suggest: 29 });
   const src = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
-  assert.match(src, /onClick=\{\(\) => \{ const n = refusal\.suggest as number; setMode\("total"\); setValue\(n\); \}\}>Use total \{refusal\.suggest\}/);
+  assert.doesNotMatch(src, /Use total/);
 });
-await test("FR5 1 R13's wrong raise still offers the take-back of Rnd 25–27 (raised, unticked, in no sitting), with the confirm line saying a raise added them", () => {
+await test("FR5 1 R13's wrong raise (083: the take-back is gone too; 27 → 24 is refused lowering_retired, a raise still works)", () => {
   const view = C.buildCraftView(mittenOneWrongRaise()), rows = C.partRowsOf(view, "cuff");
-  assert.deepEqual(A.takeBackPlan(rows, 27, 24), { kind: "remove", total: 24, remove: [25, 26, 27], moves: [] });
-  const html = sheet(view, view.active_part, { total: 24 });
-  assert.match(html, />Remove the last 3 rounds instead \(Rnd 25–27\)…<\/button>/);
-  const ask = sheet(view, view.active_part, { total: 24, takeBack: true });
-  assert.match(ask, /Also remove pattern rounds 25–27 · k1, p1 rib\?/);
-  assert.match(ask, /A raise added them; they are unticked and in no sitting\. Their pattern text goes with them\. New total 24\./);
-  assert.doesNotMatch(ask, /not \(est\.\)/, "FR4's wrong claim is gone");
-  // A raised row that says "(est.)", or a set-up row above the new total: not offered.
-  assert.equal(A.takeBackPlan(rows.map((s) => (s.row === 27 ? { ...s, text: "Rnd 27 (est.) · k1, p1 rib" } : s)), 27, 24), null);
-  assert.equal(A.takeBackPlan(rows.map((s) => (s.row === 25 ? { ...s, raised: undefined } : s)), 27, 24), null);
-  // Rows a raise added on top of Mitten 2 (wrong raise to 34): taken back beside the usual lowering, never past them.
-  const v2 = mitten({ castOnDone: true, cuffDone: 24, active: "cuff", cuff: [
-    ...Array.from({ length: 21 }, (_, i) => [i + 1, `Rnd ${i + 1} · k1, p1 rib`, "rib"]),
-    ...Array.from({ length: 7 }, (_, i) => [i + 22, `Rnd ${i + 22} (est.) · k1, p1 rib`, "rib"]),
-    ...Array.from({ length: 6 }, (_, i) => [i + 29, `Rnd ${i + 29} · knit (US 7)`, "stockinette"]),
-  ] });
-  for (const item of v2.items) if (item.craft_part_id === "cuff" && item.craft_row >= 32) item.created_at = "2026-11-13T01:00:00Z";
-  const r2 = C.partRowsOf(C.buildCraftView(v2), "cuff");
-  assert.deepEqual(A.takeBackPlan(r2, 34, 31), { kind: "remove", total: 31, remove: [32, 33, 34], moves: [] });
-  assert.equal(A.takeBackPlan(r2, 34, 30), null, "Rnd 31 came with the set-up");
+  assert.deepEqual(A.setTotalPlan(rows, 27, 24), { kind: "refused", total: 24, reason: "lowering_retired", rows: [] });
+  assert.deepEqual(A.setTotalPlan(rows, 27, 29), { kind: "add", total: 29, add: [28, 29] });
+  assert.doesNotMatch(sheet(view, view.active_part, { total: 24 }), /Remove the last|Also remove|Yes, remove them/);
 });
 
-// ── 2. P3: the real blocker after a wrong raise with Rnd 25 ticked ──────────────
-await test("FR5 2 after the wrong raise with Rnd 25 ticked, lowering to 24 names round 25 (\"Can't take back rounds 25–27, added by a raise: round 25 is ticked.\"), never rounds 22–24 and never \"Undo\"", () => {
+// ── 2. P3: the real blocker after a wrong raise with Rnd 25 ticked (retired by 083) ─
+await test("FR5 2 after the wrong raise with Rnd 25 ticked, lowering to 24 (083: refused lowering_retired, in the one plain sentence that points to Mark reached)", () => {
   const view = C.buildCraftView(wrongRaiseTicked25()), rows = C.partRowsOf(view, "cuff");
-  assert.deepEqual(A.takeBackPlan(rows, 27, 24), { kind: "refused", total: 24, reason: "ticked", rows: [25], remove: [25, 26, 27] });
-  assert.deepEqual(A.lowerRefusal("round", rows, 27, 24), { text: "Can't take back rounds 25–27, added by a raise: round 25 is ticked.", suggest: null });
-  const html = sheet(view, view.active_part, { total: 24 });
-  assert.match(html, /<p class="craft-sheet-warn">Can&#x27;t take back rounds 25–27, added by a raise: round 25 is ticked\.<\/p>/);
-  assert.doesNotMatch(html, /22–24|Undo|instead/);
-  // In a sitting instead: named the same way.
-  const sat = rows.map((s) => (s.row === 25 ? { ...s, done: false } : s.row === 27 ? { ...s, linked: true } : s));
-  assert.equal(A.lowerRefusal("round", sat, 27, 24).text, "Can't take back rounds 25–27, added by a raise: round 27 is part of a saved sitting.");
-  // A blocker ABOVE the new total is named as the usual lowering names it (S2's words, no "Undo"): raised bare rows 11–15, 13 ticked, 15 → 12.
-  const bare = Array.from({ length: 15 }, (_, i) => ({ row: i + 1, done: i + 1 <= 5 || i + 1 === 13, linked: false, today: false, text: `Row ${i + 1}`, ...(i + 1 > 10 ? { raised: true } : {}) }));
-  assert.deepEqual(A.lowerRefusal("row", bare, 15, 12), { text: "Can't remove row 13: it is ticked; drop only rows 14–15 → total 13.", suggest: 13 });
-  // The route's words for 074's not_raised.
-  assert.equal(A.setTotalRefusalText("round", { reason: "not_raised", rows: [28, 29, 30, 31], remove: [28, 29, 30, 31] }),
-    "Can't take back rounds 28–31: rounds 28–31 weren't added by a raise or are (est.). Only rounds a raise added can be taken back; (est.) rounds go with the usual lowering.");
-  // The route (no button there) adds that raised rows can be taken back.
-  const plain = C.partRowsOf(C.buildCraftView(mittenOneWrongRaise()), "cuff");
-  assert.equal(A.lowerRefusal("round", plain, 27, 24, true).text, "Can't remove rounds 22–24: they are ticked; no unticked (est.) rounds are left to drop. Rounds 25–27 were added by a raise and can be taken back instead.");
+  const plan = A.setTotalPlan(rows, 27, 24);
+  assert.deepEqual(plan, { kind: "refused", total: 24, reason: "lowering_retired", rows: [] });
+  assert.equal(A.setTotalRefusalText("round", plan), "Change total only adds now. To finish a stretch early, use Mark reached on the measuring step.");
+  assert.doesNotMatch(sheet(view, view.active_part, { total: 24 }), /22–24|Undo|instead|take back/);
 });
 
 // ── 3. P2: a raise with no `how` before a step ───────────────────────────────────

@@ -28,6 +28,12 @@ const down076 = readFileSync(new URL("../supabase/rollbacks/076_craft_add_sittin
 const up075 = `${readFileSync(new URL("../supabase/migrations/075_craft_reset.sql", import.meta.url), "utf8")}\n${up076}`;
 const down075 = `${down076}\n${readFileSync(new URL("../supabase/rollbacks/075_craft_reset.down.sql", import.meta.url), "utf8")}`;
 // Craft S4: 075 sits on 074, so it comes off before any 074 rollback and goes back right after 074 is re-applied.
+// Craft interim (083) replaces 074's craft_set_total and sits on 071–075: it comes off before any 07x rollback here and
+// goes back after the last re-apply (its rollback keeps the stored changes; re-applying moves them back), so the
+// suites after this one run on 083 as shipped.
+const up083 = readFileSync(new URL("../supabase/migrations/083_craft_interim.sql", import.meta.url), "utf8");
+const down083 = readFileSync(new URL("../supabase/rollbacks/083_craft_interim.down.sql", import.meta.url), "utf8");
+const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)') IS NOT NULL;") === "t";
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function connection(label) {
@@ -771,13 +777,14 @@ try {
     const r = await post(totalRoute, a, s.projectId, "total", { part_id: part, total: 12, expected_total: 10 });
     assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 200));
     assert.equal(psql(`SELECT string_agg(text || '=' || unit_count || '/' || work_type, ' ' ORDER BY craft_row) FROM task_checklist_items WHERE craft_part_id='${part}' AND craft_row > 10;`), "Rnd 11=46/stockinette Rnd 12=46/stockinette");
+    // 083: Change total only adds, so the scarf's lower total is refused (lowering_retired) and the forecast is unchanged.
     const sc = scarf(a.id), [body] = sc.parts;
     const opts = { now: new Date(), today: today() };
     const left = async () => (await getProjectForecast(a.client, a.id, sc.projectId, opts)).forecast.work_types.reduce((sum, w) => sum + w.units_left, 0);
     const before = await left();
     const cut = await post(totalRoute, a, sc.projectId, "total", { part_id: body, total: 500, expected_total: 519 });
-    assert.equal(cut.status, 200, JSON.stringify(cut.body).slice(0, 200));
-    assert.equal(before - (await left()), 19 * 30);
+    assert.deepEqual([cut.status, cut.body.reason], [400, "lowering_retired"]);
+    assert.equal(await left(), before);
   });
 
   // ── Change total ─────────────────────────────────────────────────────────
@@ -796,24 +803,22 @@ try {
     assert.deepEqual([stale.status, stale.body.reason], [409, "stale"]);
   });
 
-  await test("Change total, fewer: trailing unticked rows in no sitting are removed (segment cut, empty segment removed); a ticked or sitting-linked trailing row refuses in plain words, nothing changed", async () => {
+  // 083 (Craft interim fix): lowering is retired at the route (400 before the database) and in craft_set_total itself
+  // (refused lowering_retired); no row, segment or total changes, ticked / linked trailing rows or not.
+  await test("Change total, fewer (083: refused lowering_retired at the route and in craft_set_total; no row, segment or total changes)", async () => {
     const s = scarf(a.id), [part] = s.parts;
+    const rows = () => psql(`SELECT count(*) || ':' || max(craft_row) FROM task_checklist_items WHERE craft_part_id='${part}';`);
+    const segs = () => psql(`SELECT string_agg(name || ' ' || from_row || '-' || to_row, ',' ORDER BY from_row) FROM craft_segments WHERE part_id='${part}';`);
+    const before = [rows(), segs()];
     const r = await post(totalRoute, a, s.projectId, "total", { part_id: part, total: 150, expected_total: 519 });
-    assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal(r.body.result.removed, 369);
-    assert.equal(psql(`SELECT count(*) || ':' || max(craft_row) FROM task_checklist_items WHERE craft_part_id='${part}';`), "150:150");
-    assert.equal(psql(`SELECT string_agg(name || ' ' || from_row || '-' || to_row, ',' ORDER BY from_row) FROM craft_segments WHERE part_id='${part}';`), "Scarf rows 1–100 1-100,Scarf rows 101–200 101-150");
-    psql(`UPDATE task_checklist_items SET is_done = true WHERE craft_part_id='${part}' AND craft_row = 140;`);
-    const plan = setTotalPlan(rowStates(part), 150, 120);
-    const ticked = await post(totalRoute, a, s.projectId, "total", { part_id: part, total: 120, expected_total: 150 });
-    assert.deepEqual([ticked.status, ticked.body.reason, ticked.body.result.rows, plan.kind, plan.rows], [409, "ticked", [140], "refused", [140]]);
-    assert.match(ticked.body.error, /Can't remove row 140: it is ticked/);
-    psql(`UPDATE task_checklist_items SET is_done = false WHERE craft_part_id='${part}' AND craft_row = 140;`);
-    psql(`SELECT work_session_create('${a.id}', jsonb_build_object('project_id','${s.projectId}','session_date','2026-11-08','minutes',5), ARRAY[(SELECT id FROM task_checklist_items WHERE craft_part_id='${part}' AND craft_row=145)], false);`);
-    const linked = await post(totalRoute, a, s.projectId, "total", { part_id: part, total: 120, expected_total: 150 });
-    assert.deepEqual([linked.status, linked.body.reason, linked.body.result.rows], [409, "in_sitting", [145]]);
-    assert.match(linked.body.error, /part of a saved sitting/);
-    assert.equal(total(part), 150);
+    assert.deepEqual([r.status, r.body.reason, r.body.error], [400, "lowering_retired", "Change total only adds now. To finish a stretch early, use Mark reached on the measuring step."]);
+    assert.equal(setTotalPlan(rowStates(part), 519, 150).reason, "lowering_retired");
+    const direct = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: part, p_total: 150, p_expected_total: 519 });
+    assert.deepEqual([direct.error, direct.data?.status, direct.data?.reason], [null, "refused", "lowering_retired"]);
+    psql(`UPDATE task_checklist_items SET is_done = true WHERE craft_part_id='${part}' AND craft_row = 519;`);
+    assert.equal((await post(totalRoute, a, s.projectId, "total", { part_id: part, total: 518, expected_total: 519 })).body.reason, "lowering_retired");
+    assert.deepEqual([rows(), segs()], before);
+    assert.equal(total(part), 519);
   });
 
   await test("Change total keeps the S1C row rule: after adding \"Rnd 32\"–\"Rnd 33\" and Remove, the TS planner and 072/073's SQL plan both read them as rounds of the cuff (33 rounds)", async () => {
@@ -928,6 +933,8 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) SELECT '${
   await test("073 down returns the schema to 072 exactly (every craft function's body and grants, craft_timers' columns) on a fresh 072 capture; craft rows and sittings stay; 073 re-applies", () => {
     const keep = () => psql("SELECT md5(coalesce(string_agg(to_jsonb(s)::text, ',' ORDER BY s.id), '')) FROM work_sessions s; SELECT md5(coalesce(string_agg(to_jsonb(d)::text, ',' ORDER BY d.session_id), '')) FROM craft_sitting_details d; SELECT md5(coalesce(string_agg((to_jsonb(i) - 'is_done' - 'completed_at')::text, ',' ORDER BY i.id), '')) FROM task_checklist_items i;");
     const rows = keep();
+    const had083 = has083();
+    if (had083) psql(down083);
     if (has075()) psql(down075);
     psql(down074);
     psql(down073);
@@ -944,6 +951,7 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) SELECT '${
     assert.equal(keep(), rows);
     psql(up074);
     psql(up075);
+    if (had083) psql(up083);
     for (const fn of FUNCTIONS_073_UNDER_074) assert.equal(psql(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), "t", fn);
   });
 } finally {

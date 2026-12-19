@@ -33,6 +33,12 @@ const down076 = readFileSync(new URL("../supabase/rollbacks/076_craft_add_sittin
 const up075 = `${readFileSync(new URL("../supabase/migrations/075_craft_reset.sql", import.meta.url), "utf8")}\n${up076}`;
 const down075 = `${down076}\n${readFileSync(new URL("../supabase/rollbacks/075_craft_reset.down.sql", import.meta.url), "utf8")}`;
 // Craft S4: 075 sits on 074, so it comes off before any 074 rollback and goes back right after 074 is re-applied.
+// Craft interim (083) sits on 071–075 (its functions are craft_*), so it comes off before the fresh 071 and goes back
+// when the suite ends (its rollback keeps the stored changes; re-applying moves them back).
+const up083 = readFileSync(new URL("../supabase/migrations/083_craft_interim.sql", import.meta.url), "utf8");
+const down083 = readFileSync(new URL("../supabase/rollbacks/083_craft_interim.down.sql", import.meta.url), "utf8");
+const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)') IS NOT NULL;") === "t";
+let had083 = false;
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function connection(label) {
@@ -164,6 +170,8 @@ let rights071, functions071;
 try {
   // FR1 (F5): the 071 state is captured from a FRESH 071 apply (071 down, 071 up), never from after 072's down.
   await test("072 applies on top of a fresh 071; the 071 rights are captured from that fresh apply", () => {
+    had083 = has083();
+    if (had083) psql(down083);
     if (has075()) psql(down075);
     if (has074()) psql(down074);
     if (has073()) psql(down073);
@@ -331,7 +339,8 @@ try {
     assert.deepEqual([view.active_part.current_row, view.active_part.total_rows, view.active_part.done_rows, view.active_part.row_count, view.active_part.row_word], [15, 99, 14, 99, "round"]);
     assert.equal(view.next_rows[0].text, fixtureItem("Mitten 1 · Cuff", "Rnd 15 ·").text);
     assert.equal(view.parts.length, 2);
-    assert.ok(view.projects.some((p) => p.id === m1.projectId && p.progress === "round 15"), "the title switcher picks it up");
+    // 083: the switcher shows the section's own place, the same as the screen.
+    assert.ok(view.projects.some((p) => p.id === m1.projectId && p.progress === `round ${view.active_part.section.n} of ${view.active_part.section.of}`), "the title switcher picks it up");
   });
   await test("Create again: the route STOPs (already on the craft screen) and the function refuses (23505); nothing more written", async () => {
     const res = await create(a, m1.projectId, firstPreview);
@@ -721,6 +730,7 @@ try {
     assert.equal(psql("SELECT has_table_privilege('service_role','craft_parts','SELECT') AND NOT has_table_privilege('service_role','craft_parts','TRUNCATE');"), "t", "the stack is left with 072 applied over a fresh 071");
   });
 } finally {
+  if (had083) psql(up083);
   for (const id of users.reverse()) {
     const { error } = await admin.auth.admin.deleteUser(id);
     if (error) { failed++; console.error("cleanup failed", error.message); }

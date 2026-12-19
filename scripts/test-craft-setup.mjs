@@ -395,21 +395,21 @@ function mittensView(tick = () => false, extra = {}) {
 }
 const PID_MITTENS = fixture.project.id;
 const listOf = (data) => buildCraftProjectList({ craft_projects: [{ project_id: data.project.id, craft: "knit", active_part_id: data.craft_project.active_part_id }],
-  projects: [data.project], parts: data.parts.map((p) => ({ ...p, project_id: data.project.id })), items: data.items.filter((i) => !i.is_done) })[0];
+  projects: [data.project], parts: data.parts.map((p) => ({ ...p, project_id: data.project.id })), items: data.items, segments: data.segments })[0]; // 083: every row, for the section's own number
 await test("FR1 active part (F2): a finished stored part gives way to the first unfinished part; the switcher label follows", () => {
   const before = buildCraftView(mittensView());
   assert.deepEqual([before.active_part.name, before.active_part.current_row], ["Mitten 1 · Cuff", 15]);
   const cuffDone = mittensView((i) => i === 0);
   const v = buildCraftView(cuffDone);
-  assert.deepEqual([v.active_part.id, v.active_part.name, v.active_part.current_row, v.active_part.row_label, v.active_part.finished], ["p1", "Mitten 1 · Hand", 1, "Round 1", false]);
+  assert.deepEqual([v.active_part.id, v.active_part.name, v.active_part.current_row, v.active_part.row_label, v.active_part.finished], ["p1", "Mitten 1 · Hand", 1, "Mitten 1 · Thumb gusset: rnds 1–17 · Round 1 of 17", false]); // 083: row_label is the section's own place
   assert.equal(v.current_segment.name, "Mitten 1 · Thumb gusset: rnds 1–17");
   assert.equal(v.parts[0].row_label, "Finished", "the cuff itself still reads Finished in the parts list");
   assert.equal(cuffDone.craft_project.active_part_id, "p0", "the stored value is not changed (S2 writes it)");
-  assert.equal(listOf(cuffDone).progress, "round 1");
-  assert.equal(craftProjectOptionLabel(listOf(cuffDone)), `${fixture.project.name} · round 1`);
+  assert.equal(listOf(cuffDone).progress, "round 1 of 17"); // 083: the section's own place
+  assert.equal(craftProjectOptionLabel(listOf(cuffDone)), `${fixture.project.name} · round 1 of 17`);
   const html = renderToStaticMarkup(createElement(CraftScreen, { view: v }));
   assert.match(html, /<h3>Mitten 1 · Hand<\/h3>/);
-  assert.match(html, /<span class="craft-pf-num">1<\/span><span class="craft-pf-of">of 45<\/span>/);
+  assert.match(html, /<span class="craft-pf-num">1<\/span><span class="craft-pf-of">of 17<\/span>/); // 083: of the section (Thumb gusset, 17)
   // A stored part that is not finished still wins, even with an earlier unfinished part.
   const stored = mittensView(); stored.craft_project.active_part_id = "p2";
   assert.equal(buildCraftView(stored).active_part.name, "Mitten 1 · Top decreases");
@@ -448,6 +448,15 @@ const e2 = (html) => html.replace(/<section class="cp-section" aria-label="Pace"
 const duo = (html) => html.replace('<main class="craft-screen craft-main">', '<main class="craft-screen">').replace('<div class="craft-foot"><div class="craft-s2">', '<div class="craft-s2">');
 // Ravelry 2a adds a small "Edit" after the needles line under the project name (it opens the Needles & yarn sheet).
 const gear2a = (html) => html.replace(/ <button type="button" class="rv-go" aria-label="Edit the needles line">Edit<\/button><\/p>/, "</p>");
+// Craft interim fix (083): the big number, the next rows, the parts list place and the band ranges are the section's own
+// (Tree 2's row 7 of 19, not row 59 of 157), and a row in no band names its section. Every number in those places is
+// masked on both sides, so everything else still has to match the pin byte for byte.
+const nums083 = (html) => html
+  .replace(/<span class="craft-pf-num">\d+<\/span>/g, '<span class="craft-pf-num">#</span>').replace(/<span class="craft-pf-of">of \d+/g, '<span class="craft-pf-of">of #')
+  .replace(/<span>(row|round) \d+<\/span>/g, "<span>$1 #</span>").replace(/<p( class="craft-pf-now")?>(Row|Round) \d+<\/p>/g, "<p$1>$2 #</p>")
+  .replace(/<span>(?:[^<]* · )?(Row|Round) \d+(?: of \d+)?( · ridge \d+)?<\/span>/g, "<span>$1 #$2</span>")
+  .replace(/ title="([^":]*): \d+–\d+, /g, ' title="$1: #–#, ').replace(/<(span|p)>(rows|rounds) \d+–\d+/g, "<$1>$2 #–#")
+  .replace("<strong>No band for this row</strong>", "<strong>Border</strong>");
 await test("Before/after: the blanket and scarf screens render byte for byte as at ca00c76, apart from the header menu and S2's screen-on chip, timer card and action bar", () => {
   const pinned = JSON.parse(readFileSync(new URL("./fixtures/craft/screen-s1a.snapshot.json", import.meta.url), "utf8"));
   const now = pinnedInputs();
@@ -457,14 +466,15 @@ await test("Before/after: the blanket and scarf screens render byte for byte as 
     assert.match(after, MENU, `${name}: menu`);
     assert.match(after, S2_BLOCK, `${name}: S2 controls`);
     const s1 = s3fr3(e2(duo(gear2a(after))).replace(MENU, "").replace('<span class="craft-awake"></span>', '<span class="craft-readonly">Read only</span>').replace(S2_BLOCK, S1_TIMER));
-    assert.equal(s1, html, `${name} changed outside the S2 controls`);
+    assert.equal(nums083(s1), nums083(html), `${name} changed outside the S2 controls`);
   }
 });
 await test("SSR gaps: the craft screen says 21 of 24 rounds ticked, of 31, and lists 29–31 next", () => {
   const html = renderScreen(gapPart());
-  assert.match(html, /<span class="craft-pf-num">29<\/span><span class="craft-pf-of">of 31<\/span>/);
+  // 083: counted in the section (rows 22–28 are gone, so round 29 is its 22nd of 24) and the words without "Rnd N".
+  assert.match(html, /<span class="craft-pf-num">22<\/span><span class="craft-pf-of">of 24<\/span>/);
   assert.match(html, /· 21 of 24 rounds ticked/);
-  assert.match(html, /<li><span>round 30<\/span><p>Rnd 30 · knit<\/p><\/li><li><span>round 31<\/span>/);
+  assert.match(html, /<li><span>round 23<\/span><p>knit<\/p><\/li><li><span>round 24<\/span>/);
 });
 await test("SSR menu: a labelled disclosure (closed) with Remove from craft screen; the sheet says what stays", () => {
   const html = renderToStaticMarkup(createElement(CraftScreenMenu, { projectId: "p1", projectName: "Mittens", canRemove: true, partCount: 8, blockers: [] }));
