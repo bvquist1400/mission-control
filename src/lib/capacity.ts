@@ -1,7 +1,56 @@
 import type { Task, CapacityConfig, CapacityResult, RagStatus } from '../types/database';
+import { getDateOnlyInTimeZone } from './date-only';
+import { etDate } from './task-range';
 import { DEFAULT_WORKDAY_CONFIG } from './workday';
 
 export const CAPACITY_TIMEZONE = DEFAULT_WORKDAY_CONFIG.timezone;
+
+/**
+ * Which day capacity counts (redesign v2 step 3, part 3, D5): `today` as a
+ * YYYY-MM-DD New York day, else the New York day of `now` (default: the clock).
+ * Never the server's local midnight: on a UTC server that put a task due at the
+ * end of Tuesday (ET) on Wednesday from 8 PM ET on. `now` also says which day
+ * is really today, where a passed plan rolls to (a day computed ahead, such as
+ * tomorrow or a later weekday, gets no rolled plans).
+ */
+export interface CapacityDayOptions {
+  today?: string;
+  now?: Date;
+}
+
+function realToday(options: CapacityDayOptions): string {
+  return getDateOnlyInTimeZone(CAPACITY_TIMEZONE, options.now ?? new Date());
+}
+
+export function capacityToday(options: CapacityDayOptions = {}): string {
+  return options.today ?? realToday(options);
+}
+
+/**
+ * Whether a task's work counts on `day` (D5; Brent's Q1, Q3, Q5):
+ *   - its plan day is `day`;
+ *   - its plan day has passed and `day` is really today (the New York day of
+ *     `now`): a passed plan rolls forward to today, unless the task's due day
+ *     has passed too (an overdue task's old plan no longer matters, rules §3);
+ *   - it has no plan and is due on `day` (New York day).
+ * A task planned for another day does not count on `day`, whatever its due date:
+ * a task due Fri and planned Wed counts on Wed, not Fri (only when Fri comes
+ * with the task still open does its passed plan roll to Fri).
+ * Status is the caller's test (open tasks only).
+ */
+export function countsForCapacityDay(
+  task: Pick<Task, 'due_at'> & { plan_day?: string | null },
+  day: string,
+  today: string = day
+): boolean {
+  const due = etDate(task.due_at);
+  if (task.plan_day) {
+    if (task.plan_day === day) return true;
+    if (day === today && task.plan_day < today) return !(due !== null && due < today);
+    return false;
+  }
+  return due === day;
+}
 
 // Default capacity configuration from spec Section B
 export const DEFAULT_CAPACITY_CONFIG: CapacityConfig = {
@@ -49,17 +98,16 @@ export function calculateAvailableMinutes(
 /**
  * Calculate required minutes from tasks
  * Sum of estimated_minutes for:
- * - Tasks due today
+ * - Tasks whose work counts today (planned for today, a passed plan, or no plan and due today; New York day)
  * - Top 3 priority tasks (even if not due today)
  */
 export function calculateRequiredMinutes(
   tasks: Task[],
-  topTaskIds: Set<string> = new Set()
+  topTaskIds: Set<string> = new Set(),
+  options: CapacityDayOptions = {}
 ): number {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
+  const day = capacityToday(options);
+  const today = realToday(options);
 
   return tasks
     .filter((task) => {
@@ -68,13 +116,8 @@ export function calculateRequiredMinutes(
       // Include if in top 3
       if (topTaskIds.has(task.id)) return true;
 
-      // Include if due today
-      if (task.due_at) {
-        const dueDate = new Date(task.due_at);
-        return dueDate >= today && dueDate < tomorrow;
-      }
-
-      return false;
+      // Include if it counts today (plan, else due date)
+      return countsForCapacityDay(task, day, today);
     })
     .reduce((sum, task) => sum + task.estimated_minutes, 0);
 }
@@ -131,28 +174,23 @@ export function calculateCapacity(
   tasks: Task[],
   topTaskIds: Set<string>,
   meetingMinutes: number = 0,
-  config: CapacityConfig = DEFAULT_CAPACITY_CONFIG
+  config: CapacityConfig = DEFAULT_CAPACITY_CONFIG,
+  options: CapacityDayOptions = {}
 ): CapacityResult {
-  // Count focus tasks (planned/in-progress tasks for today)
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
+  // Count focus tasks (planned/in-progress tasks for today, New York day)
+  const day = capacityToday(options);
+  const today = realToday(options);
 
   const focusTasks = tasks.filter((task) => {
     if (task.status !== 'Planned' && task.status !== 'In Progress') return false;
     if (topTaskIds.has(task.id)) return true;
-    if (task.due_at) {
-      const dueDate = new Date(task.due_at);
-      return dueDate >= today && dueDate < tomorrow;
-    }
-    return false;
+    return countsForCapacityDay(task, day, today);
   });
 
   const focusTaskCount = focusTasks.length;
   const bufferMinutes = calculateBufferMinutes(focusTaskCount, config);
   const availableMinutes = calculateAvailableMinutes(focusTaskCount, meetingMinutes, config);
-  const requiredMinutes = calculateRequiredMinutes(tasks, topTaskIds);
+  const requiredMinutes = calculateRequiredMinutes(tasks, topTaskIds, options);
   const rag = determineRagStatus(requiredMinutes, availableMinutes);
   const estimationAccuracy = calculateEstimationAccuracy(tasks);
 
@@ -222,7 +260,7 @@ export function calculateWeekCapacity(
       .sort((a, b) => b.priority_score - a.priority_score);
     const topTaskIds = new Set(sortedTasks.slice(0, 3).map((t) => t.id));
 
-    results.set(dateStr, calculateCapacity(tasks, topTaskIds, 0, config));
+    results.set(dateStr, calculateCapacity(tasks, topTaskIds, 0, config, { today: dateStr }));
   }
 
   return results;

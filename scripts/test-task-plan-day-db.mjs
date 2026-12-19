@@ -36,6 +36,9 @@
 //         its plan; the API refuses a plan after the due day, in the past and
 //         on a multi-day task; create with a plan; the planned-tasks read for
 //         the Today preview (past plans included, Done / Parked excluded).
+// Brief (082, step 3 part 3): Park from a brief card clears the plan (source
+//         user); a pre-082 brief Undo moving the due date back before a later
+//         plan pulls the plan along (due_earlier).
 // Each test reports and the run continues; throwaway users are deleted at the end.
 // PLAN_DAY_TEST_BEFORE=1 takes 081 off and skips Part 1, to show the rule tests
 // failing on a database without 081 (fail-before-fix); 081 is put back at the
@@ -877,6 +880,70 @@ try {
     assert.deepEqual(ranged.map((r) => r.title), ["Later plan"]);
     assert.ok(Array.isArray(rows[0].checklist_rows));
     void later;
+  });
+  // Step 3 part 3 (082): the brief's own writes go through 081's rules like every other write.
+  await test("Brief (082): Park from a brief card clears the plan (reason parked, source user); a pre-082 brief Undo that puts the due date back before a plan set later pulls the plan along (due_earlier, source user)", async () => {
+    const { saveBrief, getBrief, actOnBriefItems } = await import("../src/lib/briefs/service.ts");
+    const { parseSaveBriefInput, parseBriefActions } = await import("../src/lib/briefs/validate.ts");
+    const u = await makeUser("plan-brief");
+    const parkTask = makeTask(u, { title: "Brief park", due_at: at(D(5)), plan_day: D(2) });
+    const undoTask = makeTask(u, { title: "Brief undo", due_at: at(D(4)) });
+    const parsed = parseSaveBriefInput(
+      { edition: "eod", date: TODAY, covered_meeting_ids: [], items: [{ kind: "carry_over", title: "Park me", task_ids: [parkTask] }, { kind: "carry_over", title: "Undo me", task_ids: [undoTask] }] },
+      new Date()
+    );
+    assert.equal(parsed.ok, true, parsed.errors?.join("\n"));
+    const saved = await saveBrief(admin, u, parsed.value, { appUrl: "http://localhost:3000", notifier: { send: async () => {} } });
+    const acts = (list) => {
+      const result = parseBriefActions(list);
+      assert.equal(result.ok, true, result.errors?.join("\n"));
+      return result.value;
+    };
+    const parked = await actOnBriefItems(admin, u, saved.code, acts([{ n: 1, action: "park" }]), { authSource: "session" });
+    assert.equal(parked.results[0].ok, true, JSON.stringify(parked.results[0]));
+    assert.equal(planOf(parkTask), "null");
+    assert.deepEqual(planMoves(parkTask), [[D(2), null, "user", "parked"]]);
+
+    // An item deferred before 082: its snapshot has no plan keys (due date only). The task was moved from D(1) to D(4),
+    // then planned for D(3) by hand; Undo puts D(1) back, so 081 pulls the plan to D(1).
+    const view = await getBrief(admin, u, saved.code, { appUrl: "http://localhost:3000" });
+    psql(`UPDATE brief_items SET state = 'deferred', prior_due = ${q(JSON.stringify([{ id: undoTask, due_at: at(D(1)), applied_due_at: at(D(4)) }]))}::jsonb WHERE brief_id = ${q(view.brief.id)} AND n = 2;`);
+    psql(`UPDATE tasks SET plan_day = ${q(D(3))} WHERE id = ${q(undoTask)};`);
+    const undone = await actOnBriefItems(admin, u, saved.code, acts([{ n: 2, action: "undo" }]), { authSource: "session" });
+    assert.equal(undone.results[0].ok, true, JSON.stringify(undone.results[0]));
+    assert.equal(psql(`SELECT due_at = ${q(at(D(1)))}::timestamptz FROM tasks WHERE id = ${q(undoTask)};`), "t");
+    assert.equal(planOf(undoTask), D(1));
+    assert.deepEqual(planMoves(undoTask).at(-1), [D(3), D(1), "user", "due_earlier"]);
+  });
+  await test("Brief route (082, D3): Tomorrow through PATCH /api/briefs/:code is logged 'user' from the page (session) and 'agent' from the AI assistant's key (act_on_brief_items lands here); due date untouched", async () => {
+    const briefsRoute = await import("../src/app/api/briefs/[code]/route.ts");
+    const { saveBrief } = await import("../src/lib/briefs/service.ts");
+    const { parseSaveBriefInput } = await import("../src/lib/briefs/validate.ts");
+    const { resolveTomorrowDate } = await import("../src/lib/briefs/due.ts");
+    const pageTask = makeTask(userA, { title: "Brief route page", due_at: at(D(9)) });
+    const keyTask = makeTask(userA, { title: "Brief route key", due_at: at(D(9)) });
+    const parsed = parseSaveBriefInput(
+      { edition: "eod", date: TODAY, covered_meeting_ids: [], items: [{ kind: "carry_over", title: "Page", task_ids: [pageTask] }, { kind: "carry_over", title: "Key", task_ids: [keyTask] }] },
+      new Date()
+    );
+    assert.equal(parsed.ok, true, parsed.errors?.join("\n"));
+    const saved = await saveBrief(admin, userA, parsed.value, { appUrl: "http://localhost:3000", notifier: { send: async () => {} } });
+    const tomorrow = resolveTomorrowDate(TODAY, new Date());
+    const dueBefore = psql(`SELECT due_at::text || '|' || coalesce(due_change_id::text, '') FROM tasks WHERE id = ${q(pageTask)};`);
+    const call = async (n, authSource) => {
+      const supabase = authSource === "session" ? clientA : admin;
+      const response = await briefsRoute.PATCH(req("PATCH", `/api/briefs/${saved.code}`, { actions: [{ n, action: "tomorrow" }] }, authSource, supabase), { params: Promise.resolve({ code: saved.code }) });
+      return { status: response.status, body: await response.json() };
+    };
+    const page = await call(1, "session");
+    assert.equal(page.status, 200, JSON.stringify(page.body));
+    assert.equal(page.body.results[0].plan_day, tomorrow);
+    const key = await call(2, "legacy_api_key");
+    assert.equal(key.status, 200, JSON.stringify(key.body));
+    assert.deepEqual(planMoves(pageTask), [[null, tomorrow, "user", "plan"]]);
+    assert.deepEqual(planMoves(keyTask), [[null, tomorrow, "agent", "plan"]]);
+    assert.equal(psql(`SELECT due_at::text || '|' || coalesce(due_change_id::text, '') FROM tasks WHERE id = ${q(pageTask)};`), dueBefore);
+    assert.equal(dueMoves(pageTask), 0);
   });
 } finally {
   if (BEFORE) {

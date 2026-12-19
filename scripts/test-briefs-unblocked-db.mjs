@@ -215,18 +215,25 @@ try {
     assert.equal((await unblockRow(task)).cleared_reason, "brief");
   });
 
-  await test("Today on a task with a later date: the trigger clears it as a due change, and Undo puts the date back", async () => {
+  await test("Today on a task with a later date (082, D1): its plan moves to today, the due date stays, the pill is cleared as 'brief'; Undo clears the plan again", async () => {
     const later = dueAtEndOf(6);
     const { task } = await unblockedTask(user.id, "Pull it in", { due_at: later });
     const { code } = await save(client, user.id);
     const row = await rowFor(user.id, code, task);
     const { results } = await act(client, user.id, code, [{ n: row.n, action: "move", date: etToday() }]);
     assert.equal(results[0].ok, true, results[0].error);
-    assert.equal((await taskRow(task)).unblocked_at, null);
-    assert.equal((await unblockRow(task)).cleared_reason, "redated");
+    assert.equal(results[0].plan_day, etToday());
+    const moved = await taskRow(task);
+    assert.equal(moved.unblocked_at, null);
+    assert.equal(Date.parse(moved.due_at), Date.parse(later), "the due date stays");
+    assert.equal((await unblockRow(task)).cleared_reason, "brief", "not a due change, so the brief clears it itself");
+    const { data: planned } = await admin.from("tasks").select("plan_day").eq("id", task).single();
+    assert.equal(planned.plan_day, etToday());
     const undone = await act(client, user.id, code, [{ n: row.n, action: "undo" }]);
     assert.equal(undone.results[0].ok, true, undone.results[0].error);
     assert.equal(Date.parse((await taskRow(task)).due_at), Date.parse(later));
+    const { data: restored } = await admin.from("tasks").select("plan_day").eq("id", task).single();
+    assert.equal(restored.plan_day, null);
     assert.equal((await rowFor(user.id, code, task)).state, "open");
   });
 

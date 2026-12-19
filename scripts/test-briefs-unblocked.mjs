@@ -2,8 +2,8 @@
 // Pure tests for the brief's "Recently unblocked" section (Baseline 2f6b39f2, S3,
 // no migration). No database: the service runs against an in-memory stand-in for
 // Supabase that keeps PostgREST's 1,000-row cap, whose clear_task_unblock and
-// brief_item_transition mirror 067 and 064 (a due-date change clears the pill, a
-// same-date write doesn't). The real functions run in test-briefs-unblocked-db.mjs.
+// brief_item_transition mirror 067 and 082 (a due-date change clears the pill, a
+// same-date write or a plan move doesn't; 082's plan_day and plan snapshot keys). The real functions run in test-briefs-unblocked-db.mjs.
 //
 // Every test runs even if an earlier one fails, so a run on the old code shows
 // each missing behaviour separately.
@@ -158,13 +158,27 @@ function transition(world, args) {
   const snapshot = [];
   for (const update of args.p_task_updates ?? []) {
     const task = world.tasks.get(update.id);
+    if ("expect_due_at" in update && iso(task.due_at) !== iso(update.expect_due_at)) {
+      const error = new Error("different date");
+      error.code = "MC064";
+      throw error;
+    }
+    if ("expect_plan_day" in update && (task.plan_day ?? null) !== (update.expect_plan_day ?? null)) {
+      const error = new Error("different plan");
+      error.code = "MC082";
+      throw error;
+    }
+    if ("due_at" in update || "plan_day" in update) {
+      snapshot.push({
+        id: update.id,
+        due_at: iso(task.due_at),
+        applied_due_at: "due_at" in update ? iso(update.due_at) : iso(task.due_at),
+        plan_day: task.plan_day ?? null,
+        applied_plan_day: "plan_day" in update ? (update.plan_day ?? null) : (task.plan_day ?? null),
+      });
+    }
+    if ("plan_day" in update) task.plan_day = update.plan_day ?? null;
     if ("due_at" in update) {
-      if ("expect_due_at" in update && iso(task.due_at) !== iso(update.expect_due_at)) {
-        const error = new Error("different date");
-        error.code = "MC064";
-        throw error;
-      }
-      snapshot.push({ id: update.id, due_at: iso(task.due_at), applied_due_at: iso(update.due_at) });
       // 067's trg_tasks_unblock_pill: any due change clears the pill; the same instant doesn't.
       if (iso(task.due_at) !== iso(update.due_at) && task.unblocked_at) clearPill(world, task.id, "redated");
       task.due_at = update.due_at;
@@ -652,9 +666,22 @@ await test("Pick a date landing on the date it already has, and Tomorrow likewis
   assert.equal(world.tasks.get(monday.id).unblocked_at, null);
 });
 
-await test("a task with a later due date: Today moves it and the due change itself clears the pill", async () => {
+await test("a task with a later due date: Today plans it for today (D1), the due date stays, so the pill is cleared through 067", async () => {
   const world = makeWorld();
   const task = addPill(world, 1, { due_at: LATER });
+  const { code } = await save(world);
+  const { results } = await act(world, code, [{ n: 1, action: "move", date: "2026-10-30" }]);
+  assert.equal(results[0].due_at, undefined, "no due date moved");
+  assert.equal(results[0].plan_day, "2026-10-30");
+  assert.equal(world.tasks.get(task.id).due_at, LATER);
+  assert.equal(world.tasks.get(task.id).plan_day, "2026-10-30");
+  assert.equal(clears(world).length, 1, "a plan move doesn't change the due date, so the pill is cleared on purpose");
+  assert.equal(world.tasks.get(task.id).unblocked_at, null);
+});
+
+await test("a task due before today: Today moves its due date (D1) and the due change itself clears the pill", async () => {
+  const world = makeWorld();
+  const task = addPill(world, 1, { due_at: "2026-10-29T03:59:59.999Z" }); // due Wed 10/28, now Fri 10/30
   const { code } = await save(world);
   const { results } = await act(world, code, [{ n: 1, action: "move", date: "2026-10-30" }]);
   assert.equal(results[0].due_at, END_OF_TODAY);
@@ -700,7 +727,8 @@ await test("Undo reopens a kept row and a moved one; the view offers it", async 
   const { results } = await act(world, code, [{ n: 1, action: "undo" }, { n: 2, action: "undo" }]);
   assert.deepEqual(results.map((result) => [result.ok, result.state, result.error]), [[true, "open", undefined], [true, "open", undefined]]);
   assert.equal(world.items[0].choice, null);
-  assert.equal(world.tasks.get(uuid(2)).due_at, LATER, "the date goes back");
+  assert.equal(world.tasks.get(uuid(2)).due_at, LATER, "the date stays where it was");
+  assert.equal(world.tasks.get(uuid(2)).plan_day, null, "the plan goes back to none");
   assert.equal(world.tasks.get(uuid(1)).unblocked_at, null, "a cleared pill does not come back");
 });
 

@@ -12,7 +12,10 @@
 // in the same transaction; Undo restoring the exact previous due date (including
 // none); the expect_due_at refusal (SQLSTATE MC064) rolling everything back; the
 // Nov 1 DST edge; Tomorrow now saving a snapshot too; and 064's rollback /
-// re-apply (psql through `docker exec`). The stack is left on 064.
+// re-apply (psql through `docker exec`). Step 3 part 3 (082): a task with no due
+// date gets its plan moved, not a due date (D1), and Undo clears that plan again;
+// 082 applies twice, its rollback restores 064's exact function (same security
+// settings and grants), and it re-applies. The stack is left on 082.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -47,6 +50,8 @@ const { parseSaveBriefInput, parseBriefActions } = await import("../src/lib/brie
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const MIGRATION_064 = read("../supabase/migrations/064_brief_item_prior_due.sql");
 const ROLLBACK_064 = read("../supabase/rollbacks/064_brief_item_prior_due.down.sql");
+const MIGRATION_082 = read("../supabase/migrations/082_brief_plan_day.sql");
+const ROLLBACK_082 = read("../supabase/rollbacks/082_brief_plan_day.down.sql");
 
 function psql(sql) {
   return execFileSync(
@@ -95,6 +100,12 @@ async function makeTask(userId, title, dueAt) {
   if (error) throw error;
   return data.id;
 }
+
+const planOf = async (id) => {
+  const { data, error } = await admin.from("tasks").select("plan_day").eq("id", id).single();
+  if (error) throw error;
+  return data.plan_day;
+};
 
 const dueOf = async (id) => {
   const { data, error } = await admin.from("tasks").select("due_at").eq("id", id).single();
@@ -184,20 +195,25 @@ try {
     assert.deepEqual({ state: raw.state, prior_due: raw.prior_due }, { state: "open", prior_due: null });
   });
 
-  await test("a task that had no due date gets 'no due date' back", async () => {
+  await test("D1: a task that had no due date gets its plan moved (still no due date); Undo clears the plan again", async () => {
     await actOnBriefItems(admin, alice.id, code, move(2, "2026-10-31"), { now: NOW });
-    assert.equal(await dueOf(undated), "2026-11-01T03:59:59.999Z"); // Sat 10/31 ends in EDT
+    assert.equal(await dueOf(undated), null);
+    assert.equal(await planOf(undated), "2026-10-31");
     await actOnBriefItems(admin, alice.id, code, actions([{ n: 2, action: "undo" }]), { now: NOW });
     assert.equal(await dueOf(undated), null);
+    assert.equal(await planOf(undated), null);
   });
 
-  await test("Move on a carry group writes every task in one transaction; Undo restores each, the undated one included", async () => {
+  await test("Move on a carry group writes every task in one transaction (D1: the dated one's due date, the undated one's plan); Undo restores each", async () => {
     await actOnBriefItems(admin, alice.id, code, move(3, "2026-11-01"), { now: NOW }); // the DST changeover Sunday
     assert.equal(await dueOf(g1), "2026-11-02T04:59:59.999Z");
-    assert.equal(await dueOf(g2), "2026-11-02T04:59:59.999Z");
+    assert.equal(await planOf(g1), null);
+    assert.equal(await dueOf(g2), null);
+    assert.equal(await planOf(g2), "2026-11-01");
     await actOnBriefItems(admin, alice.id, code, actions([{ n: 3, action: "undo" }]), { now: NOW });
     assert.equal(await dueOf(g1), "2026-10-28T03:59:59.999Z");
     assert.equal(await dueOf(g2), null);
+    assert.equal(await planOf(g2), null);
   });
 
   await test("Tomorrow now saves a snapshot too, so its Undo works", async () => {
@@ -219,6 +235,7 @@ try {
     assert.equal((await rawItem(alice.id, code, 3)).state, "deferred");
     assert.equal(await dueOf(g1), "2026-11-10T04:59:59.999Z", "g1 is not restored on its own");
     assert.equal(await dueOf(g2), "2026-11-20T04:59:59.999Z");
+    assert.equal(await planOf(g2), "2026-11-09", "g2's plan is not cleared on its own either");
   });
 
   await test("a deferred item without a snapshot (moved before 064) gets a plain 400 on Undo", async () => {
@@ -267,7 +284,7 @@ try {
     assert.equal(again.results[0].already, true);
   });
 
-  await test("064: applies twice, rolls back to 058's exact function and drops the column, re-applies", async () => {
+  await test("082: applies twice, rolls back to 064's exact function (same security settings and grants), re-applies; then 064: applies twice, rolls back to 058's exact function and drops the column, re-applies", async () => {
     const fnDef = () => psql(`SELECT md5(pg_get_functiondef('public.brief_item_transition(uuid,uuid,text,text,jsonb,jsonb,jsonb)'::regprocedure));`);
     const fnMeta = () =>
       psql(`SELECT prosecdef::text || '|' || coalesce(array_to_string(proconfig, ','), '') || '|' ||
@@ -278,9 +295,23 @@ try {
     const hasColumn = () => psql(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'brief_items' AND column_name = 'prior_due';`);
     const taskDates = () => psql(`SELECT md5(string_agg(t.id::text || coalesce(t.due_at::text, ''), ',' ORDER BY t.id)) FROM tasks t WHERE t.user_id = '${alice.id}';`);
 
-    const on064 = fnDef();
+    // The stack starts on 082.
+    const on082 = fnDef();
     const meta = fnMeta();
     assert.equal(meta, "false|search_path=public|false|true|true");
+    psql(MIGRATION_082);
+    assert.equal(fnDef(), on082, "applying 082 twice gives the same function");
+    const datesBefore082 = taskDates();
+    psql(ROLLBACK_082);
+    const on064 = fnDef();
+    assert.notEqual(on064, on082);
+    assert.equal(fnMeta(), meta, "same security settings and grants after 082's rollback");
+    assert.equal(taskDates(), datesBefore082, "082's rollback touched no task");
+    psql(MIGRATION_064);
+    assert.equal(fnDef(), on064, "082's rollback is 064's exact function (064 re-applied on top changes nothing)");
+    psql(ROLLBACK_082); // re-running is safe
+    assert.equal(fnDef(), on064);
+
     assert.equal(hasColumn(), "1");
     psql(MIGRATION_064);
     assert.equal(fnDef(), on064, "applying 064 twice gives the same function");
@@ -297,12 +328,17 @@ try {
     assert.equal(fnDef(), on064, "re-applied");
     assert.equal(fnMeta(), meta);
     assert.equal(hasColumn(), "1");
+
+    psql(MIGRATION_082);
+    assert.equal(fnDef(), on082, "082 re-applied");
+    assert.equal(fnMeta(), meta);
   });
 } finally {
   try {
     psql(MIGRATION_064);
+    psql(MIGRATION_082);
   } catch (error) {
-    console.error("could not re-apply 064:", error.message);
+    console.error("could not re-apply 064/082:", error.message);
   }
   for (const user of users) await admin.auth.admin.deleteUser(user.id).catch(() => null);
 }

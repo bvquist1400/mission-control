@@ -97,6 +97,7 @@
     "test:briefs-refresh-db": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-briefs-refresh-db.mjs",
     "test:briefs-pick-date": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-briefs-pick-date.mjs",
     "test:briefs-pick-date-db": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-briefs-pick-date-db.mjs",
+    "test:capacity": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-capacity.mjs",
     "test:briefs-accept": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-briefs-accept.mjs",
     "test:intake-email": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-intake-email.mjs",
     "test:backlog-speed": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-backlog-speed.mjs",

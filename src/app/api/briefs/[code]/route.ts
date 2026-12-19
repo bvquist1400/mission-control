@@ -45,7 +45,10 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     }
 
     const { code } = await params;
-    const result = await actOnBriefItems(auth.context.supabase, auth.context.userId, code, parsed.value);
+    // The plan log (081) records a brief Tomorrow / Move as 'user' from the page and 'agent' from MCP (D3).
+    const result = await actOnBriefItems(auth.context.supabase, auth.context.userId, code, parsed.value, {
+      authSource: auth.context.authSource,
+    });
     // 409: an item changed under this call (nothing was applied to it); 207: some other entry failed.
     const conflict = result.results.some((entry) => entry.conflict);
     const failed = result.results.some((entry) => !entry.ok);

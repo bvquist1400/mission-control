@@ -278,7 +278,22 @@ export interface BriefRow {
 export interface BriefPriorDue {
   id: string;
   due_at: string | null;
-  applied_due_at: string;
+  /** The due date the move left (082: the unchanged one, possibly none, when only the plan moved). */
+  applied_due_at: string | null;
+  /** 082 only (absent on items saved before it): the plan before the move and the plan the move left. */
+  plan_day?: string | null;
+  applied_plan_day?: string | null;
+}
+
+/**
+ * A deferred carry item's move, as the page and the API see it (082; null for an
+ * item saved before it): the ET day, and which tasks had their plan moved and
+ * which their due date (D1). The snapshot itself stays on the server.
+ */
+export interface BriefDeferral {
+  day: string;
+  planned_task_ids: string[];
+  due_moved_task_ids: string[];
 }
 
 export interface BriefItemRow {
@@ -300,6 +315,8 @@ export interface BriefItemRow {
   prior_due?: BriefPriorDue[] | null;
   /** A deferred carry item whose move can be undone (it has a saved snapshot), or a kept Recently unblocked row. */
   can_undo?: boolean;
+  /** A deferred carry item saved since 082: what its Tomorrow / Move changed (plan or due date). */
+  deferral?: BriefDeferral | null;
   acted_at: string | null;
   created_at: string;
   updated_at: string;
@@ -310,6 +327,8 @@ export interface BriefTaskSummary {
   title: string;
   status: string;
   due_at: string | null;
+  /** The ET day it is planned for (081), or null. */
+  plan_day?: string | null;
   /** "brent" | "agent" (migration 056). */
   owner?: string | null;
 }

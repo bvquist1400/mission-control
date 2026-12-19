@@ -1,3 +1,4 @@
+import type { PlanDayTodayTask } from "../briefing/plan-today";
 import type { CapacityResult, TaskWithImplementation } from "../../types/database";
 
 export type WorkIntelligenceConfidence = "high" | "medium" | "low";
@@ -126,6 +127,12 @@ export interface WorkIntelligenceSnapshot {
   followUpRiskTasks: WorkIntelligenceTask[];
   statusUncertainTasks: WorkIntelligenceTask[];
   quietInProgressTasks: WorkIntelligenceTask[];
+  /** Planned for today (D4, `buildPlanDayToday`): separate from the due-date lists, which it never changes. */
+  planDayTodayTasks: PlanDayTodayTask<WorkIntelligenceTask>[];
+  /** Of those, the ones not due today (the mock's "planned ahead"). */
+  planDayPlannedAhead: number;
+  /** "1 due today · 2 planned ahead · 1 overdue". */
+  planDayLine: string;
   remainingEvents: WorkIntelligenceEvent[];
   remainingMeetingMinutes: number;
   meetingHeavyAfternoon: boolean;

@@ -24,7 +24,7 @@ import { assistantReviewLine } from "@/lib/briefs/copy";
 import { stuckUnblocksText } from "@/lib/briefs/unblocked";
 import { refreshLineText } from "@/lib/briefs/refresh-view";
 import { buildDayTimeline } from "@/components/briefs/timeline";
-import type { BriefCounts, BriefItemRow, BriefMeetingRef, BriefTaskSummary, BriefTile, BriefView } from "@/lib/briefs/types";
+import type { BriefCounts, BriefDeferral, BriefItemRow, BriefMeetingRef, BriefTaskSummary, BriefTile, BriefView } from "@/lib/briefs/types";
 
 type Override = { baseUpdatedAt: string; patch: Partial<BriefItemRow> };
 
@@ -35,6 +35,8 @@ interface ActResult {
   task_id?: string;
   choice?: string;
   due_at?: string | null;
+  /** Tomorrow / Move: which tasks had their plan moved and which their due date (082). */
+  deferral?: BriefDeferral;
   owner?: string;
   already?: boolean;
   error?: string;
@@ -187,15 +189,18 @@ export function BriefPage({ view, lateDigestBanner = null }: { view: BriefView; 
           patch.dismissed_reason = request.reason ?? null;
           patch.dismissed_note = request.note ?? null;
         }
-        if (request.action === "undo") Object.assign(patch, { dismissed_reason: null, dismissed_note: null, choice: null, can_undo: false });
+        if (request.action === "undo") Object.assign(patch, { dismissed_reason: null, dismissed_note: null, choice: null, can_undo: false, deferral: null });
         if (result.state === "deferred" && !result.already) {
-          // Tomorrow / Move just saved the earlier dates (064), so Undo is on offer straight away.
+          // Tomorrow / Move just saved the earlier dates and plans (064, 082), so Undo is on offer straight away.
           patch.can_undo = true;
+          if (result.deferral) patch.deferral = result.deferral;
           const dueAt = result.due_at;
-          if (dueAt) {
+          // Only the tasks whose due date moved get the new date; a plan move leaves the due date alone (D1).
+          const dueMovedIds = result.deferral ? result.deferral.due_moved_task_ids : item.task_ids;
+          if (dueAt && dueMovedIds.length) {
             setMovedTasks((current) => {
               const next = { ...current };
-              for (const id of item.task_ids) next[id] = { base: view.tasks[id]?.due_at ?? null, due_at: dueAt };
+              for (const id of dueMovedIds) next[id] = { base: view.tasks[id]?.due_at ?? null, due_at: dueAt };
               return next;
             });
           }

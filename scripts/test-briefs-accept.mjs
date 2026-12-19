@@ -2,8 +2,9 @@
 // Pure tests for Accept scheduling (task 98683030, migration 058): the due
 // choices Today / Tomorrow / This week / No date / the notes' date, resolved in
 // ET to the end of the day; strict validation of `due` on actions and of
-// `suggested_due` on proposals; the page's date labels. No database; see
-// test-briefs-accept-db.mjs for that.
+// `suggested_due` on proposals; the page's date labels. Step 3 part 3 (082):
+// how a brief Tomorrow / Move picks plan or due date per task (D1), what the
+// row says, and the MCP text. No database; see test-briefs-accept-db.mjs for that.
 //
 // Every test runs even if an earlier one fails, so a run on the old code shows
 // each missing behaviour separately.
@@ -261,6 +262,101 @@ await test("the notes chip says 'from notes', and 'from notes, passed' once the 
   need(format, "notesDueLabel");
   assert.equal(format.notesDueLabel("2026-10-12", false), "Mon 10/12 \u00b7 from notes");
   assert.equal(format.notesDueLabel("2026-09-28", true), "Mon 9/28 \u00b7 from notes, passed");
+});
+
+// ---------------------------------------------------------------------------
+// Step 3 part 3 (082, D1 option a): a brief Tomorrow / Move moves each task's
+// plan when the day is on or before its due day (or it has no due date), else
+// its due date with the plan cleared; never a cascade. The row says which.
+// ---------------------------------------------------------------------------
+
+const carryPlan = await load("../src/lib/briefs/carry-plan.ts");
+const EOD = (day) => {
+  // End of an ET day as the brief writes it (23:59:59.999 New York).
+  need(due, "resolvePickedDueAt");
+  return due.resolvePickedDueAt(day, new Date(`${day}T12:00:00Z`));
+};
+
+await test("D1 carryMoveKind: on or before the due ET day (the day itself included) or no due date moves the plan; after it moves the due date", () => {
+  need(carryPlan, "carryMoveKind");
+  const dueTue = { due_at: EOD("2026-12-22") };
+  assert.equal(carryPlan.carryMoveKind(dueTue, "2026-12-21"), "plan", "Fri brief, Tomorrow = Mon, due Tue");
+  assert.equal(carryPlan.carryMoveKind(dueTue, "2026-12-22"), "plan", "the due day itself");
+  assert.equal(carryPlan.carryMoveKind(dueTue, "2026-12-23"), "due", "after the due day");
+  assert.equal(carryPlan.carryMoveKind({ due_at: EOD("2026-12-18") }, "2026-12-21"), "due", "due today, Tomorrow is later");
+  assert.equal(carryPlan.carryMoveKind({ due_at: null }, "2027-03-01"), "plan", "no due date");
+});
+
+await test("D1 carryMoveKind: the due day is the ET day (11:30 PM ET is still that day, though UTC says the next)", () => {
+  need(carryPlan, "carryMoveKind");
+  const lateEt = { due_at: "2026-12-23T04:30:00.000Z" }; // Tue 12/22 11:30 PM EST
+  assert.equal(carryPlan.carryMoveKind(lateEt, "2026-12-22"), "plan");
+  assert.equal(carryPlan.carryMoveKind(lateEt, "2026-12-23"), "due");
+});
+
+await test("D1 carryMoveKind: a task that can't hold a plan (multi-day, Parked, repeating pattern) keeps the due move", () => {
+  need(carryPlan, "carryMoveKind");
+  const day = "2026-12-21";
+  assert.equal(carryPlan.carryMoveKind({ due_at: EOD("2026-12-30"), start_at: "2026-12-14T14:00:00.000Z" }, day), "due");
+  assert.equal(carryPlan.carryMoveKind({ due_at: EOD("2026-12-30"), status: "Parked" }, day), "due");
+  assert.equal(carryPlan.carryMoveKind({ due_at: EOD("2026-12-30"), is_recurring_template: true }, day), "due");
+  assert.equal(carryPlan.carryMoveKind({ due_at: EOD("2026-12-30"), start_at: EOD("2026-12-30") }, day), "plan", "a start on the due day is not multi-day");
+});
+
+const planEntry = (id, before, plan = null, applied = "2026-12-21") => ({ id, due_at: before, applied_due_at: before, plan_day: plan, applied_plan_day: applied });
+const dueEntry = (id, before, after, plan = null) => ({ id, due_at: before, applied_due_at: after, plan_day: plan, applied_plan_day: null });
+
+await test("deferralSummary: which tasks had their plan moved and which their due date, and the day; null for an item saved before 082", () => {
+  need(carryPlan, "deferralSummary");
+  assert.deepEqual(carryPlan.deferralSummary([planEntry("a", EOD("2026-12-22"))]), { day: "2026-12-21", planned_task_ids: ["a"], due_moved_task_ids: [] });
+  assert.deepEqual(carryPlan.deferralSummary([dueEntry("b", EOD("2026-12-18"), EOD("2026-12-21"), "2026-12-18")]), { day: "2026-12-21", planned_task_ids: [], due_moved_task_ids: ["b"] });
+  assert.deepEqual(
+    carryPlan.deferralSummary([planEntry("a", null), dueEntry("b", EOD("2026-12-17"), EOD("2026-12-21"))]),
+    { day: "2026-12-21", planned_task_ids: ["a"], due_moved_task_ids: ["b"] }
+  );
+  assert.equal(carryPlan.deferralSummary([{ id: "c", due_at: null, applied_due_at: EOD("2026-12-21") }]), null, "pre-082 snapshot");
+  assert.equal(carryPlan.deferralSummary(null), null);
+  assert.equal(carryPlan.deferralSummary([]), null);
+});
+
+await test("entryMovedTo: the plan day a plan move set, the due date's ET day for a due move or an entry saved before 082 (Tomorrow / Move repeats compare against it)", () => {
+  need(carryPlan, "entryMovedTo");
+  assert.equal(carryPlan.entryMovedTo(planEntry("a", EOD("2026-12-30"), null, "2026-12-22")), "2026-12-22");
+  assert.equal(carryPlan.entryMovedTo(dueEntry("b", EOD("2026-12-17"), EOD("2026-12-21"))), "2026-12-21");
+  assert.equal(carryPlan.entryMovedTo({ id: "c", due_at: null, applied_due_at: EOD("2026-11-01") }), "2026-11-01");
+  assert.equal(carryPlan.entryMovedTo(undefined), null);
+});
+
+await test("deferralText: the row says 'Planned for Mon 21 · Due Tue 22', 'Planned for Mon 21' (no due date) or 'Due moved to Mon 21'; a group counts each kind", () => {
+  need(carryPlan, "deferralText");
+  const dues = { a: EOD("2026-12-22"), u: null, b: EOD("2026-12-21") };
+  const lookup = (id) => dues[id];
+  const one = (planned, moved) => ({ day: "2026-12-21", planned_task_ids: planned, due_moved_task_ids: moved });
+  assert.equal(carryPlan.deferralText(one(["a"], []), ["a"], lookup), "Planned for Mon 21 · Due Tue 22");
+  assert.equal(carryPlan.deferralText(one(["u"], []), ["u"], lookup), "Planned for Mon 21");
+  assert.equal(carryPlan.deferralText(one([], ["b"]), ["b"], lookup), "Due moved to Mon 21");
+  assert.equal(carryPlan.deferralText(one(["a", "u"], []), ["a", "u"], lookup), "All 2 planned for Mon 21");
+  assert.equal(carryPlan.deferralText(one([], ["b", "a"]), ["b", "a"], lookup), "All 2 due moved to Mon 21");
+  assert.equal(carryPlan.deferralText(one(["a", "u"], ["b"]), ["a", "u", "b"], lookup), "2 planned for Mon 21 · 1 due moved to Mon 21");
+});
+
+await test("MCP act_on_brief_items says how Tomorrow / Move choose plan or due date, that nothing cascades, and that Undo puts back exactly what changed; the word 'Claude' never appears", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../src/app/api/mcp/route.ts", import.meta.url), "utf8");
+  const start = source.indexOf("'Act on numbered items of a stored brief");
+  assert.ok(start > 0, "act_on_brief_items description found");
+  const text = source.slice(start, source.indexOf("',\n", start));
+  assert.match(text, /on or before its due day, or it has no due date, they move its plan day/);
+  assert.match(text, /after its due day, they move its due date to the end of that ET day and clear its plan/);
+  assert.match(text, /Neither ever cascades/);
+  assert.match(text, /planned_task_ids, due_moved_task_ids/);
+  assert.match(text, /puts back exactly what changed/);
+  assert.match(text, /refused if the task\\'s plan or due date was changed since/);
+  assert.doesNotMatch(text, /Claude/);
+  const briefing = source.slice(source.indexOf("'Get a daily briefing snapshot"), source.indexOf("Modes: morning, midday, eod, auto."));
+  assert.match(briefing, /today\.plan_day_today/);
+  assert.match(briefing, /1 due today · 2 planned ahead · 1 overdue/);
+  assert.match(briefing, /Capacity counts the New York day/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

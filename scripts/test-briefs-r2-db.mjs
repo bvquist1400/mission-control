@@ -222,8 +222,11 @@ try {
     assert.equal(first.value.results[0].ok, true);
     assert.equal(repeat.value.results[0].ok, true);
     assert.equal(repeat.value.results[0].already, true);
-    const { data } = await admin.from("tasks").select("due_at").eq("id", task).single();
-    assert.equal(new Date(data.due_at).toISOString(), first.value.results[0].due_at, "the due date really is set");
+    // 082 (D1): the task has no due date, so Tomorrow moves its plan (the due date stays none).
+    const { data } = await admin.from("tasks").select("due_at, plan_day").eq("id", task).single();
+    assert.ok(first.value.results[0].plan_day, JSON.stringify(first.value.results[0]));
+    assert.equal(data.plan_day, first.value.results[0].plan_day, "the plan really is set");
+    assert.equal(data.due_at, null);
   });
 
   await test("notify: a save that loses the claim never reports 'sent' before delivery", async () => {

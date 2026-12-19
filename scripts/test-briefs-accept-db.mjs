@@ -9,9 +9,12 @@
 //
 // Accept creates the task owned by Brent with the chosen due date (default
 // Tomorrow, "none" = no date); a repeat Accept never changes the task; the
-// function refuses a bad due_at without claiming the item. The last test
-// rolls 058 back and re-applies it (psql through `docker exec`), then leaves
-// the stack on 064 (the current brief_item_transition).
+// function refuses a bad due_at without claiming the item. Step 3 part 3
+// (082): a brief Tomorrow / Move moves the plan or the due date per task (D1),
+// Undo puts back exactly what changed (MC064 / MC082 refusals), items saved
+// before 082 still undo, and the plan log says 'user' (page) or 'agent' (MCP).
+// The last test rolls 058 back and re-applies it (psql through `docker exec`),
+// then leaves the stack on 082 (the current brief_item_transition).
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -48,6 +51,7 @@ const due = await import("../src/lib/briefs/due.ts").catch(() => ({}));
 const MIGRATION_055 = readFileSync(new URL("../supabase/migrations/055_add_briefs.sql", import.meta.url), "utf8");
 const MIGRATION_058_URL = new URL("../supabase/migrations/058_brief_accept_owner_due.sql", import.meta.url);
 const MIGRATION_064_URL = new URL("../supabase/migrations/064_brief_item_prior_due.sql", import.meta.url);
+const MIGRATION_082_URL = new URL("../supabase/migrations/082_brief_plan_day.sql", import.meta.url);
 const ROLLBACK_058_URL = new URL("../supabase/rollbacks/058_brief_accept_owner_due.down.sql", import.meta.url);
 const read = (fileUrl) => readFileSync(fileUrl, "utf8");
 
@@ -294,6 +298,267 @@ try {
     assert.equal(iso(offsetTask.due_at), "2026-10-07T03:59:59.999Z");
   });
 
+  // -------------------------------------------------------------------------
+  // Step 3 part 3 (migration 082, Brent Q12 + D1 option a, 12/18): a brief Tomorrow /
+  // Move moves each task's PLAN when the picked day is on or before its due day (or it
+  // has no due date), else its DUE DATE with the plan cleared; never a cascade. Undo
+  // puts back exactly what changed and refuses if either changed since (MC064 / MC082);
+  // the plan log says 'user' for the page and 'agent' for MCP. These run before the 058
+  // test below (which swaps the function out) and report each failure separately.
+  // -------------------------------------------------------------------------
+  const planFailures = [];
+  async function planTest(name, fn) {
+    try {
+      await fn();
+      passed += 1;
+      console.log(`ok - ${name}`);
+    } catch (error) {
+      planFailures.push(name);
+      console.log(`not ok - ${name}\n  ${String(error?.stack ?? error).split("\n").slice(0, 8).join("\n  ")}`);
+    }
+  }
+  const FRI = new Date("2026-12-18T22:00:00Z"); // Fri 12/18, 5:00 PM EST
+  // End of an ET day as the brief writes it (December / January: EST, UTC-5); past days too (no "before today" check).
+  const endOf = (day) => new Date(Date.parse(`${day}T23:59:59.999-05:00`)).toISOString();
+  async function planTask(userId, title, patch = {}) {
+    const { data, error } = await admin
+      .from("tasks")
+      .insert({ user_id: userId, title, status: "Planned", task_type: "Task", priority_score: 61, ...patch })
+      .select("id")
+      .single();
+    if (error) throw error;
+    return data.id;
+  }
+  const taskRow = (id) =>
+    JSON.parse(psql(`SELECT json_build_object('due_at', due_at, 'plan_day', plan_day, 'due_change_id', due_change_id, 'priority_score', priority_score, 'status', status)::text FROM tasks WHERE id = '${id}';`));
+  const dueIso = (id) => {
+    const value = taskRow(id).due_at;
+    return value === null ? null : new Date(value).toISOString();
+  };
+  const planOf = (id) => taskRow(id).plan_day;
+  const planMoves = (id) =>
+    JSON.parse(psql(`SELECT coalesce(json_agg(json_build_array(old_plan_day, new_plan_day, source, reason) ORDER BY moved_at, id), '[]')::text FROM task_plan_moves WHERE task_id = '${id}';`));
+  const dueMoveCount = (id) => Number(psql(`SELECT count(*) FROM task_due_moves WHERE task_id = '${id}';`));
+  const rawPrior = async (userId, code, n) => {
+    const view = await getBrief(admin, userId, code, { appUrl: APP_URL });
+    const { data, error } = await admin.from("brief_items").select("state, prior_due").eq("brief_id", view.brief.id).eq("n", n).single();
+    if (error) throw error;
+    return data;
+  };
+  const viewItem = async (userId, code, n) => (await getBrief(admin, userId, code, { appUrl: APP_URL })).items.find((entry) => entry.n === n);
+  async function waiterOn(userId, blockerId, title) {
+    const waiter = await planTask(userId, title, { due_at: endOf("2026-12-23"), status: "Backlog" });
+    const { error } = await admin.from("task_dependencies").insert({ user_id: userId, task_id: waiter, depends_on_task_id: blockerId });
+    if (error) throw error;
+    return waiter;
+  }
+  const PAGE = { now: FRI, authSource: "session" };
+  const MCP = { now: FRI, authSource: "legacy_api_key" };
+  const carry = (title, taskIds) => ({ kind: taskIds.length > 1 ? "carry_group" : "carry_over", title, task_ids: taskIds });
+
+  const bob = await makeUser("bob");
+  users.push(bob);
+  const planDue = await planTask(bob.id, "Due Tue, carried", { due_at: endOf("2026-12-22") }); // #1
+  const planDueWaiters = [await waiterOn(bob.id, planDue, "Waits on Tue task A"), await waiterOn(bob.id, planDue, "Waits on Tue task B")];
+  const dueToday = await planTask(bob.id, "Due today, carried", { due_at: endOf("2026-12-18"), plan_day: "2026-12-18" }); // #2
+  const dueTodayWaiter = await waiterOn(bob.id, dueToday, "Waits on today task");
+  const dueLater = await planTask(bob.id, "Due Wed 30", { due_at: endOf("2026-12-30") }); // #3
+  const dueSoon = await planTask(bob.id, "Due Tue 22", { due_at: endOf("2026-12-22") }); // #4
+  const gUndated = await planTask(bob.id, "Group: no date", { status: "Backlog" });
+  const gLater = await planTask(bob.id, "Group: due Wed 23", { due_at: endOf("2026-12-23"), plan_day: "2026-12-19" });
+  const gToday = await planTask(bob.id, "Group: due today", { due_at: endOf("2026-12-18") }); // #5 = group
+  const refusePlan = await planTask(bob.id, "Plan changed after", { due_at: endOf("2026-12-30") }); // #6
+  const refuseDue = await planTask(bob.id, "Due changed after", { due_at: endOf("2026-12-30") }); // #7
+  const halfA = await planTask(bob.id, "Half A", { due_at: endOf("2026-12-30") });
+  const halfB = await planTask(bob.id, "Half B", { due_at: endOf("2026-12-17") }); // #8 = group
+  const legacy = await planTask(bob.id, "Saved before 082", { due_at: endOf("2026-12-21") }); // #9
+  const agentTask = await planTask(bob.id, "Agent moves it", { due_at: endOf("2026-12-30") }); // #10
+  const repeatTask = await planTask(bob.id, "Tomorrow twice", { due_at: endOf("2026-12-30") }); // #11
+  const pageTask = await planTask(bob.id, "Page path", { due_at: endOf("2026-12-30") }); // #12
+  const brief = await saveItems(bob.id, "2026-12-18", [
+    carry("Tue task", [planDue]),
+    carry("Today task", [dueToday]),
+    carry("Wed 30 task", [dueLater]),
+    carry("Tue 22 task", [dueSoon]),
+    carry("Mixed group", [gUndated, gLater, gToday]),
+    carry("Refuse on plan", [refusePlan]),
+    carry("Refuse on due", [refuseDue]),
+    carry("Half group", [halfA, halfB]),
+    carry("Legacy", [legacy]),
+    carry("Agent", [agentTask]),
+    carry("Repeat", [repeatTask]),
+    carry("Page", [pageTask]),
+  ]);
+  const pc = brief.code;
+  const tomorrow = (n, options = PAGE) => actOnBriefItems(admin, bob.id, pc, actions([{ n, action: "tomorrow" }]), options);
+  const moveTo = (n, date, options = PAGE) => actOnBriefItems(admin, bob.id, pc, actions([{ n, action: "move", date }]), options);
+  const undo = (n, options = PAGE) => actOnBriefItems(admin, bob.id, pc, actions([{ n, action: "undo" }]), options);
+
+  const before1 = taskRow(planDue);
+  const waitersBefore = planDueWaiters.map(taskRow);
+  await planTest("D1: Tomorrow from a Fri brief on a task due Tue moves only the plan to Mon (the next weekday): due_at, due_change_id and priority unchanged, no task_due_moves row, one 'user' plan row, waiting tasks untouched", async () => {
+    const result = await tomorrow(1);
+    const entry = result.results[0];
+    assert.equal(entry.ok, true, JSON.stringify(entry));
+    assert.equal(entry.state, "deferred");
+    assert.equal(entry.plan_day, "2026-12-21");
+    assert.equal(entry.due_at, undefined, "no due date moved");
+    assert.deepEqual(entry.deferral, { day: "2026-12-21", planned_task_ids: [planDue], due_moved_task_ids: [] });
+    const after = taskRow(planDue);
+    assert.equal(after.plan_day, "2026-12-21");
+    assert.deepEqual({ ...after, plan_day: null }, { ...before1, plan_day: null }, "due_at, due_change_id, priority and status unchanged");
+    assert.equal(dueMoveCount(planDue), 0, "no task_due_moves row");
+    assert.deepEqual(planMoves(planDue), [[null, "2026-12-21", "user", "plan"]]);
+    assert.deepEqual(planDueWaiters.map(taskRow), waitersBefore, "the waiting tasks are unchanged");
+    for (const id of planDueWaiters) assert.equal(dueMoveCount(id), 0);
+    const view = await viewItem(bob.id, pc, 1);
+    assert.equal(view.can_undo, true);
+    assert.deepEqual(view.deferral, { day: "2026-12-21", planned_task_ids: [planDue], due_moved_task_ids: [] });
+    assert.equal("prior_due" in view, false);
+    const raw = await rawPrior(bob.id, pc, 1);
+    assert.deepEqual(raw.prior_due.map((e) => [e.plan_day, e.applied_plan_day, iso(e.due_at), iso(e.applied_due_at)]), [[null, "2026-12-21", endOf("2026-12-22"), endOf("2026-12-22")]]);
+  });
+
+  const before2 = taskRow(dueToday);
+  const waiterBefore2 = taskRow(dueTodayWaiter);
+  await planTest("D1: Tomorrow on a task due today moves its due date to Mon (end of day) and clears its plan in the same write; no cascade, waiting task unchanged", async () => {
+    const result = await tomorrow(2);
+    const entry = result.results[0];
+    assert.equal(entry.ok, true, JSON.stringify(entry));
+    assert.equal(entry.due_at, endOf("2026-12-21"));
+    assert.equal(entry.plan_day, undefined);
+    assert.deepEqual(entry.deferral, { day: "2026-12-21", planned_task_ids: [], due_moved_task_ids: [dueToday] });
+    assert.equal(dueIso(dueToday), endOf("2026-12-21"));
+    assert.equal(planOf(dueToday), null, "the plan is cleared, so it sits on its new due day");
+    assert.notEqual(taskRow(dueToday).due_change_id, before2.due_change_id, "a real due change");
+    assert.equal(dueMoveCount(dueToday), 1, "one due move, as before");
+    assert.deepEqual(planMoves(dueToday), [["2026-12-18", null, "user", "plan"]]);
+    assert.deepEqual(taskRow(dueTodayWaiter), waiterBefore2, "no cascade");
+    assert.equal(dueMoveCount(dueTodayWaiter), 0);
+  });
+
+  await planTest("D1: Move to a day on or before the due day moves the plan (the due day itself included); Move to a later day moves the due date and clears the plan", async () => {
+    const onDue = await moveTo(3, "2026-12-30");
+    assert.equal(onDue.results[0].plan_day, "2026-12-30");
+    assert.equal(planOf(dueLater), "2026-12-30");
+    assert.equal(dueIso(dueLater), endOf("2026-12-30"));
+    const later = await moveTo(4, "2026-12-28");
+    assert.equal(later.results[0].due_at, endOf("2026-12-28"));
+    assert.equal(dueIso(dueSoon), endOf("2026-12-28"));
+    assert.equal(planOf(dueSoon), null);
+  });
+
+  await planTest("D1: a carry_group with both kinds: each task follows its own rule, in one write", async () => {
+    const result = await tomorrow(5);
+    const entry = result.results[0];
+    assert.equal(entry.ok, true, JSON.stringify(entry));
+    assert.deepEqual(entry.deferral, { day: "2026-12-21", planned_task_ids: [gUndated, gLater], due_moved_task_ids: [gToday] });
+    assert.equal(planOf(gUndated), "2026-12-21");
+    assert.equal(dueIso(gUndated), null, "no due date stays none");
+    assert.equal(planOf(gLater), "2026-12-21");
+    assert.equal(dueIso(gLater), endOf("2026-12-23"));
+    assert.equal(dueIso(gToday), endOf("2026-12-21"));
+    assert.equal(planOf(gToday), null);
+    assert.equal((await rawPrior(bob.id, pc, 5)).prior_due.length, 3);
+  });
+
+  await planTest("Undo puts back exactly what changed: the plan (none) after a plan move with no due write; the due date and the cleared plan after a due move; each task of a mixed group", async () => {
+    const changeIdBefore = taskRow(planDue).due_change_id;
+    assert.equal((await undo(1)).results[0].ok, true);
+    assert.deepEqual(taskRow(planDue), before1, "plan back to none; due_at, due_change_id and priority as they were");
+    assert.equal(taskRow(planDue).due_change_id, changeIdBefore);
+    assert.equal(dueMoveCount(planDue), 0, "a plan Undo writes no due date");
+    assert.deepEqual(planMoves(planDue).at(-1), ["2026-12-21", null, "user", "plan"]);
+
+    assert.equal((await undo(2)).results[0].ok, true);
+    assert.equal(dueIso(dueToday), endOf("2026-12-18"));
+    assert.equal(planOf(dueToday), "2026-12-18", "the plan the move cleared comes back");
+    assert.deepEqual(planMoves(dueToday).at(-1), [null, "2026-12-18", "user", "plan"]);
+
+    assert.equal((await undo(5)).results[0].ok, true);
+    assert.deepEqual([planOf(gUndated), dueIso(gUndated)], [null, null]);
+    assert.deepEqual([planOf(gLater), dueIso(gLater)], ["2026-12-19", endOf("2026-12-23")], "the earlier plan comes back");
+    assert.deepEqual([planOf(gToday), dueIso(gToday)], [null, endOf("2026-12-18")]);
+    assert.equal((await rawPrior(bob.id, pc, 5)).prior_due, null, "the snapshot is cleared once reopened");
+  });
+
+  await planTest("Undo is refused, and nothing changes, when the plan was changed after the move (MC082) or the due date was (MC064, a plan-only Undo too); a group is never half-restored", async () => {
+    await tomorrow(6);
+    psql(`UPDATE tasks SET plan_day = '2026-12-23' WHERE id = '${refusePlan}';`);
+    const planRefused = (await undo(6)).results[0];
+    assert.equal(planRefused.ok, false);
+    assert.match(planRefused.error, /can't be undone: a task's plan day was changed after the move/);
+    assert.equal(planRefused.undo_blocked, true);
+    assert.equal(planOf(refusePlan), "2026-12-23");
+    assert.equal((await rawPrior(bob.id, pc, 6)).state, "deferred");
+
+    await tomorrow(7);
+    psql(`UPDATE tasks SET due_at = '${endOf("2027-01-08")}' WHERE id = '${refuseDue}';`);
+    const dueRefused = (await undo(7)).results[0];
+    assert.equal(dueRefused.ok, false);
+    assert.match(dueRefused.error, /can't be undone: a task's due date was changed after the move/);
+    assert.equal(planOf(refuseDue), "2026-12-21", "the plan is not put back on its own");
+    assert.equal(dueIso(refuseDue), endOf("2027-01-08"));
+
+    await tomorrow(8); // halfA: plan Mon; halfB (due Thu 17): due Mon
+    psql(`UPDATE tasks SET plan_day = '2026-12-22' WHERE id = '${halfA}';`);
+    const half = (await undo(8)).results[0];
+    assert.equal(half.ok, false);
+    assert.equal(dueIso(halfB), endOf("2026-12-21"), "halfB is not restored on its own");
+    assert.equal(planOf(halfA), "2026-12-22");
+  });
+
+  await planTest("an item saved before 082 (no plan keys in its snapshot) still undoes its due date", async () => {
+    const view = await getBrief(admin, bob.id, pc, { appUrl: APP_URL });
+    const before = endOf("2026-12-17");
+    psql(`UPDATE tasks SET due_at = '${endOf("2026-12-21")}' WHERE id = '${legacy}';`);
+    const { error } = await admin
+      .from("brief_items")
+      .update({ state: "deferred", prior_due: [{ id: legacy, due_at: before, applied_due_at: endOf("2026-12-21") }] })
+      .eq("brief_id", view.brief.id)
+      .eq("n", 9);
+    assert.equal(error, null, error?.message);
+    assert.equal((await viewItem(bob.id, pc, 9)).deferral, null, "no plan keys: the row keeps the old 'Due …' line");
+    const result = (await undo(9)).results[0];
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(dueIso(legacy), before);
+    assert.equal(planOf(legacy), null);
+  });
+
+  await planTest("D3: the same Tomorrow and Undo through act_on_brief_items (the AI assistant's key) are logged as 'agent'", async () => {
+    await tomorrow(10, MCP);
+    await undo(10, MCP);
+    assert.deepEqual(planMoves(agentTask), [[null, "2026-12-21", "agent", "plan"], ["2026-12-21", null, "agent", "plan"]]);
+  });
+
+  await planTest("isRepeat: a second Tomorrow, or a Move to the day the plan already went to, is a no-op success (no new plan row); a different day is refused until Undo", async () => {
+    await tomorrow(11);
+    const rows = planMoves(repeatTask).length;
+    assert.equal((await tomorrow(11)).results[0].already, true);
+    assert.equal((await moveTo(11, "2026-12-21")).results[0].already, true);
+    assert.equal(planMoves(repeatTask).length, rows);
+    await rejects(moveTo(11, "2026-12-22"), 400, /already moved to 2026-12-21; undo it first/);
+    assert.equal(planOf(repeatTask), "2026-12-21");
+  });
+
+  await planTest("the page path (Bob's own client, under RLS) moves the plan, logged as 'user'", async () => {
+    const result = await actOnBriefItems(bob.client, bob.id, pc, actions([{ n: 12, action: "tomorrow" }]), PAGE);
+    assert.equal(result.results[0].ok, true, JSON.stringify(result.results[0]));
+    assert.equal(planOf(pageTask), "2026-12-21");
+    assert.deepEqual(planMoves(pageTask), [[null, "2026-12-21", "user", "plan"]]);
+  });
+
+  await planTest("no brief click is ever logged as 'sql' or 'database' (the test's own psql edits, on two tasks, are left out)", async () => {
+    const sources = psql(`SELECT coalesce(string_agg(DISTINCT source, ','), '') FROM task_plan_moves WHERE user_id = '${bob.id}' AND task_id NOT IN ('${refusePlan}', '${halfA}');`);
+    assert.deepEqual(psql(`SELECT string_agg(DISTINCT source, ',') FROM task_plan_moves WHERE task_id IN ('${refusePlan}', '${halfA}');`).split(",").sort(), ["sql", "user"], "the hand edits are 'sql', the brief's own moves 'user'");
+    assert.deepEqual(sources.split(",").sort(), ["agent", "user"]);
+  });
+
+  if (planFailures.length) {
+    throw new Error(`${planFailures.length} plan test(s) failed:\n- ${planFailures.join("\n- ")}`);
+  }
+
+
   await test("058: applies twice, rolls back to 055's exact function, re-applies; existing accepted tasks untouched", async () => {
     const fnDef = () => psql(`SELECT md5(pg_get_functiondef('public.brief_item_transition(uuid,uuid,text,text,jsonb,jsonb,jsonb)'::regprocedure));`);
     const fnMeta = () =>
@@ -347,12 +612,13 @@ try {
     assert.equal(acceptedTasks(), tasksWithOld, "re-applying touched no task either (the old-style task stays agent / no date)");
   });
 } finally {
-  // Leave the stack on 064 (058's function, then 064's) whatever happened above.
+  // Leave the stack on 082 (058's function, then 064's, then 082's) whatever happened above.
   try {
     psql(read(MIGRATION_058_URL));
     psql(read(MIGRATION_064_URL));
+    psql(read(MIGRATION_082_URL));
   } catch (error) {
-    console.error("could not re-apply 058/064:", error.message);
+    console.error("could not re-apply 058/064/082:", error.message);
   }
   for (const user of users) await admin.auth.admin.deleteUser(user.id).catch(() => null);
 }

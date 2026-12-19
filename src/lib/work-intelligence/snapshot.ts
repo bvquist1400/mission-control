@@ -1,4 +1,5 @@
 import { calculateCapacity } from "../capacity";
+import { buildPlanDayToday } from "../briefing/plan-today";
 import { calculateStalenessBoost } from "../planner/scoring";
 import { calculateSprintProgressMetrics } from "../today/sprint-progress";
 import { isPastDue } from "../task-range";
@@ -380,7 +381,13 @@ export function buildWorkIntelligenceSnapshot(input: BuildWorkIntelligenceSnapsh
     return hour !== null && hour >= 12;
   });
   const meetingHeavyAfternoon = afternoonEvents.length >= 3 || getMeetingMinutes(afternoonEvents) >= 90;
-  const capacity = calculateCapacity(input.tasks, topTaskIdsForCapacity, remainingMeetingMinutes);
+  // The New York day the snapshot is for (D5), never the server's local midnight.
+  const capacity = calculateCapacity(input.tasks, topTaskIdsForCapacity, remainingMeetingMinutes, undefined, {
+    today: input.window.requestedDate,
+    now: input.now,
+  });
+  // Planned for today (D4): its own group; overdue / due-soon above stay on the due date.
+  const planDayToday = buildPlanDayToday(input.tasks, input.window.requestedDate);
   const coreCounts = {
     overdue: overdueTasks.length,
     dueSoon: dueSoonTasks.length,
@@ -411,6 +418,9 @@ export function buildWorkIntelligenceSnapshot(input: BuildWorkIntelligenceSnapsh
     followUpRiskTasks,
     statusUncertainTasks,
     quietInProgressTasks,
+    planDayTodayTasks: planDayToday.tasks,
+    planDayPlannedAhead: planDayToday.planned_ahead,
+    planDayLine: planDayToday.line,
     remainingEvents,
     remainingMeetingMinutes,
     meetingHeavyAfternoon,

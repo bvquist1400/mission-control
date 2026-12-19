@@ -25,6 +25,7 @@ import {
   type AcceptDueChoice,
   type AcceptDuePreset,
 } from "@/lib/briefs/due";
+import { deferralText } from "@/lib/briefs/carry-plan";
 import { isUnblockedRow, keepLabel, keepLeads, keptText } from "@/lib/briefs/unblocked";
 import { UNBLOCK_OPEN_STATUSES } from "@/lib/task-unblocks";
 import type { TaskStatus } from "@/types/database";
@@ -170,6 +171,17 @@ function StateIcon({ ok }: { ok: boolean }) {
 /** "Wed 11/4" for a moved task's due date (ET day); "tomorrow" if the task isn't loaded. */
 function dueLabel(dueAt: string | null | undefined): string {
   return etDay(dueAt) || "tomorrow";
+}
+
+/**
+ * What a deferred carry row says (D1, 082): "Planned for Sat 19 · Due Mon 21" when
+ * the plan moved, "Due moved to Sat 19" when the due date did; a group counts each.
+ * An item moved before 082 keeps the old line ("Due Wed 11/4", "All 3 due Wed 11/4").
+ */
+function deferredLine(item: BriefItemRow, ctx: BriefCardContext): string {
+  if (item.deferral) return deferralText(item.deferral, item.task_ids, (id) => ctx.tasks[id]?.due_at);
+  const firstDue = ctx.tasks[item.task_ids[0]]?.due_at;
+  return item.task_ids.length > 1 ? `All ${item.task_ids.length} due ${dueLabel(firstDue)}` : `Due ${dueLabel(firstDue)}`;
 }
 
 /**
@@ -549,8 +561,9 @@ function HandledTile({ item, ctx, label, text, ok, children }: CardProps & { lab
 }
 
 /**
- * Undo on a deferred tile (Tomorrow or a picked date): puts each task's earlier due
- * date back and reopens the card. On a kept Recently unblocked row it reopens the card.
+ * Undo on a deferred tile (Tomorrow or a picked date): puts back exactly what the
+ * move changed on each task (its plan, its due date, or both: 082) and reopens the
+ * card. On a kept Recently unblocked row it reopens the card.
  */
 function UndoLink({ item, ctx }: CardProps) {
   if ((item.state !== "deferred" && item.state !== "decided") || !item.can_undo) return null;
@@ -585,7 +598,7 @@ function UnblockedCard({ item, ctx }: CardProps) {
       item.state === "decided"
         ? keptText(task?.due_at)
         : item.state === "deferred"
-          ? `Due ${dueLabel(task?.due_at)}`
+          ? deferredLine(item, ctx)
           : item.state === "open"
             ? (task?.status ?? "Handled")
             : item.state === "done"
@@ -666,12 +679,11 @@ function UnblockedCard({ item, ctx }: CardProps) {
 function CarryOverCard({ item, ctx }: CardProps) {
   const pick = usePickState();
   const taskId = item.task_ids[0];
-  const task = taskId ? ctx.tasks[taskId] : undefined;
   const label = item.payload.label ?? "Carry-over";
 
   if (item.state !== "open") {
     const text =
-      item.state === "done" ? "Done" : item.state === "deferred" ? `Due ${dueLabel(task?.due_at)}` : item.state === "parked" ? "Parked" : "Expired";
+      item.state === "done" ? "Done" : item.state === "deferred" ? deferredLine(item, ctx) : item.state === "parked" ? "Parked" : "Expired";
     return (
       <HandledTile item={item} ctx={ctx} label={label} text={text} ok={item.state === "done"}>
         {taskId ? <TaskLink id={taskId} /> : <span />}
@@ -729,9 +741,7 @@ function CarryGroupCard({ item, ctx }: CardProps) {
   const label = item.payload.label ?? `${count} tasks`;
 
   if (item.state !== "open") {
-    const firstDue = ctx.tasks[item.task_ids[0]]?.due_at;
-    const text =
-      item.state === "deferred" ? `All ${count} due ${dueLabel(firstDue)}` : item.state === "parked" ? `All ${count} parked` : "Expired";
+    const text = item.state === "deferred" ? deferredLine(item, ctx) : item.state === "parked" ? `All ${count} parked` : "Expired";
     return (
       <HandledTile item={item} ctx={ctx} label={label} text={text} ok={false}>
         <button type="button" className="linkbtn lift" onClick={() => ctx.openSheet(`item:${item.n}`)}>

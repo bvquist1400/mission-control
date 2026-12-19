@@ -4,6 +4,7 @@ import type { CapacityResult, CommitmentDirection, ImplementationHealthScore, Ri
 import type { BriefingMode } from "./time-detection";
 import type { FocusBlock } from "./focus-blocks";
 import type { PrepTask, TaskSummary } from "./prep-tasks";
+import type { PlanDayTodayTask } from "./plan-today";
 import type { LlmRunMeta } from "@/lib/llm/types";
 
 export interface BriefingSectionGroup<TItem> {
@@ -108,11 +109,29 @@ export interface DailyBriefStatusUpdateRecommendation {
   }>;
 }
 
+/**
+ * Planned for today (redesign v2 step 3, part 3, D4). Separate from `tasks.planned`, which is
+ * today's task list (the Planned status and due dates), and never changes the due-today or
+ * overdue counts: open tasks whose plan day is today, or whose plan has passed (it rolls
+ * forward to today, never late; Q3), undated planned tasks included (Q5); overdue tasks are
+ * left out (their due date wins). `line` follows the mock: "1 due today · 2 planned ahead · 1 overdue".
+ */
+export interface BriefingPlanDayToday {
+  date: string;
+  count: number;
+  planned_ahead: number;
+  due_today: number;
+  overdue: number;
+  line: string;
+  tasks: PlanDayTodayTask<TaskSummary>[];
+}
+
 export interface TodayBriefingData {
   calendar: BriefingCalendarData;
   tasks: BriefingTaskData;
   capacity: CapacityResult;
   progress: BriefingProgress;
+  plan_day_today: BriefingPlanDayToday;
 }
 
 export interface TomorrowBriefingData {

@@ -24,6 +24,8 @@ import {
   resolvePickedDueAt,
 } from "@/lib/briefs/due";
 import type { TodayBriefStatus } from "@/lib/briefs/button";
+import { carryMoveKind, deferralSummary, entryMoveKind, entryMovedTo, hasPlanKeys, type CarryMoveKind } from "@/lib/briefs/carry-plan";
+import { withPlanSource } from "@/lib/task-plan-day";
 import { buildBriefNotice, telegramNotifierFromEnv, type BriefNotifier } from "@/lib/briefs/notify";
 import { normalizeBriefContent, normalizeStoredWorkDigestRef, screenDigestProposal } from "@/lib/briefs/validate";
 import type { SaveWarning } from "@/lib/briefs/text-cut";
@@ -52,6 +54,7 @@ import {
   type BriefAgendaLine,
   type BriefContent,
   type BriefCounts,
+  type BriefDeferral,
   type BriefEdition,
   type BriefItemKind,
   type BriefItemRow,
@@ -87,7 +90,8 @@ const BRIEF_SELECT =
   "id, user_id, edition, brief_date, code, content, covered_meeting_ids, notified_at, notify_sent_at, notify_error, created_at, updated_at";
 const ITEM_SELECT =
   "id, user_id, brief_id, n, item_key, kind, payload, task_ids, source, state, dismissed_reason, dismissed_note, choice, created_task_id, prior_due, acted_at, created_at, updated_at";
-const TASK_ACTION_SELECT = "id, user_id, title, status, due_at, base_priority, priority_score, stakeholder_mentions";
+const TASK_ACTION_SELECT =
+  "id, user_id, title, status, due_at, start_at, plan_day, is_recurring_template, base_priority, priority_score, stakeholder_mentions";
 
 /**
  * The most values one `.in()` carries: they travel in the URL, and a long list is
@@ -111,8 +115,8 @@ const ACTION_RULES: Record<BriefItemKind, Partial<Record<BriefAction, { from: Br
     dismiss: { from: ["open", "dismissed"], to: "dismissed" },
     undo: { from: ["dismissed"], to: "open" },
   },
-  // Undo only exists for a deferral (Tomorrow or a picked date): it puts each task's due date back from
-  // the snapshot the transition saved (064). Parked and Done stay as they were.
+  // Undo only exists for a deferral (Tomorrow or a picked date): it puts each task's due date and plan
+  // back from the snapshot the transition saved (064, plan keys since 082). Parked and Done stay as they were.
   carry_over: {
     done: { from: ["open"], to: "done" },
     tomorrow: { from: ["open"], to: "deferred" },
@@ -141,10 +145,12 @@ export function allowedActionsForKind(kind: BriefItemKind): BriefAction[] {
 /** Repeating accept/done/tomorrow/park on an item already in that state is a no-op success. */
 const IDEMPOTENT_ACTIONS: ReadonlySet<BriefAction> = new Set(["accept", "done", "tomorrow", "keep", "park"]);
 
-/** The ET day the saved snapshot says a deferred item's tasks were moved to, or null (moved before 064). */
+/**
+ * The ET day the saved snapshot says a deferred item's tasks were moved to: the
+ * plan day a plan move set (082), else the due date's day; null when moved before 064.
+ */
 function deferredToDate(item: BriefItemRow): string | null {
-  const applied = item.prior_due?.[0]?.applied_due_at;
-  return applied ? etDateOfDueAt(applied) : null;
+  return entryMovedTo(item.prior_due?.[0]);
 }
 
 /**
@@ -201,7 +207,11 @@ function asItemRow(row: Record<string, unknown>): BriefItemRow {
 function toViewItem(item: BriefItemRow): BriefItemRow {
   const { prior_due: priorDue, ...rest } = item;
   const deferred = item.state === "deferred" && Array.isArray(priorDue) && priorDue.length > 0;
-  return { ...rest, can_undo: deferred || (item.state === "decided" && isUnblockedRow(item)) };
+  return {
+    ...rest,
+    can_undo: deferred || (item.state === "decided" && isUnblockedRow(item)),
+    ...(deferred ? { deferral: deferralSummary(priorDue) } : {}),
+  };
 }
 
 /** Throws 400 listing every id that isn't one of the user's tasks. */
@@ -1007,7 +1017,7 @@ export async function getBrief(supabase: AnySupabase, userId: string, code: stri
   const tasks: Record<string, BriefTaskSummary> = {};
   if (taskIds.size) {
     const reads = await Promise.all(
-      inChunks([...taskIds]).map((ids) => supabase.from("tasks").select("id, title, status, due_at, owner").eq("user_id", userId).in("id", ids))
+      inChunks([...taskIds]).map((ids) => supabase.from("tasks").select("id, title, status, due_at, plan_day, owner").eq("user_id", userId).in("id", ids))
     );
     for (const { data: taskRows, error: taskError } of reads) {
       if (taskError) throw taskError;
@@ -1164,8 +1174,15 @@ export interface BriefActionResult {
   already?: boolean;
   task_id?: string;
   task_ids?: string[];
-  /** Tomorrow / Move: the new due date. Accept: the created task's due date (null = no date), only when this call created it. */
+  /**
+   * Tomorrow / Move: the new due date, only when at least one task's due date moved (D1). Accept: the
+   * created task's due date (null = no date), only when this call created it.
+   */
   due_at?: string | null;
+  /** Tomorrow / Move: the plan day, only when at least one task's plan moved (D1, 082). */
+  plan_day?: string;
+  /** Tomorrow / Move: which tasks had their plan moved and which their due date (082). */
+  deferral?: BriefDeferral;
   /** Accept: who holds the created task ("brent"), only when this call created it. */
   owner?: string;
   choice?: string;
@@ -1270,9 +1287,10 @@ async function transitionItem(
   next: BriefItemState,
   fields: Record<string, unknown>,
   task: Record<string, unknown> | null = null,
-  taskUpdates: Array<Record<string, unknown>> | null = null
+  taskUpdates: Array<Record<string, unknown>> | null = null,
+  authSource: string | null = null
 ): Promise<TransitionOutcome> {
-  const { data, error } = await supabase.rpc("brief_item_transition", {
+  const call = supabase.rpc("brief_item_transition", {
     p_user_id: userId,
     p_item_id: item.id,
     p_expected_state: expected,
@@ -1281,6 +1299,8 @@ async function transitionItem(
     p_task: task,
     p_task_updates: taskUpdates,
   });
+  // The plan log (081) says who moved a plan: 'user' from the brief page, 'agent' from act_on_brief_items (D3).
+  const { data, error } = await (authSource ? withPlanSource(call, authSource) : call);
   if (error) throw error;
   return data as TransitionOutcome;
 }
@@ -1294,10 +1314,19 @@ function errorMessage(caught: unknown): string {
 
 /** Undo refused by the database because a task's date changed after the move (064, SQLSTATE MC064). */
 const TASK_CHANGED_SQLSTATE = "MC064";
+/** Undo refused by the database because a task's plan changed after the move (082, SQLSTATE MC082). */
+const TASK_PLAN_CHANGED_SQLSTATE = "MC082";
+
+function errorCode(caught: unknown): unknown {
+  return caught && typeof caught === "object" ? (caught as { code?: unknown }).code : undefined;
+}
 
 function actionErrorMessage(item: BriefItemRow, caught: unknown): string {
-  if (caught && typeof caught === "object" && (caught as { code?: unknown }).code === TASK_CHANGED_SQLSTATE) {
+  if (errorCode(caught) === TASK_CHANGED_SQLSTATE) {
     return `#${item.n} can't be undone: a task's due date was changed after the move, and Undo would overwrite it. Change it in Baseline.`;
+  }
+  if (errorCode(caught) === TASK_PLAN_CHANGED_SQLSTATE) {
+    return `#${item.n} can't be undone: a task's plan day was changed after the move, and Undo would overwrite it. Change it in Baseline.`;
   }
   return errorMessage(caught);
 }
@@ -1321,9 +1350,14 @@ function conflictResult(item: BriefItemRow, action: BriefAction, outcome: Transi
  * The task changes a carry action makes, computed from the tasks as they are
  * now. brief_item_transition applies them in the same transaction as the item's
  * new state, so they land together or not at all. A deferral (Tomorrow, or Move
- * to a picked day) writes only due_at and the recomputed priority, exactly like
- * Tomorrow always has: nothing here touches the date cascade (the brief's write
- * path never has), so a moved task's dependents stay where they are.
+ * to a picked day) moves each task by its own rule (D1, `carryMoveKind`):
+ *   - the day is on or before the task's due day, or it has no due date: only
+ *     its plan moves (Q12). due_at, due_change_id and priority stay as they are;
+ *   - the day is after its due day: its due date moves, with the recomputed
+ *     priority, exactly like Tomorrow always has, and the plan is cleared in the
+ *     same write so the task sits on its new due day.
+ * Nothing here touches the date cascade (the brief's write path never has), so a
+ * moved task's dependents stay where they are either way.
  */
 async function buildCarryUpdates(
   supabase: AnySupabase,
@@ -1341,24 +1375,38 @@ async function buildCarryUpdates(
       : action.action === "move"
         ? resolvePickedDueAt(action.date ?? "", now)
         : undefined;
+  const day = dueAt ? etDateOfDueAt(dueAt) : null;
 
   const updates = item.task_ids.map((taskId) => {
     const task = tasks.get(taskId)!;
     const change: Partial<Task> = {};
+    const kind: CarryMoveKind | null = day ? carryMoveKind(task, day) : null;
     if (action.action === "done") change.status = "Done";
     if (action.action === "park") change.status = "Parked";
-    if (dueAt) change.due_at = dueAt;
+    if (kind === "plan") {
+      // A plan move writes plan_day alone: no due date, no priority (priority follows the due date only).
+      return { id: taskId, plan_day: day, kind, from_status: task.status as TaskStatus };
+    }
+    if (kind === "due" && dueAt) {
+      change.due_at = dueAt;
+      change.plan_day = null;
+    }
     change.priority_score = recalculateTaskPriority({ ...task, ...change } as Task, highPriorityNames);
-    return { id: taskId, ...change, from_status: task.status as TaskStatus };
+    return { id: taskId, ...change, kind, from_status: task.status as TaskStatus };
   });
-  // A write of the same instant changes nothing, so 067's "any due change" won't clear a pill.
+  // Nothing moves a due date (plan moves only, or a write of the same instant): 067's "any due
+  // change" won't clear a Recently unblocked pill then, so the caller clears it.
   const dueUnchanged =
     dueAt !== undefined &&
-    item.task_ids.every((taskId) => {
-      const current = tasks.get(taskId)!.due_at;
+    updates.every((update) => {
+      if (update.kind === "plan") return true;
+      const current = tasks.get(update.id)!.due_at;
       return current !== null && Date.parse(current) === Date.parse(dueAt);
     });
-  return { dueAt, updates, dueUnchanged };
+  const planned = updates.filter((update) => update.kind === "plan").map((update) => update.id);
+  const dueMoved = updates.filter((update) => update.kind === "due").map((update) => update.id);
+  const deferral: BriefDeferral | null = day ? { day, planned_task_ids: planned, due_moved_task_ids: dueMoved } : null;
+  return { dueAt: dueMoved.length ? dueAt : undefined, planDay: planned.length ? day : null, deferral, updates, dueUnchanged };
 }
 
 /** SQLSTATEs of a lock wait that ran out: the task is held by another write. */
@@ -1382,10 +1430,15 @@ async function clearUnblockPill(supabase: AnySupabase, userId: string, item: Bri
 }
 
 /**
- * Undo of a deferral: every task goes back to the due date the transition saved
- * (null = it had none), priority recomputed for that date. Each update carries
- * `expect_due_at`, the date the move set: the database refuses the whole undo if
- * any task has been edited since, rather than overwrite a newer date.
+ * Undo of a deferral: every task goes back to exactly what the transition saved.
+ *   - A due move puts the due date back (null = it had none), priority recomputed
+ *     for that date; since 082 also the plan it cleared.
+ *   - A plan move (082) puts the plan back and writes no due date or priority.
+ * Each update carries `expect_due_at` (the date the move left) and, since 082,
+ * `expect_plan_day` (the plan the move left): the database refuses the whole
+ * undo if any task has been edited since, rather than overwrite a newer date or
+ * plan (MC064 / MC082). An item saved before 082 has no plan keys: its Undo is
+ * 064's, due date only.
  */
 async function buildUndoUpdates(supabase: AnySupabase, userId: string, item: BriefItemRow) {
   const snapshot = new Map((item.prior_due ?? []).map((entry) => [entry.id, entry] as const));
@@ -1398,12 +1451,25 @@ async function buildUndoUpdates(supabase: AnySupabase, userId: string, item: Bri
   return [...new Set(item.task_ids)].map((taskId) => {
     const before = snapshot.get(taskId)!;
     const task = tasks.get(taskId)!;
-    return {
+    if (!hasPlanKeys(before)) {
+      return {
+        id: taskId,
+        due_at: before.due_at,
+        expect_due_at: before.applied_due_at,
+        priority_score: recalculateTaskPriority({ ...task, due_at: before.due_at } as Task, highPriorityNames),
+      };
+    }
+    const update: Record<string, unknown> = {
       id: taskId,
-      due_at: before.due_at,
-      expect_due_at: before.applied_due_at,
-      priority_score: recalculateTaskPriority({ ...task, due_at: before.due_at } as Task, highPriorityNames),
+      expect_due_at: before.applied_due_at ?? null,
+      expect_plan_day: before.applied_plan_day ?? null,
+      plan_day: before.plan_day ?? null,
     };
+    if (entryMoveKind(before) === "due") {
+      update.due_at = before.due_at;
+      update.priority_score = recalculateTaskPriority({ ...task, due_at: before.due_at } as Task, highPriorityNames);
+    }
+    return update;
   });
 }
 
@@ -1412,9 +1478,11 @@ export async function actOnBriefItems(
   userId: string,
   code: string,
   actions: BriefActionInput[],
-  options: { now?: Date } = {}
+  options: { now?: Date; authSource?: string | null } = {}
 ): Promise<{ code: string; results: BriefActionResult[]; counts: BriefCounts }> {
   const now = options.now ?? new Date();
+  // Who the plan log (081) records for a plan this call moves: the route passes the request's auth source.
+  const authSource = options.authSource ?? null;
   const brief = await loadBriefByCode(supabase, userId, code);
 
   const { data, error } = await supabase
@@ -1526,7 +1594,9 @@ export async function actOnBriefItems(
             item.state,
             "accepted",
             { acted_at: actedAt, dismissed_reason: null, dismissed_note: null },
-            task
+            task,
+            null,
+            authSource
           );
           if (!outcome.ok) {
             // Another Accept got there first: same item, same task, so this is a repeat, not a conflict.
@@ -1554,7 +1624,7 @@ export async function actOnBriefItems(
         }
         case "keep": {
           await clearUnblockPill(supabase, userId, item);
-          const outcome = await transitionItem(supabase, userId, item, item.state, next, { acted_at: actedAt, choice: KEEP_CHOICE });
+          const outcome = await transitionItem(supabase, userId, item, item.state, next, { acted_at: actedAt, choice: KEEP_CHOICE }, null, null, authSource);
           if (!outcome.ok) {
             results.push(conflictResult(item, action.action, outcome));
             continue;
@@ -1569,9 +1639,9 @@ export async function actOnBriefItems(
           // Undo of a deferral puts the dates back. Undo of a Keep only reopens the row: the
           // task never changed, and a cleared pill can't come back (067 has no way to set one).
           if (action.action === "undo" && item.state === "deferred") {
-            // One transaction: each task's due date goes back from the saved snapshot and the card reopens.
+            // One transaction: each task's due date and plan go back from the saved snapshot and the card reopens.
             const updates = await buildUndoUpdates(supabase, userId, item);
-            const outcome = await transitionItem(supabase, userId, item, item.state, next, { acted_at: null }, null, updates);
+            const outcome = await transitionItem(supabase, userId, item, item.state, next, { acted_at: null }, null, updates, authSource);
             if (!outcome.ok) {
               results.push(conflictResult(item, action.action, outcome));
               continue;
@@ -1585,7 +1655,7 @@ export async function actOnBriefItems(
               : action.action === "pick"
                 ? { acted_at: actedAt, choice: action.choice }
                 : { acted_at: null, dismissed_reason: null, dismissed_note: null, choice: null };
-          const outcome = await transitionItem(supabase, userId, item, item.state, next, fields);
+          const outcome = await transitionItem(supabase, userId, item, item.state, next, fields, null, null, authSource);
           if (!outcome.ok) {
             results.push(conflictResult(item, action.action, outcome));
             continue;
@@ -1599,7 +1669,14 @@ export async function actOnBriefItems(
         case "park": {
           // One transaction: the item's new state and every task write commit together or not at all.
           // So "already" below can only ever mean the tasks really were updated.
-          const { dueAt, updates, dueUnchanged } = await buildCarryUpdates(supabase, userId, brief, item, { action: action.action, date: action.date }, now);
+          const { dueAt, planDay, deferral, updates, dueUnchanged } = await buildCarryUpdates(
+            supabase,
+            userId,
+            brief,
+            item,
+            { action: action.action, date: action.date },
+            now
+          );
           if (dueUnchanged && isUnblockedRow(item)) await clearUnblockPill(supabase, userId, item);
           const outcome = await transitionItem(
             supabase,
@@ -1611,10 +1688,12 @@ export async function actOnBriefItems(
             null,
             updates.map((update) => ({
               id: update.id,
-              ...(update.status ? { status: update.status } : {}),
-              ...(update.due_at ? { due_at: update.due_at } : {}),
-              priority_score: update.priority_score,
-            }))
+              ...("status" in update && update.status ? { status: update.status } : {}),
+              ...("due_at" in update && update.due_at ? { due_at: update.due_at } : {}),
+              ...("plan_day" in update ? { plan_day: update.plan_day } : {}),
+              ...("priority_score" in update ? { priority_score: update.priority_score } : {}),
+            })),
+            authSource
           );
           if (!outcome.ok) {
             results.push(
@@ -1625,7 +1704,7 @@ export async function actOnBriefItems(
             continue;
           }
           for (const update of updates) {
-            if (update.status && update.status !== update.from_status) {
+            if ("status" in update && update.status && update.status !== update.from_status) {
               queueTaskStatusTransition(supabase, {
                 userId,
                 taskId: update.id,
@@ -1635,6 +1714,8 @@ export async function actOnBriefItems(
             }
           }
           if (dueAt) result.due_at = dueAt;
+          if (planDay) result.plan_day = planDay;
+          if (deferral) result.deferral = deferral;
           result.task_ids = item.task_ids;
           break;
         }
@@ -1644,7 +1725,9 @@ export async function actOnBriefItems(
     } catch (caught) {
       const undoBlocked =
         action.action === "undo" &&
-        (caught instanceof BriefServiceError || (caught as { code?: unknown } | null)?.code === TASK_CHANGED_SQLSTATE);
+        (caught instanceof BriefServiceError ||
+          errorCode(caught) === TASK_CHANGED_SQLSTATE ||
+          errorCode(caught) === TASK_PLAN_CHANGED_SQLSTATE);
       results.push({
         n: item.n,
         action: action.action,

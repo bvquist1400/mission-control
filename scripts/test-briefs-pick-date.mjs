@@ -6,9 +6,11 @@
 // Nov 1 DST change.
 //
 // No database. The service runs against an in-memory stand-in for Supabase whose
-// brief_item_transition mirrors 064's SQL (compare-and-set on the item's state,
-// the saved snapshot, the expect_due_at refusal). The real function is checked
-// by test-briefs-pick-date-db.mjs against a local stack.
+// brief_item_transition mirrors 082's SQL (064's compare-and-set on the item's
+// state, the saved snapshot and the expect_due_at refusal, plus 082's plan_day,
+// plan keys in the snapshot and the expect_plan_day refusal). The real function
+// is checked by test-briefs-pick-date-db.mjs and test-briefs-accept-db.mjs
+// against a local stack.
 //
 // Every test runs even if an earlier one fails, so a run on the old code shows
 // each missing behaviour separately.
@@ -134,15 +136,27 @@ function transition(world, args) {
       const task = world.tasks.get(update.id);
       if (!task) throw { code: "P0002", message: "task no longer exists" };
       const next = { ...(staged.get(update.id) ?? task) };
-      if ("due_at" in update) {
-        if ("expect_due_at" in update && isoOf(next.due_at) !== isoOf(update.expect_due_at)) {
-          throw { code: "MC064", message: "task has a different due date than the move set; refusing to overwrite it" };
-        }
-        snapshot.push({ id: update.id, due_at: isoOf(next.due_at), applied_due_at: isoOf(update.due_at) });
-        next.due_at = update.due_at === null ? null : update.due_at;
+      const oldDue = isoOf(next.due_at);
+      const oldPlan = next.plan_day ?? null;
+      if ("expect_due_at" in update && oldDue !== isoOf(update.expect_due_at)) {
+        throw { code: "MC064", message: "task has a different due date than the move set; refusing to overwrite it" };
       }
+      if ("expect_plan_day" in update && oldPlan !== (update.expect_plan_day ?? null)) {
+        throw { code: "MC082", message: "task has a different plan day than the move left; refusing to overwrite it" };
+      }
+      if ("due_at" in update) next.due_at = update.due_at === null ? null : update.due_at;
+      if ("plan_day" in update) next.plan_day = update.plan_day ?? null;
       if ("status" in update) next.status = update.status;
       if ("priority_score" in update) next.priority_score = Math.round(update.priority_score);
+      if ("due_at" in update || "plan_day" in update) {
+        snapshot.push({
+          id: update.id,
+          due_at: oldDue,
+          applied_due_at: "due_at" in update ? isoOf(update.due_at) : oldDue,
+          plan_day: oldPlan,
+          applied_plan_day: next.plan_day ?? null,
+        });
+      }
       staged.set(update.id, next);
       updated.push(update.id);
     }
@@ -410,10 +424,12 @@ await test("move a single carry-over: the task is due the end of the picked ET d
 });
 
 await test("move across the DST change: Sat 10/31 and Sun 11/1 end at the right UTC instant", async () => {
+  // Task 1 is due Mon 10/26, so both days are after its due day: the due date moves (D1).
   const world = carryWorld();
-  await act(world, [{ n: 1, action: "move", date: "2026-10-31" }, { n: 2, action: "move", date: "2026-11-01" }]);
-  assert.equal(dueOf(world, 1), "2026-11-01T03:59:59.999Z");
-  assert.equal(dueOf(world, 2), "2026-11-02T04:59:59.999Z");
+  await act(world, [{ n: 1, action: "move", date: "2026-10-31" }, { n: 4, action: "move", date: "2026-11-01" }]);
+  assert.equal(world.rpcCalls[0].p_task_updates[0].due_at, "2026-11-01T03:59:59.999Z");
+  assert.equal(world.rpcCalls[1].p_task_updates[0].due_at, "2026-11-02T04:59:59.999Z");
+  assert.equal(dueOf(world, 1), "2026-11-02T04:59:59.999Z");
 });
 
 await test("move a carry group: every task goes to the one picked date, in one write", async () => {
@@ -427,12 +443,19 @@ await test("move a carry group: every task goes to the one picked date, in one w
   assert.equal(world.rpcCalls[0].p_task_updates.length, 2);
 });
 
-await test("move writes due_at and priority only, the same shape Tomorrow writes (no status change, no extra fields)", async () => {
+await test("a due move writes due_at, priority and plan_day: null, the same shape Tomorrow writes; a plan move writes plan_day only (D1)", async () => {
   const world = carryWorld();
-  await act(world, [{ n: 1, action: "move", date: "2026-11-04" }, { n: 2, action: "tomorrow" }]);
-  const [moveCall, tomorrowCall] = world.rpcCalls;
-  assert.deepEqual(Object.keys(moveCall.p_task_updates[0]).sort(), ["due_at", "id", "priority_score"]);
+  // #1: due Mon 10/26, so 11/4 is after its due day (due move). #4 is the same task, so Tomorrow moves its due date too.
+  await act(world, [{ n: 1, action: "move", date: "2026-11-04" }]);
+  itemOf(world, 4).task_ids = [T(3)]; // due Tue 10/27: Tomorrow (Wed 10/28) is after it
+  await act(world, [{ n: 4, action: "tomorrow" }]);
+  // #2: no due date, so Tomorrow moves the plan.
+  await act(world, [{ n: 2, action: "tomorrow" }]);
+  const [moveCall, tomorrowCall, planCall] = world.rpcCalls;
+  assert.deepEqual(Object.keys(moveCall.p_task_updates[0]).sort(), ["due_at", "id", "plan_day", "priority_score"]);
+  assert.equal(moveCall.p_task_updates[0].plan_day, null);
   assert.deepEqual(Object.keys(tomorrowCall.p_task_updates[0]).sort(), Object.keys(moveCall.p_task_updates[0]).sort());
+  assert.deepEqual(planCall.p_task_updates[0], { id: T(2), plan_day: "2026-10-28" });
   assert.equal(world.tasks.get(T(1)).status, "Backlog");
 });
 
@@ -562,12 +585,14 @@ await test("Undo restores the exact previous due date and reopens the card", asy
   assert.equal(itemOf(world, 1).prior_due, null, "the snapshot is cleared once reopened");
 });
 
-await test("Undo restores 'no due date' for a task that had none", async () => {
+await test("a task with no due date gets its plan moved (the due date stays none); Undo clears the plan again (D1)", async () => {
   const world = carryWorld();
   await act(world, [{ n: 2, action: "move", date: "2026-11-04" }]);
-  assert.equal(dueOf(world, 2), "2026-11-05T04:59:59.999Z");
+  assert.equal(dueOf(world, 2), null);
+  assert.equal(world.tasks.get(T(2)).plan_day, "2026-11-04");
   await act(world, [{ n: 2, action: "undo" }]);
   assert.equal(dueOf(world, 2), null);
+  assert.equal(world.tasks.get(T(2)).plan_day, null);
   assert.equal(itemOf(world, 2).state, "open");
 });
 
@@ -585,10 +610,13 @@ await test("Undo on a carry group puts every task back, one with no date include
   addTask(world, 5, { due_at: null });
   const group = addItem(world, 5, "carry_group", [T(3), T(5)], { item_key: "g2" });
   await act(world, [{ n: 5, action: "move", date: "2026-11-09" }]);
-  assert.equal(dueOf(world, 5), "2026-11-10T04:59:59.999Z");
+  assert.equal(dueOf(world, 3), "2026-11-10T04:59:59.999Z", "due 10/27: its due date moves");
+  assert.equal(dueOf(world, 5), null, "no due date: its plan moves instead");
+  assert.equal(world.tasks.get(T(5)).plan_day, "2026-11-09");
   await act(world, [{ n: 5, action: "undo" }]);
   assert.equal(dueOf(world, 3), "2026-10-28T03:59:59.999Z");
   assert.equal(dueOf(world, 5), null);
+  assert.equal(world.tasks.get(T(5)).plan_day, null);
   assert.equal(group.state, "open");
 });
 

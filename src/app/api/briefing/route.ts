@@ -42,6 +42,7 @@ import type {
 } from "@/lib/briefing";
 import { readBriefingOpenReviewItems } from "@/lib/briefing/open-review-items";
 import { calculateCapacity } from "@/lib/capacity";
+import { buildPlanDayToday } from "@/lib/briefing/plan-today";
 import {
   groupTasksByProjectSections,
   listOwnedProjectSections,
@@ -400,7 +401,15 @@ export async function GET(request: NextRequest) {
     const capacity = calculateCapacity(
       allTasks as Task[],
       topTaskIds,
-      todayCalendar.stats.busyMinutes
+      todayCalendar.stats.busyMinutes,
+      undefined,
+      { today: todayET }
+    );
+
+    // Planned for today (D4): its own group; the lists and counts above stay on the due date.
+    const planDayToday = buildPlanDayToday(
+      allTasks.map((task) => ({ ...taskToSummary(task), plan_day: task.plan_day ?? null })),
+      todayET
     );
 
     const todayData: TodayBriefingData = {
@@ -425,6 +434,15 @@ export async function GET(request: NextRequest) {
         completedMinutes,
         remainingMinutes,
         percentComplete,
+      },
+      plan_day_today: {
+        date: todayET,
+        count: planDayToday.count,
+        planned_ahead: planDayToday.planned_ahead,
+        due_today: planDayToday.due_today,
+        overdue: planDayToday.overdue,
+        line: planDayToday.line,
+        tasks: planDayToday.tasks,
       },
     };
 
@@ -470,7 +488,9 @@ export async function GET(request: NextRequest) {
       const tomorrowCapacity = calculateCapacity(
         allTasks.filter((t) => t.status !== "Done" && t.status !== "Parked" && t.status !== "Missed") as Task[],
         new Set(),
-        tomorrowCalendar.stats.busyMinutes
+        tomorrowCalendar.stats.busyMinutes,
+        undefined,
+        { today: tomorrowET }
       );
       const tomorrowContext = buildTomorrowContext(
         tomorrowCalendar.events,

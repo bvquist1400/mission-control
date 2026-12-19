@@ -39,6 +39,7 @@ import {
   type ListTotals,
 } from "@/lib/briefing/collapse";
 import { addDateOnlyDays, normalizeDateOnly } from "@/lib/date-only";
+import { planDayLabel } from "@/lib/task-plan-day";
 import { readIntelligenceTaskContexts } from "@/lib/intelligence-layer";
 import { hydrateNotes } from "@/lib/notes-relations";
 import { normalizeNoteRow } from "@/lib/notes-shared";
@@ -153,6 +154,8 @@ export interface DailyBriefDigestTaskItem {
   created_at: string | null;
   /** The recurring template this row came from; null for one-off tasks and for copies whose template was deleted. */
   recurring_template_id: string | null;
+  /** plan_day_today only: the plan day (081); a day before today means it rolled forward (never late). */
+  plan_day?: string | null;
   /** Prep lists only: how many open tasks share this exact title (1 = unique). */
   duplicate_count?: number;
   /** Prep lists only: the other tasks collapsed into this entry (the entry's own id is `id`). */
@@ -232,6 +235,7 @@ export type DailyBriefOpenReviewItem = BriefingOpenReviewItem;
 export type DailyBriefSprintSummary = WorkSprintSummary;
 
 export interface DailyBriefDigestCounts {
+  /** By the due date only; plans never change it. */
   overdue: number;
   due_soon: number;
   blocked: number;
@@ -242,6 +246,10 @@ export interface DailyBriefDigestCounts {
   stale_followups: number;
   open_commitments_theirs: number;
   open_commitments_ours: number;
+  /** Open tasks planned for today (plan today, or a passed plan rolled forward; overdue ones left out). Separate from due_soon / overdue (D4). */
+  plan_day_today: number;
+  /** Of those, the ones not due today (the mock's "planned ahead"). */
+  planned_ahead: number;
 }
 
 export interface DailyBriefComputedSignals {
@@ -277,7 +285,15 @@ export interface DailyBriefDigestResponse {
     tomorrow_prep: DailyBriefDigestTaskItem[];
     /** Morning only: tasks that prepare for today's meetings still ahead (identifyPrepTasks on today's events). */
     today_prep: DailyBriefDigestTaskItem[];
+    /**
+     * Planned for today (081 plan days, D4): open tasks whose plan day is today or has passed (a passed
+     * plan rolls forward to today and is never late or missed), undated ones included. Overdue tasks are
+     * left out (their due date wins). Never changes due_soon or the overdue count.
+     */
+    plan_day_today: DailyBriefDigestTaskItem[];
   };
+  /** "1 due today · 2 planned ahead · 1 overdue" (the mock's line; due today / overdue by the due date only). */
+  plan_day_line: string;
   counts: DailyBriefDigestCounts;
   /**
    * Real sizes of the prep lists: `tasks` before collapsing identical titles,
@@ -1260,6 +1276,15 @@ function formatRecentlyUnblockedItemLine(item: DailyBriefOpenReviewItem, referen
   return `- ${pieces.join(" — ")}`;
 }
 
+/** "## Planned for Today": the mock's line, then the planned tasks (D4). */
+function renderPlanDaySection(
+  items: DailyBriefDigestTaskItem[],
+  line: string,
+  projectSections: Parameters<typeof renderTaskLinesByProjectSection>[2]
+): string {
+  return ["## Planned for Today", `_${line}_`, ...renderTaskLinesByProjectSection(items, "", projectSections)].join("\n");
+}
+
 function renderMarkdown(payload: {
   requestedDate: string;
   currentTimeET: string;
@@ -1275,6 +1300,8 @@ function renderMarkdown(payload: {
   staleFollowups: DailyBriefDigestTaskItem[];
   rolledOver: DailyBriefDigestTaskItem[];
   tomorrowPrep: DailyBriefDigestTaskItem[];
+  planDayToday: DailyBriefDigestTaskItem[];
+  planDayLine: string;
   meetings: DailyBriefDigestMeetingItem[];
   commitmentsTheirs: DailyBriefDigestCommitmentGroup[];
   openReviewItems: DailyBriefOpenReviewItem[];
@@ -1322,6 +1349,10 @@ function renderMarkdown(payload: {
       ].join("\n")
     );
 
+    if (payload.planDayToday.length > 0) {
+      sections.push(renderPlanDaySection(payload.planDayToday, payload.planDayLine, payload.projectSections));
+    }
+
     if (payload.missedYesterday.length > 0) {
       sections.push(
         [
@@ -1356,6 +1387,9 @@ function renderMarkdown(payload: {
         ),
       ].join("\n")
     );
+    if (payload.planDayToday.length > 0) {
+      sections.push(renderPlanDaySection(payload.planDayToday, payload.planDayLine, payload.projectSections));
+    }
     sections.push(
       [
         "## Still In Progress",
@@ -2069,6 +2103,17 @@ export async function buildDailyBriefDigest({
       : [],
       projectIdsWithSections
     );
+  // Planned for today (D4): its own list; the due-date lists above are unchanged.
+  const basePlanDayTodayDigest = annotateProjectSectionState(
+    snapshot.planDayTodayTasks.map((task) => ({
+      ...toTaskDigestItem(task, now, requestedDate, commentActivity, effectiveSince),
+      plan_day: task.plan_day,
+      reason: task.rolled_from
+        ? `Planned for ${planDayLabel(task.rolled_from)}; still open, so it moves to today (not late)`
+        : "Planned for today",
+    })),
+    projectIdsWithSections
+  );
   const todayPrepItems = rawTodayPrep
     .map((prep) => {
       const task = taskById.get(prep.task.id);
@@ -2130,6 +2175,8 @@ export async function buildDailyBriefDigest({
     stale_followups: snapshot.coreCounts.followUpRisks,
     open_commitments_theirs: openCommitments.filter((item) => item.direction === "theirs").length,
     open_commitments_ours: openCommitments.filter((item) => item.direction === "ours").length,
+    plan_day_today: snapshot.planDayTodayTasks.length,
+    planned_ahead: snapshot.planDayPlannedAhead,
   };
   const signals: DailyBriefComputedSignals = {
     is_day_overloaded: executionState.loadAssessment.isOverloaded,
@@ -2197,6 +2244,8 @@ export async function buildDailyBriefDigest({
     staleFollowups: staleFollowupDigest,
     rolledOver: resolvedMode === "eod" ? rolledOverDigest : [],
     tomorrowPrep: resolvedMode === "eod" ? tomorrowPrepDigest : [],
+    planDayToday: basePlanDayTodayDigest,
+    planDayLine: snapshot.planDayLine,
     meetings,
     commitmentsTheirs,
     openReviewItems,
@@ -2236,7 +2285,9 @@ export async function buildDailyBriefDigest({
       rolled_to_tomorrow: resolvedMode === "eod" ? rolledOverDigest : [],
       tomorrow_prep: resolvedMode === "eod" ? tomorrowPrepDigest : [],
       today_prep: todayPrepDigest,
+      plan_day_today: basePlanDayTodayDigest,
     },
+    plan_day_line: snapshot.planDayLine,
     counts,
     signals,
     meetings,
