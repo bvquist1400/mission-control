@@ -131,16 +131,12 @@ export function newRowItemText(lastText: string | null, word: RowWord, n: number
 export type SetTotalPlan =
   | { kind: "same"; total: number }
   | { kind: "add"; total: number; add: number[] }
-  | { kind: "remove"; total: number; remove: number[]; moves: { from: number; to: number }[] }
-  | { kind: "refused"; total: number; reason: "ticked" | "in_sitting" | "range"; rows: number[] }
-  | { kind: "refused"; total: number; reason: "not_est"; rows: number[]; need: number };
+  | { kind: "refused"; total: number; reason: "range" | "lowering_retired"; rows: number[] };
 
-/** S3 FR3: a row whose text says "(est.)": a guessed row, the only kind lowering a total may drop (with bare rows). */
+/** S3 FR3: a row whose text says "(est.)": a guessed row (a raise never prefills from one). */
 export const isEstRowText = (text: string | undefined) => text !== undefined && text.toLowerCase().includes("(est.)");
 /** A row that is only its label ("Row 456", the scarf's tape-measure ending; no text = the same). */
 export const isBareRowText = (text: string | undefined) => text === undefined || /^(Row|Rnd|Round)[ \t]+[0-9]+[ \t]*$/.test(text);
-/** The rows lowering a total may drop (074's craft_set_total): "(est.)" or bare rows. */
-export const isDroppableRow = (state: Pick<RowState, "text">) => isEstRowText(state.text) || isBareRowText(state.text);
 // FR4: labels in any case ("rnd 6", "RND 6") and a leading range ("Rnd 4–6") count as the label.
 const LABEL = /^(Row|Rnd|Round)[ \t]+[0-9]+(?:[–-][0-9]+)?(?:[ \t]+\(est\.\))?[ \t]*(?:[·:–-][ \t]*)?/i;
 /** A row's pattern text after its label ("Rnd 24 (est.) · k1, p1 rib" → "k1, p1 rib"; "Row 519" → ""). */
@@ -151,134 +147,17 @@ export function rowLabelOf(rows: Pick<RowState, "text">[], word: RowWord): strin
   return wordTitle(word);
 }
 /**
- * FR4: a moved row's text, as 074's craft_set_total writes it: the leading label's number becomes the new row, in any
- * case ("rnd 6" → "rnd 5"); a leading range moves as a whole and keeps its width ("Rnd 4–6" → "Rnd 3–5"); numbers
- * later in the text ("as Rnd 4", "(see Rnd 3)") are left alone; text with no leading label is kept as it is.
+ * Change total rows/rounds (083, rule 5): raise only. More adds at the end; fewer is refused (`lowering_retired`): Mark
+ * reached finishes a stretch early instead. Lowering never drops, renumbers or relabels a row any more.
  */
-export function renumberRowText(text: string, newRow: number): string {
-  const m = text.match(/^((?:row|rnd|round)[ \t]+)([0-9]+)(?:([–-])([0-9]+))?/i);
-  if (!m) return text;
-  const range = m[4] === undefined ? "" : BigInt(m[4]) >= BigInt(m[2]) ? `${m[3]}${BigInt(newRow) + BigInt(m[4]) - BigInt(m[2])}` : `${m[3]}${m[4]}`;
-  return `${m[1]}${newRow}${range}${text.slice(m[0].length)}`;
-}
-
-/**
- * Change total rows/rounds, as 074's craft_set_total decides it (FR3). More adds at the end. Fewer by k drops the k
- * highest droppable rows ("(est.)" or bare), never a pattern row: fewer such rows → not_est; a ticked one → ticked; one
- * in a sitting (finished or in progress) → in_sitting. Every row after a dropped one moves down (`moves`).
- */
-export function setTotalPlan(rows: RowState[], total: number, next: number): SetTotalPlan {
+export function setTotalPlan(_rows: RowState[], total: number, next: number): SetTotalPlan {
   if (!Number.isInteger(next) || next < 1 || next > CRAFT_MAX_ROWS) return { kind: "refused", total: next, reason: "range", rows: [] };
   if (next === total) return { kind: "same", total };
-  if (next > total) return { kind: "add", total: next, add: Array.from({ length: next - total }, (_, i) => total + 1 + i) };
-  const need = total - next;
-  const drop = rows.filter((s) => s.row <= total && isDroppableRow(s)).sort((a, b) => b.row - a.row).slice(0, need).sort((a, b) => a.row - b.row);
-  if (drop.length < need) return { kind: "refused", total: next, reason: "not_est", rows: drop.map((s) => s.row), need };
-  const ticked = drop.filter((s) => s.done).map((s) => s.row);
-  if (ticked.length) return { kind: "refused", total: next, reason: "ticked", rows: ticked };
-  // A row in progress in a sitting is in that sitting too (073/074 refuse it as in_sitting).
-  const linked = drop.filter((s) => s.linked || s.in_progress).map((s) => s.row);
-  if (linked.length) return { kind: "refused", total: next, reason: "in_sitting", rows: linked };
-  const dropped = drop.map((s) => s.row);
-  const moves = rows.filter((s) => s.row > dropped[0] && !dropped.includes(s.row)).sort((a, b) => a.row - b.row)
-    .map((s) => ({ from: s.row, to: s.row - dropped.filter((d) => d < s.row).length }));
-  return { kind: "remove", total: next, remove: dropped, moves };
+  if (next < total) return { kind: "refused", total: next, reason: "lowering_retired", rows: [] };
+  return { kind: "add", total: next, add: Array.from({ length: next - total }, (_, i) => total + 1 + i) };
 }
-
-/**
- * FR4, "take back": lowering to `next` by dropping every row above it, whatever its text (rows a raise added by
- * mistake). Offered only beside the default plan, never instead of it silently: the sheet names the rows and asks a
- * second time ("Also remove pattern rounds 25–27 · knit (US 7)?"). Still never a ticked row or one in a sitting.
- * FR5 (the 11/12 loss on Mitten 2): ONLY rows a raise added (`raised`) that are still at the end: null (not offered)
- * when any row above `next` came with the part's set-up or is an "(est.)" row (the default lowering handles those),
- * when it isn't a lowering, when there is nothing above `next`, or when it would drop exactly what the default drops.
- * A ticked raised row or one in a sitting gives `refused` (the sheet names that row as the blocker).
- */
-export function takeBackPlan(rows: RowState[], total: number, next: number):
-  | { kind: "remove"; total: number; remove: number[]; moves: [] }
-  | { kind: "refused"; total: number; reason: "ticked" | "in_sitting"; rows: number[]; remove: number[] } | null {
-  if (!Number.isInteger(next) || next < 1 || next >= total) return null;
-  const above = rows.filter((s) => s.row > next).sort((a, b) => a.row - b.row);
-  if (!above.length) return null;
-  if (above.some((s) => !s.raised || isEstRowText(s.text))) return null;
-  const remove = above.map((s) => s.row);
-  const usual = setTotalPlan(rows, total, next);
-  if (usual.kind === "remove" && usual.remove.length === remove.length && usual.remove.every((r, i) => r === remove[i])) return null;
-  const ticked = above.filter((s) => s.done).map((s) => s.row);
-  if (ticked.length) return { kind: "refused", total: next, reason: "ticked", rows: ticked, remove };
-  const linked = above.filter((s) => s.linked || s.in_progress).map((s) => s.row);
-  if (linked.length) return { kind: "refused", total: next, reason: "in_sitting", rows: linked, remove };
-  return { kind: "remove", total: next, remove, moves: [] };
-}
-/**
- * FR5: why a take-back can't be saved, naming the real blocker: "Can't take back rounds 25–27, added by a raise: round
- * 25 is ticked." / "…: round 27 is part of a saved sitting."; 074's `not_raised` (a caller asked to take back rows
- * that came with the set-up or are "(est.)"): "Can't take back rounds 28–31: rounds 28–31 weren't added by a raise …".
- */
-export function takeBackRefusalText(word: RowWord, plan: { reason: string; rows: number[]; remove: number[] }): string {
-  const one = plan.rows.length === 1;
-  if (plan.reason === "not_raised") {
-    return `Can't take back ${rowsText(word, plan.remove)}: ${rowsText(word, plan.rows)} ${one ? "wasn't" : "weren't"} added by a raise or ${one ? "is" : "are"} (est.). Only ${word}s a raise added can be taken back; (est.) ${word}s go with the usual lowering.`;
-  }
-  const why = plan.reason === "ticked" ? `${one ? "is" : "are"} ticked` : `${one ? "is" : "are"} part of a saved sitting`;
-  return `Can't take back ${rowsText(word, plan.remove)}, added by a raise: ${rowsText(word, plan.rows)} ${why}.`;
-}
-/**
- * FR5: the lowest total the usual lowering can reach now: the highest droppable rows ("(est.)" or blank) that are
- * unticked and in no sitting, taken from the top down to the first one that isn't (lowering always takes the
- * highest droppable rows first). `rows` = those rows; total = the part's total less them.
- */
-export function lowestTotalPlan(rows: RowState[], total: number): { total: number; rows: number[] } {
-  const free: number[] = [];
-  for (const state of rows.filter((s) => s.row <= total && isDroppableRow(s)).sort((a, b) => b.row - a.row)) {
-    if (state.done || state.linked || state.in_progress) break;
-    free.push(state.row);
-  }
-  return { total: total - free.length, rows: free.sort((a, b) => a - b) };
-}
-/**
- * FR5: why lowering to `next` can't be saved, naming the real blocker, and the total it CAN reach ("Can't remove rounds
- * 22–24: they are ticked; drop only (est.) rounds 25–28 → total 27."). When the rows above `next` were all added by a raise, the
- * take-back's blocker is named instead ("Can't take back rounds 25–27, added by a raise: round 25 is ticked."), never
- * the ticked set-up rows below them. Ticked rows are knitted rows: it never suggests unticking them. `suggest` is the
- * reachable total to offer ("Use total 27"), null when there is none. `takeBackHint` (the route, no button there)
- * adds that the raised rows can be taken back. Null when the usual lowering can be saved.
- */
-export function lowerRefusal(word: RowWord, rows: RowState[], total: number, next: number, takeBackHint = false): { text: string; suggest: number | null } | null {
-  const plan = setTotalPlan(rows, total, next);
-  if (plan.kind !== "refused") return null;
-  if (plan.reason === "range") return { text: setTotalRefusalText(word, plan), suggest: null };
-  const back = takeBackPlan(rows, total, next);
-  // The take-back's blocker is the real one when the usual lowering would have to reach the rows kept below the new
-  // total (Mitten 1's ticked 22–24 under a wrong raise) or can't reach far enough; a blocker above it is named as is.
-  if (back?.kind === "refused" && (plan.reason === "not_est" || plan.rows.some((r) => r <= next))) return { text: takeBackRefusalText(word, back), suggest: null };
-  const low = lowestTotalPlan(rows, total);
-  const byRow = new Map(rows.map((s) => [s.row, s]));
-  const est = low.rows.every((r) => isEstRowText(byRow.get(r)?.text)) ? "(est.) " : "";
-  const reach = low.rows.length ? `drop only ${est}${rowsText(word, low.rows)} → total ${low.total}.` : `no unticked (est.) ${word}s are left to drop.`;
-  const one = plan.rows.length === 1;
-  // S2's words up to the semicolon ("Can't remove row 140: it is ticked"), without its "Undo them first".
-  const head = plan.reason === "ticked" ? `Can't remove ${rowsText(word, plan.rows)}: ${one ? "it is" : "they are"} ticked; ${reach}`
-    : plan.reason === "in_sitting" ? `Can't remove ${rowsText(word, plan.rows)}: ${one ? "it is" : "they are"} part of a saved sitting; ${reach}`
-    : `${setTotalRefusalText(word, plan)}${low.rows.length ? ` ${capital(reach)}` : ""}`;
-  const hint = takeBackHint && back?.kind === "remove" ? ` ${capital(rowsText(word, back.remove))} ${back.remove.length === 1 ? "was" : "were"} added by a raise and can be taken back instead.` : "";
-  return { text: `${head}${hint}`, suggest: low.rows.length && low.total < total && low.total !== next ? low.total : null };
-}
-const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-/** "pattern rounds 25–27 · knit (US 7)", grouped by run and text (more than three groups: "pattern rounds 25–40"). */
-export function takeBackRowsText(word: RowWord, rows: RowState[], remove: number[]): string {
-  const byRow = new Map(rows.map((s) => [s.row, s]));
-  const groups: { rows: number[]; desc: string }[] = [];
-  for (const row of [...remove].sort((a, b) => a - b)) {
-    const desc = rowDescription(byRow.get(row)?.text);
-    const last = groups.at(-1);
-    if (last && last.desc === desc && last.rows.at(-1) === row - 1) last.rows.push(row);
-    else groups.push({ rows: [row], desc });
-  }
-  const many = (n: number) => (n === 1 ? word : `${word}s`);
-  if (groups.length > 3) return `pattern ${many(remove.length)} ${runsText(remove)}`;
-  return `pattern ${groups.map((g, i) => `${i === 0 ? `${many(remove.length)} ` : ""}${runsText(g.rows)}${g.desc ? ` · ${g.desc}` : ""}`).join(" and ")}`;
-}
+/** 083: what Change total says instead of lowering (sheet, route and database refusal). */
+export const LOWERING_RETIRED_TEXT = "Change total only adds now. To finish a stretch early, use Mark reached on the measuring step.";
 
 /**
  * FR4: what a raise starts from. Never prefilled from an "(est.)" row: `same` is the last row whose text has no
@@ -323,47 +202,9 @@ export function runsText(numbers: number[]): string {
   return runs.join(", ");
 }
 
-/**
- * What lowering does, in the sheet's words (FR3): "Drops Rnd 25–28 (est.). Rnd 29–31 · knit (US 7) become Rnd 25–27.
- * New total 27." Moved rows are grouped by run and pattern text.
- */
-export function renumberText(word: RowWord, rows: RowState[], plan: Extract<SetTotalPlan, { kind: "remove" }>): string {
-  const label = rowLabelOf(rows, word);
-  const byRow = new Map(rows.map((s) => [s.row, s]));
-  const allEst = plan.remove.every((r) => isEstRowText(byRow.get(r)?.text));
-  const parts = [`Drops ${label} ${runsText(plan.remove)}${allEst ? " (est.)" : ""}.`];
-  const groups: { from: number[]; to: number[]; desc: string }[] = [];
-  for (const move of plan.moves) {
-    const desc = rowDescription(byRow.get(move.from)?.text);
-    const last = groups.at(-1);
-    if (last && last.desc === desc && last.from.at(-1) === move.from - 1 && last.to.at(-1) === move.to - 1) { last.from.push(move.from); last.to.push(move.to); }
-    else groups.push({ from: [move.from], to: [move.to], desc });
-  }
-  if (groups.length > 3) {
-    const shift = plan.moves[0].from - plan.moves[0].to;
-    parts.push(`${label} ${plan.moves[0].from}–${plan.moves.at(-1)?.from} move down (text kept), starting at ${label} ${plan.moves[0].from - shift}.`);
-  } else {
-    for (const g of groups) parts.push(`${label} ${runsText(g.from)}${g.desc ? ` · ${g.desc}` : ""} ${g.from.length === 1 ? "becomes" : "become"} ${label} ${runsText(g.to)}.`);
-  }
-  parts.push(`New total ${plan.total}.`);
-  return parts.join(" ");
-}
-
-/**
- * "Last (est.) round needed" (FR3): the part's unticked "(est.)" rows, the range the stepper offers (the row before the
- * lowest one up to the highest one) and the total a value gives (every droppable row after it goes). Null without any.
- */
-export function estRange(rows: RowState[], total: number) {
-  const est = rows.filter((s) => s.row <= total && !s.done && isEstRowText(s.text)).map((s) => s.row).sort((a, b) => a - b);
-  if (!est.length) return null;
-  return { min: Math.max(0, est[0] - 1), max: est.at(-1) as number };
-}
-export function totalForLastEst(rows: RowState[], total: number, lastNeeded: number): number {
-  return total - rows.filter((s) => s.row <= total && s.row > lastNeeded && isDroppableRow(s)).length;
-}
-
 export function setTotalRefusalText(word: RowWord, plan: { reason: string; rows: number[]; need?: number; remove?: number[] }): string {
   if (plan.reason === "range") return `The total has to be a whole number from 1 to ${CRAFT_MAX_ROWS.toLocaleString("en-US")}.`;
+  if (plan.reason === "lowering_retired") return LOWERING_RETIRED_TEXT;
   const what = rowsText(word, plan.rows);
   if (plan.reason === "ticked") return `Can't remove ${what}: ${plan.rows.length === 1 ? "it is" : "they are"} ticked. Undo ${plan.rows.length === 1 ? "it" : "them"} first if that was a mistake.`;
   if (plan.reason === "in_sitting") return `Can't remove ${what}: ${plan.rows.length === 1 ? "it is" : "they are"} part of a saved sitting.`;
@@ -374,7 +215,6 @@ export function setTotalRefusalText(word: RowWord, plan: { reason: string; rows:
       : `Can't drop ${need} ${plural(word, need)}: this part has no (est.) or blank ${word}s left. ${wordTitle(word)}s with pattern steps are never dropped.`;
   }
   if (plan.reason === "no_rows") return `This part has no ${word}s to add after.`;
-  if (plan.reason === "not_raised") return takeBackRefusalText(word, { reason: plan.reason, rows: plan.rows, remove: plan.remove ?? plan.rows });
   return "That total can't be saved.";
 }
 /**

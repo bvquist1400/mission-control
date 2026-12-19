@@ -3,10 +3,11 @@ import { etDateOf } from "@/lib/work-sessions/parse";
 import { LONG_RUN_MINUTES, SITTING_MAX_MINUTES, countFromCheckText, isCountItemText, timerElapsedAt, type OtherPartRows, type RowState, type RowWord } from "@/lib/craft/actions";
 import type { Database } from "@/types/supabase.generated";
 import type { RavelryState } from "@/lib/ravelry/types";
+import { counterWords, sectionNumbers, type ReachPlan, type SectionNo } from "@/lib/craft/counter";
 
 type Row<T extends keyof Database["public"]["Tables"]> = Database["public"]["Tables"][T]["Row"];
 export type CraftPart = Pick<Row<"craft_parts">, "id" | "name" | "sort_order" | "total_rows" | "row_word" | "quarters" | "quarter" | "quarter_row" | "ridges" | "stitch_count">
-  & Partial<Pick<Row<"craft_parts">, "created_at">>;
+  & Partial<Pick<Row<"craft_parts">, "created_at" | "row_numbering">>;
 export type CraftSegment = Pick<Row<"craft_segments">, "id" | "part_id" | "task_id" | "name" | "from_row" | "to_row" | "sort_order" | "close_check">;
 export type CraftItem = Pick<Row<"task_checklist_items">, "id" | "craft_part_id" | "craft_row" | "text" | "is_done" | "completed_at">
   & Partial<Pick<Row<"task_checklist_items">, "unit_count" | "work_type" | "task_id" | "sort_order" | "created_at">>;
@@ -41,6 +42,19 @@ export interface CraftInput {
   frogs?: CraftFrog[];
   /** S3 FR3: plain items on the tasks that hold the project's rows (the checks). */
   plain_items?: CraftPlainItem[];
+  /** 083: the titles of the tasks holding rows (a row in no segment is numbered and named by its task). */
+  task_titles?: { id: string; title: string }[];
+  /** 083: craft_reach_preview for the screen's part (the Mark reached cue); absent or null = not offered. */
+  reach?: ReachPlan | null;
+  /** 083: the project's stored changes not undone yet, newest first (⋯ → Undo Mark reached… / Undo label fix…). */
+  counter_changes?: CraftCounterChange[];
+}
+
+/** 083: a stored change the ⋯ menu can undo. */
+export interface CraftCounterChange {
+  id: string; kind: "reached" | "relabel"; part_id: string | null; section_name: string | null; created_at: string;
+  /** reached: how many rows it removed, and the step it ticked. relabel: how many labels it fixed. */
+  count: number; check_text: string | null;
 }
 
 /** S3: how far back the "Ripped back" sheet offers rows (the rows it lists, newest first). */
@@ -70,31 +84,35 @@ export interface CraftTimerView {
   last_done_seconds: number | null;
 }
 
-type ProgressItem = Pick<CraftItem, "craft_part_id" | "craft_row" | "is_done">;
+type ProgressItem = Pick<CraftItem, "craft_part_id" | "craft_row" | "is_done"> & Partial<Pick<CraftItem, "task_id">>;
+type NumberingSegment = Pick<CraftSegment, "id" | "part_id" | "name" | "from_row" | "to_row" | "sort_order">;
 
 /**
  * One part's progress from its ticks: the lowest unticked row is the current row. Row numbers may have
  * gaps (S1C: an "(est.)" round deleted once a measurement lands early), so counts use the rows that
  * exist (row_count), "next rows" skip missing numbers, and a part is finished when no row is unticked.
  */
-function partProgress<P extends CraftPart>(part: P, items: ProgressItem[]) {
+function partProgress<P extends CraftPart>(part: P, items: ProgressItem[], segments: NumberingSegment[] = [], titles: ReadonlyMap<string, string> = new Map()) {
   const rows = items.filter((item) => item.craft_part_id === part.id && item.craft_row !== null && item.craft_row <= part.total_rows);
   const undone = rows.filter((item) => !item.is_done).map((item) => item.craft_row as number);
   const current_row = undone.length ? Math.min(...undone) : part.total_rows + 1;
   const finished = current_row > part.total_rows;
   const ridge = part.ridges && !finished ? Math.ceil(current_row / 2) : null;
   const row_word = part.row_word === "round" ? "round" : "row";
+  // 083 (rule 4): the big number is the section's own, never the part-wide count.
+  const numbers = sectionNumbers(part, rows, segments, titles);
+  const section: SectionNo | null = finished ? null : numbers.get(current_row) ?? null;
   return {
-    ...part, row_word, current_row, finished, ridge,
-    row_label: finished ? "Finished" : `${row_word === "round" ? "Round" : "Row"} ${current_row}${ridge === null ? "" : ` · ridge ${ridge}`}`,
+    ...part, row_word, current_row, finished, ridge, section,
+    row_label: finished ? "Finished" : `${section?.name ? `${section.name} · ` : ""}${row_word === "round" ? "Round" : "Row"} ${section?.n ?? current_row}${section ? ` of ${section.of}` : ""}${ridge === null ? "" : ` · ridge ${ridge}`}`,
     quarter: !finished && part.quarters && part.quarter_row === current_row ? part.quarter : 0,
     done_rows: rows.filter((item) => item.is_done).length,
     row_count: rows.length,
   };
 }
 
-function sortedProgress<P extends CraftPart>(parts: P[], items: ProgressItem[]) {
-  return [...parts].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id)).map((part) => partProgress(part, items));
+function sortedProgress<P extends CraftPart>(parts: P[], items: ProgressItem[], segments: NumberingSegment[] = [], titles: ReadonlyMap<string, string> = new Map()) {
+  return [...parts].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id)).map((part) => partProgress(part, items, segments, titles));
 }
 /** S4 (A, pick 3): a part whose rows were all deleted but that keeps sittings, rip-backs or notes stays in the
  * database, hidden as empty; only Reset clears it. */
@@ -136,6 +154,8 @@ export interface CraftCheck {
   after_part_id: string | null; after_row: number | null;
   /** FR4: it comes after the project's very last row ("Bind off"): `row` is that last row, shown once it is ticked. */
   after_last: boolean;
+  /** 083: `row`'s number in its section (what the screen shows), when known. */
+  n?: number;
 }
 
 /**
@@ -186,8 +206,10 @@ export function placeChecks(parts: { id: string; name: string; row_word: string;
  * Upcoming rows with the checks that come before them (FR3), so a check is seen a row ahead: each check just before its
  * row; checks before the next part's first row last.
  */
-export type UpcomingEntry = { kind: "row"; id: string; row: number; text: string } | { kind: "check"; check: CraftCheck };
-export function upcomingWithChecks(rows: { id: string; row: number; text: string }[], checks: CraftCheck[], partId: string): UpcomingEntry[] {
+/** 083: a row carries its section number (`n`), its section's name and its words without a second number. */
+type UpcomingRow = { id: string; row: number; text: string; n?: number; of?: number; section?: string; words?: string };
+export type UpcomingEntry = ({ kind: "row" } & UpcomingRow) | { kind: "check"; check: CraftCheck };
+export function upcomingWithChecks(rows: UpcomingRow[], checks: CraftCheck[], partId: string): UpcomingEntry[] {
   const out: UpcomingEntry[] = [];
   for (const row of rows) {
     for (const check of checks) if (check.part_id === partId && check.row === row.row && !check.after_last) out.push({ kind: "check", check });
@@ -203,10 +225,10 @@ export function upcomingWithChecks(rows: { id: string; row: number; text: string
  * "Before Round 25:", "Before Round 1 (Thumb gusset):" (FR3); FR4: "After the last round:" for a step after the
  * project's last row ("After the last round (Cuff):" when the screen is on another part).
  */
-export const checkBeforeText = (check: Pick<CraftCheck, "row_word" | "row" | "other_part" | "part_name"> & { after_last?: boolean; part_id?: string }, screenPartId?: string | null) =>
+export const checkBeforeText = (check: Pick<CraftCheck, "row_word" | "row" | "other_part" | "part_name"> & { after_last?: boolean; part_id?: string; n?: number }, screenPartId?: string | null) =>
   check.after_last
     ? `After the last ${check.row_word}${screenPartId !== undefined && screenPartId !== check.part_id ? ` (${check.part_name})` : ""}:`
-    : `Before ${check.row_word === "round" ? "Round" : "Row"} ${check.row}${check.other_part ? ` (${check.part_name})` : ""}:`;
+    : `Before ${check.row_word === "round" ? "Round" : "Row"} ${check.n ?? check.row}${check.other_part ? ` (${check.part_name})` : ""}:`;
 
 /** FR4: "1 earlier step not ticked", "3 earlier steps not ticked". */
 export const earlierStepsText = (n: number) => `${n} earlier ${n === 1 ? "step" : "steps"} not ticked`;
@@ -242,23 +264,39 @@ export function timestampMicros(text: string): number {
 
 export function buildCraftView(input: CraftInput) {
   const today = etDateOf(input.server_now);
-  const allParts = sortedProgress(input.parts, input.items);
+  const titles = new Map((input.task_titles ?? []).map((task) => [task.id, task.title]));
+  const allParts = sortedProgress(input.parts, input.items, input.segments, titles);
+  // 083: every part's rows numbered in their sections (craft_counter_rows' rule).
+  const numbersOf = new Map(allParts.map((part) => [part.id, sectionNumbers(part, input.items, input.segments, titles)]));
+  const noNumbers = new Map<number, SectionNo>();
   const parts = withRows(allParts);
   const hidden_parts = allParts.length - parts.length;
   const active_part = pickActivePart(parts, input.craft_project.active_part_id);
   const segments = active_part ? input.segments.filter((segment) => segment.part_id === active_part.id)
     .sort((a, b) => a.sort_order - b.sort_order || a.from_row - b.from_row || a.id.localeCompare(b.id))
-    .map((segment) => ({
-      ...segment,
-      state: segment.to_row < active_part.current_row ? "done" as const
-        : segment.from_row <= active_part.current_row ? "current" as const : "upcoming" as const,
-    })) : [];
+    .map((segment) => {
+      // 083: the band's numbers as the counter shows them (its own rows, in its own count).
+      const own = [...(numbersOf.get(active_part.id) ?? noNumbers).entries()].filter(([, no]) => no.segment_id === segment.id).map(([, no]) => no.n);
+      return {
+        ...segment,
+        from_n: own.length ? Math.min(...own) : null, to_n: own.length ? Math.max(...own) : null,
+        state: segment.to_row < active_part.current_row ? "done" as const
+          : segment.from_row <= active_part.current_row ? "current" as const : "upcoming" as const,
+      };
+    }) : [];
   const current_segment = segments.find((segment) => segment.state === "current") ?? null;
   const next_segment = segments.find((segment) => segment.state === "upcoming") ?? null;
   const next_rows = active_part ? input.items.filter((item) => item.craft_part_id === active_part.id && !item.is_done
     && item.craft_row !== null && item.craft_row <= active_part.total_rows)
     .sort((a, b) => (a.craft_row as number) - (b.craft_row as number)).slice(0, 5)
-    .map((item) => ({ id: item.id, row: item.craft_row as number, text: item.text })) : [];
+    .map((item) => {
+      // 083: each row with its section number and its words without a second number ('straight' pieces).
+      // A bare label ("Rnd 50") has no words left: it reads as its section number ("Round 1"), never the old label.
+      const no = numbersOf.get(active_part.id)?.get(item.craft_row as number);
+      const n = no?.n ?? (item.craft_row as number);
+      return { id: item.id, row: item.craft_row as number, text: item.text, n, of: no?.of ?? active_part.total_rows,
+        section: no?.name ?? "", words: counterWords(item.text, active_part.row_numbering) || `${active_part.row_word === "round" ? "Round" : "Row"} ${n}` };
+    }) : [];
   const partIds = new Set(parts.map((part) => part.id));
   // 074: "linked" = finished in a sitting; a row in progress somewhere is shown and counted apart.
   const linkedItems = new Set(input.session_items.filter((link) => !link.in_progress).map((link) => link.checklist_item_id));
@@ -285,7 +323,8 @@ export function buildCraftView(input: CraftInput) {
   // screen's part is sent once, as row_states (`partRowsOf` reads either).
   const part_rows: Record<string, RowState[]> = Object.fromEntries(parts.filter((part) => part.id !== active_part?.id).map((part) => [part.id, rowStatesOf(part.id)]));
   const rowsOfPart = (partId: string) => (partId === active_part?.id ? row_states : part_rows[partId] ?? []);
-  const checks = placeChecks(parts, input.items, input.plain_items ?? [], input.segments);
+  const checks = placeChecks(parts, input.items, input.plain_items ?? [], input.segments)
+    .map((check) => ({ ...check, n: numbersOf.get(check.part_id)?.get(check.row)?.n ?? check.row }));
   // FR4 (Fable 3): only a check at the current row is a card that Row done asks about; older ones passed unticked (Fix
   // count, "Not yet") are the quiet "N earlier steps not ticked" list; a step after the project's last row shows once
   // that row is ticked ("After the last round").
@@ -407,6 +446,13 @@ export function buildCraftView(input: CraftInput) {
     can_remove: Array.isArray(input.remove_blockers) && input.remove_blockers.length === 0,
     remove_blockers: input.remove_blockers ?? null,
     hidden_parts,
+    // 083: the active part's numbers by row (the toast, the button, the Mark reached cue), the cue's plan, and what Undo can reach.
+    row_numbers: active_part ? Object.fromEntries([...(numbersOf.get(active_part.id) ?? noNumbers).entries()].map(([row, no]) => [row, { n: no.n, of: no.of, section: no.name }])) as Record<number, { n: number; of: number; section: string }> : {},
+    reach: active_part && input.reach && input.reach.part_id === active_part.id && input.reach.offered ? input.reach : null,
+    counter_undo: {
+      reached: (input.counter_changes ?? []).find((change) => change.kind === "reached") ?? null,
+      relabel: (input.counter_changes ?? []).find((change) => change.kind === "relabel") ?? null,
+    },
   };
 }
 export type CraftView = ReturnType<typeof buildCraftView>;
@@ -432,17 +478,19 @@ export interface CraftProjectListInput {
   craft_projects: Pick<Row<"craft_projects">, "project_id" | "craft" | "active_part_id">[];
   projects: { id: string; name: string }[];
   parts: (CraftPart & { project_id: string })[];
-  /** Unticked craft rows are enough: ticked ones never change the current row. */
+  /** 083: every craft row (a row's number counts the section's rows, ticked ones too). */
   items: ProgressItem[];
+  /** 083: the parts' segments (the sections), for the section's own number. */
+  segments?: NumberingSegment[];
 }
 export function buildCraftProjectList(input: CraftProjectListInput): CraftProjectOption[] {
   const names = new Map(input.projects.map((project) => [project.id, project.name]));
   return input.craft_projects.flatMap((craft) => {
     const name = names.get(craft.project_id);
     if (name === undefined) return [];
-    const parts = sortedProgress(input.parts.filter((part) => part.project_id === craft.project_id), input.items);
+    const parts = sortedProgress(input.parts.filter((part) => part.project_id === craft.project_id), input.items, input.segments ?? []);
     const active = pickActivePart(parts, craft.active_part_id);
-    const progress = active ? (active.finished ? "done" : `${active.row_word} ${active.current_row}`) : parts.length ? "done" : null;
+    const progress = active ? (active.finished ? "done" : `${active.row_word} ${active.section?.n ?? active.current_row}${active.section ? ` of ${active.section.of}` : ""}`) : parts.length ? "done" : null;
     return [{ id: craft.project_id, name, craft: craft.craft, progress }];
   }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }

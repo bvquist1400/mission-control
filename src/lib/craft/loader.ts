@@ -1,7 +1,8 @@
 /** Server-only reads using the caller's client, with RLS and explicit owner filters. */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
-import { buildCraftProjectList, buildCraftView, type CraftInput, type CraftProjectListInput, type CraftScreenView } from "@/lib/craft";
+import { buildCraftProjectList, buildCraftView, type CraftCounterChange, type CraftInput, type CraftProjectListInput, type CraftScreenView } from "@/lib/craft";
+import type { ReachPlan } from "@/lib/craft/counter";
 import { chunks, pagedSelect } from "@/lib/supabase/batch";
 import { loadRavelryState } from "@/lib/ravelry/state";
 
@@ -24,7 +25,7 @@ async function lastProject(client: SupabaseClient<Database>, userId: string): Pr
   return latest[0]?.project_id ?? projects[0].project_id;
 }
 
-/** Every craft project the caller owns, for the title switcher: 4 reads in all, however many projects. */
+/** Every craft project the caller owns, for the title switcher: 5 reads in all, however many projects (083: rows and segments, for the section's own number). */
 export async function loadCraftProjects(client: SupabaseClient<Database>, userId: string) {
   const crafts = await pagedSelect<CraftProjectListInput["craft_projects"][number]>((from, to) => client.from("craft_projects")
     .select("project_id, craft, active_part_id").eq("user_id", userId).order("project_id").range(from, to));
@@ -34,13 +35,19 @@ export async function loadCraftProjects(client: SupabaseClient<Database>, userId
     Promise.all(projectIds.map((ids) => pagedSelect<CraftProjectListInput["projects"][number]>((from, to) => client.from("projects")
       .select("id, name").eq("user_id", userId).in("id", ids).order("id").range(from, to)))).then((pages) => pages.flat()),
     Promise.all(projectIds.map((ids) => pagedSelect<CraftProjectListInput["parts"][number]>((from, to) => client.from("craft_parts")
-      .select("id, project_id, name, sort_order, total_rows, row_word, quarters, quarter, quarter_row, ridges, stitch_count")
+      .select("id, project_id, name, sort_order, total_rows, row_word, quarters, quarter, quarter_row, ridges, stitch_count, row_numbering")
       .eq("user_id", userId).in("project_id", ids).order("id").range(from, to)))).then((pages) => pages.flat()),
   ]);
-  const items = (await Promise.all(chunks(parts.map((part) => part.id)).map((ids) => pagedSelect<CraftProjectListInput["items"][number]>((from, to) => client
-    .from("task_checklist_items").select("id, craft_part_id, craft_row, is_done").eq("user_id", userId).in("craft_part_id", ids)
-    .eq("is_done", false).order("id").range(from, to))))).flat();
-  return buildCraftProjectList({ craft_projects: crafts, projects, parts, items });
+  const partIds = chunks(parts.map((part) => part.id));
+  const [items, segments] = await Promise.all([
+    Promise.all(partIds.map((ids) => pagedSelect<CraftProjectListInput["items"][number]>((from, to) => client
+      .from("task_checklist_items").select("id, craft_part_id, craft_row, is_done, task_id").eq("user_id", userId).in("craft_part_id", ids)
+      .order("id").range(from, to)))).then((pages) => pages.flat()),
+    Promise.all(partIds.map((ids) => pagedSelect<NonNullable<CraftProjectListInput["segments"]>[number]>((from, to) => client
+      .from("craft_segments").select("id, part_id, name, from_row, to_row, sort_order").eq("user_id", userId).in("part_id", ids)
+      .order("id").range(from, to)))).then((pages) => pages.flat()),
+  ]);
+  return buildCraftProjectList({ craft_projects: crafts, projects, parts, items, segments });
 }
 
 export async function loadCraftView(client: SupabaseClient<Database>, userId: string, projectId?: string, now = new Date()): Promise<CraftScreenView> {
@@ -120,9 +127,45 @@ async function loadOneCraftView(client: SupabaseClient<Database>, userId: string
     ]);
     session_items.push(...links); sitting_details.push(...details);
   }
-  return buildCraftView({ project: projectResult.data, craft_project: craftResult.data, parts, segments, items,
+  // 083: the titles of the tasks holding rows (a row in no segment is named by its task) and the stored changes Undo can reach.
+  const task_titles: NonNullable<CraftInput["task_titles"]> = [];
+  for (const ids of chunks([...new Set(items.map((item) => item.task_id).filter((taskId): taskId is string => Boolean(taskId)))])) {
+    task_titles.push(...await pagedSelect<NonNullable<CraftInput["task_titles"]>[number]>((from, to) => client.from("tasks").select("id, title")
+      .eq("user_id", userId).in("id", ids).order("id").range(from, to)));
+  }
+  const counter_changes = await counterChanges(client, userId, id);
+  const input = { project: projectResult.data, craft_project: craftResult.data, parts, segments, items,
     sessions, session_items, sitting_details, timer: timerResult.data, server_now: now.toISOString(), remove_blockers,
-    timer_project, band_tasks, count_items, notes, frogs, plain_items });
+    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes };
+  const first = buildCraftView(input);
+  // 083: the Mark reached cue for the screen's part, from the database's own rule (craft_reach_preview).
+  const reach = first.active_part && !first.active_part.finished ? await reachPlan(client, userId, first.active_part.id) : null;
+  return reach ? buildCraftView({ ...input, reach }) : first;
+}
+
+/** 083's craft_reach_preview for the cue. Before 083 is applied (no such function) the screen loads without the cue. */
+async function reachPlan(client: SupabaseClient<Database>, userId: string, partId: string): Promise<ReachPlan | null> {
+  const { data, error } = await client.rpc("craft_reach_preview", { p_user_id: userId, p_part_id: partId });
+  if (error) {
+    if (error.code === "PGRST202" || error.code === "42883") { console.error("craft_reach_preview is missing; Mark reached is hidden"); return null; }
+    throw error;
+  }
+  return (data as unknown as ReachPlan) ?? null;
+}
+
+/** 083: the project's stored changes not undone yet, newest first (before 083: none). */
+async function counterChanges(client: SupabaseClient<Database>, userId: string, projectId: string): Promise<CraftCounterChange[]> {
+  const { data, error } = await client.from("craft_counter_changes").select("id, kind, part_id, section_name, created_at, removed_rows, check_item, relabels")
+    .eq("user_id", userId).eq("project_id", projectId).is("undone_at", null).order("created_at", { ascending: false }).order("id").limit(20);
+  if (error) {
+    if (error.code === "PGRST205" || error.code === "42P01") return [];
+    throw error;
+  }
+  return (data ?? []).map((row) => ({
+    id: row.id, kind: row.kind === "relabel" ? "relabel" as const : "reached" as const, part_id: row.part_id, section_name: row.section_name, created_at: row.created_at,
+    count: Array.isArray(row.kind === "relabel" ? row.relabels : row.removed_rows) ? ((row.kind === "relabel" ? row.relabels : row.removed_rows) as unknown[]).length : 0,
+    check_text: row.check_item && typeof row.check_item === "object" && !Array.isArray(row.check_item) ? String((row.check_item as Record<string, unknown>).text ?? "") || null : null,
+  }));
 }
 
 /** 072's rule for Remove, asked once per view. Before 072 is applied (no such function) the screen loads without Remove. */

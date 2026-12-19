@@ -7,8 +7,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
 import { loadCraftView } from "@/lib/craft/loader";
-import { partRowsOf } from "@/lib/craft";
-import { CRAFT_CHECK_IDS_MAX, CRAFT_MAX_ROWS, addRowsRefusal, lowerRefusal, raiseWhereText, setTotalRefusalText, takeBackRefusalText, type RowWord } from "@/lib/craft/actions";
+import { CRAFT_CHECK_IDS_MAX, CRAFT_MAX_ROWS, LOWERING_RETIRED_TEXT, addRowsRefusal, raiseWhereText, setTotalRefusalText, type RowWord } from "@/lib/craft/actions";
+import { reachRefusalText, undoRefusalText, type ReachPlan } from "@/lib/craft/counter";
 import { queueTaskStatusTransition } from "@/lib/task-status-transitions";
 
 type Client = SupabaseClient<Database>;
@@ -231,12 +231,18 @@ export async function writeFrog(client: Client, userId: string, projectId: strin
 }
 
 // ── Change total rows/rounds ─────────────────────────────────────────────────
+/**
+ * 083 (rule 5): raise only. A total below the one the screen showed, or `how: "take_back"`, is refused here with
+ * reason `lowering_retired` before any database call; 083's craft_set_total refuses any lowering the same way (a stale
+ * screen that shows a higher total than the part has gets the database's refusal).
+ */
 export async function writeTotal(client: Client, userId: string, projectId: string, raw: unknown) {
   const body = record(raw);
   onlyKeys(body, ["part_id", "total", "expected_total", "text", "work_type", "how"]);
   const partId = uuid(body.part_id, "part_id");
   const total = int(body.total, "total", 1, 2000);
   const expected = int(body.expected_total, "expected_total", 1, 100_000);
+  if (body.how === "take_back" || total < expected) throw new CraftWriteError(400, LOWERING_RETIRED_TEXT, "lowering_retired");
   // S3 FR3: the pattern text and work type of rows Change total adds ("knit (US 7)", stockinette); none = the last row's type, a bare label.
   if (body.text !== undefined && body.text !== null && typeof body.text !== "string") bad("text must be text");
   const text = typeof body.text === "string" ? body.text.trim() : "";
@@ -244,12 +250,10 @@ export async function writeTotal(client: Client, userId: string, projectId: stri
   if (body.work_type !== undefined && body.work_type !== null && (typeof body.work_type !== "string" || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(body.work_type))) bad("work_type must be a lowercase work type (letters, numbers, dashes)");
   const workType = typeof body.work_type === "string" ? body.work_type : null;
   // S3 FR4: where raised rows go ("after_row" = right after the part's last row, before a step after it; "after_steps" =
-  // after that step), or "take_back" = a lowering that drops the rows above the new total whatever their text (the
-  // sheet named them and asked a second time). None = the default rules.
-  if (body.how !== undefined && body.how !== null && !["after_row", "after_steps", "take_back"].includes(body.how as string)) bad("how must be after_row, after_steps or take_back");
+  // after that step). None = the default rules.
+  if (body.how !== undefined && body.how !== null && !["after_row", "after_steps"].includes(body.how as string)) bad("how must be after_row or after_steps");
   const how = typeof body.how === "string" ? body.how : null;
-  if (how === "take_back" && total >= expected) bad("take_back only lowers a total");
-  if ((how === "after_row" || how === "after_steps") && total <= expected) bad("after_row and after_steps only raise a total");
+  if (how && total <= expected) bad("after_row and after_steps only raise a total");
   const part = await partIn(client, userId, projectId, partId);
   const { data, error } = await client.rpc("craft_set_total", { p_user_id: userId, p_part_id: partId, p_total: total, p_expected_total: expected,
     ...(text ? { p_text: text } : {}), ...(workType ? { p_work_type: workType } : {}), ...(how ? { p_how: how } : {}) });
@@ -260,16 +264,125 @@ export async function writeTotal(client: Client, userId: string, projectId: stri
   if (result.status === "stale") throw new CraftWriteError(409, "Not saved: the total changed on another screen. The screen now shows it.", "stale", { result, view: fresh });
   const word: RowWord = part.row_word === "round" ? "round" : "row";
   const reason = String(result.reason ?? "refused"), rows = (result.rows as number[] | undefined) ?? [];
-  // FR5: the real blocker in plain words. A raise with no `how` while a step follows the last row says to pick before
-  // or after it; a take-back names the raised row that blocks it (or that the rows weren't added by a raise); a usual
-  // lowering names what is ticked or in a sitting and the total it can reach, never "undo" a knitted row.
-  const freshRows = partRowsOf(fresh, partId), freshPart = fresh.parts.find((entry) => entry.id === partId);
-  const lowered = how === null && total < expected && freshPart ? lowerRefusal(word, freshRows, freshPart.total_rows, total, true) : null;
+  if (reason === "lowering_retired") throw new CraftWriteError(409, LOWERING_RETIRED_TEXT, reason, { result, view: fresh });
+  // FR5: a raise with no `how` while a step follows the last row says to pick before or after it.
   const message = reason === "where" ? raiseWhereText(word, ((result.steps as string[] | undefined) ?? []), (result.after_row as number | undefined) ?? null)
-    : how === "take_back" ? takeBackRefusalText(word, { reason, rows, remove: (result.above as number[] | undefined) ?? freshRows.filter((s) => s.row > total).map((s) => s.row) })
-    : lowered ? lowered.text
     : setTotalRefusalText(word, { reason, rows, need: result.need as number | undefined });
   throw new CraftWriteError(409, message, reason, { result, view: fresh });
+}
+
+// ── Mark reached (083, rules 2 and 3) ────────────────────────────────────────
+const FINGERPRINT = /^[0-9a-f]{64}$/;
+function fingerprint(value: unknown): string {
+  if (typeof value !== "string" || !FINGERPRINT.test(value)) bad("fingerprint must be the preview's fingerprint");
+  return value as string;
+}
+async function craftProjectIn(client: Client, userId: string, projectId: string) {
+  const craft = await client.from("craft_projects").select("project_id").eq("user_id", userId).eq("project_id", projectId).single();
+  if (craft.error) throw craft.error;
+}
+/** The stored change, the caller's and in this project (none = PGRST116 = 404). */
+async function changeIn(client: Client, userId: string, projectId: string, changeId: string, kind: "reached" | "relabel") {
+  const { data, error } = await client.from("craft_counter_changes").select("id, kind, part_id").eq("user_id", userId).eq("project_id", projectId)
+    .eq("id", changeId).eq("kind", kind).single();
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * POST /api/craft/[id]/reach. `preview` (part_id): what Mark reached would do, with its fingerprint; nothing is
+ * written. `commit` (part_id, fingerprint): one 083 call that recomputes the plan under the part's lock and refuses
+ * the whole change (409 stale) when anything differs from the preview; the same fingerprint again answers
+ * `duplicate` and changes nothing. `undo` (change_id): reads only the stored change; refused (409) once later work
+ * exists, nothing changed.
+ */
+export async function writeReach(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  const action = body.action;
+  if (action === "preview") {
+    onlyKeys(body, ["action", "part_id"]);
+    const partId = uuid(body.part_id, "part_id");
+    await partIn(client, userId, projectId, partId);
+    const { data, error } = await client.rpc("craft_reach_preview", { p_user_id: userId, p_part_id: partId });
+    if (error) rpcFailure(error);
+    return { result: data as unknown as ReachPlan };
+  }
+  if (action === "commit") {
+    onlyKeys(body, ["action", "part_id", "fingerprint"]);
+    const partId = uuid(body.part_id, "part_id");
+    const print = fingerprint(body.fingerprint);
+    const part = await partIn(client, userId, projectId, partId);
+    const { data, error } = await client.rpc("craft_reach", { p_user_id: userId, p_part_id: partId, p_fingerprint: print });
+    if (error) rpcFailure(error);
+    const result = data as RpcResult;
+    const fresh = await view(client, userId, projectId);
+    if (result.status === "ok") return { result, view: fresh };
+    if (result.status === "duplicate") return { result, view: fresh, duplicate: true };
+    const plan = result.plan as ReachPlan | undefined;
+    if (result.status === "stale") {
+      const why = plan && !plan.offered ? reachRefusalText(plan)
+        : `Not saved: the ${part.row_word === "round" ? "rounds" : "rows"} changed on another screen. Nothing was changed; check the new preview.`;
+      throw new CraftWriteError(409, why, "stale", { result, view: fresh });
+    }
+    throw new CraftWriteError(409, reachRefusalText(plan), String(result.reason ?? "refused"), { result, view: fresh });
+  }
+  if (action === "undo") {
+    onlyKeys(body, ["action", "change_id"]);
+    const changeId = uuid(body.change_id, "change_id");
+    const change = await changeIn(client, userId, projectId, changeId, "reached");
+    const { data, error } = await client.rpc("craft_reach_undo", { p_user_id: userId, p_change_id: changeId });
+    if (error) rpcFailure(error);
+    const result = data as RpcResult;
+    const fresh = await view(client, userId, projectId);
+    if (result.status === "ok") return { result, view: fresh };
+    const word: RowWord = fresh.parts.find((entry) => entry.id === change.part_id)?.row_word === "row" ? "row" : "round";
+    throw new CraftWriteError(409, undoRefusalText(result as Parameters<typeof undoRefusalText>[0], word, "reached"), String(result.reason ?? "refused"), { result, view: fresh });
+  }
+  return bad("action must be preview, commit or undo");
+}
+
+// ── Check round labels… (083, rule 4b) ───────────────────────────────────────
+/**
+ * POST /api/craft/[id]/relabel. `preview`: every label change on 'straight' pieces (nothing written); `commit`
+ * (fingerprint): the digits only, refused whole (409 stale) when anything differs from the preview; `undo`
+ * (change_id): the old words back from the stored change, refused when any of those rows' words changed since.
+ */
+export async function writeRelabel(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  const action = body.action;
+  if (action === "preview") {
+    onlyKeys(body, ["action"]);
+    await craftProjectIn(client, userId, projectId);
+    const { data, error } = await client.rpc("craft_relabel_preview", { p_user_id: userId, p_project_id: projectId });
+    if (error) rpcFailure(error);
+    return { result: data as unknown as RpcResult };
+  }
+  if (action === "commit") {
+    onlyKeys(body, ["action", "fingerprint"]);
+    const print = fingerprint(body.fingerprint);
+    await craftProjectIn(client, userId, projectId);
+    const { data, error } = await client.rpc("craft_relabel", { p_user_id: userId, p_project_id: projectId, p_fingerprint: print });
+    if (error) rpcFailure(error);
+    const result = data as RpcResult;
+    const fresh = await view(client, userId, projectId);
+    if (result.status === "ok") return { result, view: fresh };
+    if (result.status === "duplicate") return { result, view: fresh, duplicate: true };
+    if (result.status === "nothing") throw new CraftWriteError(409, "Every label already matches. Nothing was changed.", "nothing", { result, view: fresh });
+    throw new CraftWriteError(409, "Not saved: a label changed on another screen. Nothing was changed; check the new preview.", "stale", { result, view: fresh });
+  }
+  if (action === "undo") {
+    onlyKeys(body, ["action", "change_id"]);
+    const changeId = uuid(body.change_id, "change_id");
+    await changeIn(client, userId, projectId, changeId, "relabel");
+    const { data, error } = await client.rpc("craft_relabel_undo", { p_user_id: userId, p_change_id: changeId });
+    if (error) rpcFailure(error);
+    const result = data as RpcResult;
+    const fresh = await view(client, userId, projectId);
+    if (result.status === "ok") return { result, view: fresh };
+    const word: RowWord = fresh.active_part?.row_word === "row" ? "row" : "round";
+    throw new CraftWriteError(409, undoRefusalText(result as Parameters<typeof undoRefusalText>[0], word, "relabel"), String(result.reason ?? "refused"), { result, view: fresh });
+  }
+  return bad("action must be preview, commit or undo");
 }
 
 // ── Checks (S3 FR3) ──────────────────────────────────────────────────────────
