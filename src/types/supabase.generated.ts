@@ -408,6 +408,72 @@ export type Database = {
           },
         ]
       }
+      craft_counter_changes: {
+        Row: {
+          after_fingerprint: string
+          check_item: Json | null
+          created_at: string
+          id: string
+          kind: string
+          part_id: string | null
+          part_ids: string[]
+          preview_fingerprint: string
+          project_id: string
+          relabels: Json | null
+          removed_rows: Json | null
+          section_name: string | null
+          segment_id: string | null
+          task_id: string | null
+          undone_at: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          after_fingerprint: string
+          check_item?: Json | null
+          created_at?: string
+          id?: string
+          kind: string
+          part_id?: string | null
+          part_ids?: string[]
+          preview_fingerprint: string
+          project_id: string
+          relabels?: Json | null
+          removed_rows?: Json | null
+          section_name?: string | null
+          segment_id?: string | null
+          task_id?: string | null
+          undone_at?: string | null
+          user_id: string
+        }
+        Update: {
+          after_fingerprint?: string
+          check_item?: Json | null
+          created_at?: string
+          id?: string
+          kind?: string
+          part_id?: string | null
+          part_ids?: string[]
+          preview_fingerprint?: string
+          project_id?: string
+          relabels?: Json | null
+          removed_rows?: Json | null
+          section_name?: string | null
+          segment_id?: string | null
+          task_id?: string | null
+          undone_at?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "craft_counter_changes_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       craft_frogs: {
         Row: {
           created_at: string
@@ -784,6 +850,57 @@ export type Database = {
             foreignKeyName: "craft_projects_project_id_fkey"
             columns: ["project_id"]
             isOneToOne: true
+            referencedRelation: "projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      craft_section_starts: {
+        Row: {
+          first_item_id: string | null
+          first_row: number | null
+          id: string
+          part_id: string
+          project_id: string
+          recorded_at: string
+          rule: string
+          segment_id: string | null
+          start_number: number
+          task_id: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          first_item_id?: string | null
+          first_row?: number | null
+          id?: string
+          part_id: string
+          project_id: string
+          recorded_at?: string
+          rule: string
+          segment_id?: string | null
+          start_number: number
+          task_id?: string | null
+          user_id: string
+        }
+        Update: {
+          first_item_id?: string | null
+          first_row?: number | null
+          id?: string
+          part_id?: string
+          project_id?: string
+          recorded_at?: string
+          rule?: string
+          segment_id?: string | null
+          start_number?: number
+          task_id?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "craft_section_starts_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
             referencedRelation: "projects"
             referencedColumns: ["id"]
           },
@@ -4207,6 +4324,22 @@ export type Database = {
         Args: { p_item_ids: string[]; p_project_id: string; p_user_id: string }
         Returns: Json
       }
+      craft_counter_rows: {
+        Args: { p_part_id: string; p_user_id: string }
+        Returns: {
+          craft_row: number
+          is_done: boolean
+          item_id: string
+          n: number
+          of_n: number
+          section_key: string
+          section_name: string
+          segment_id: string
+          sort_order: number
+          task_id: string
+          text: string
+        }[]
+      }
       craft_current_row: {
         Args: { p_part_id: string; p_total: number; p_user_id: string }
         Returns: number
@@ -4280,6 +4413,48 @@ export type Database = {
       }
       craft_plan_core: {
         Args: { p_project_id: string; p_reset: boolean; p_user_id: string }
+        Returns: Json
+      }
+      craft_reach: {
+        Args: { p_fingerprint: string; p_part_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_reach_measure: { Args: { p_text: string }; Returns: boolean }
+      craft_reach_piece_fp: {
+        Args: { p_part_id: string; p_user_id: string }
+        Returns: string
+      }
+      craft_reach_plan: {
+        Args: { p_part_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_reach_preview: {
+        Args: { p_part_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_reach_undo: {
+        Args: { p_change_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_reach_words: { Args: { p_text: string }; Returns: string }
+      craft_relabel: {
+        Args: { p_fingerprint: string; p_project_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_relabel_lock: {
+        Args: { p_project_id: string; p_user_id: string }
+        Returns: undefined
+      }
+      craft_relabel_plan: {
+        Args: { p_project_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_relabel_preview: {
+        Args: { p_project_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_relabel_undo: {
+        Args: { p_change_id: string; p_user_id: string }
         Returns: Json
       }
       craft_remove_blockers: {
