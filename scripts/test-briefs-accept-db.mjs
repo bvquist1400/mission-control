@@ -403,7 +403,7 @@ try {
     assert.equal(entry.state, "deferred");
     assert.equal(entry.plan_day, "2026-12-21");
     assert.equal(entry.due_at, undefined, "no due date moved");
-    assert.deepEqual(entry.deferral, { day: "2026-12-21", planned_task_ids: [planDue], due_moved_task_ids: [] });
+    assert.deepEqual(entry.deferral, { day: "2026-12-21", planned_task_ids: [planDue], due_moved_task_ids: [], unmoved_task_ids: [] });
     const after = taskRow(planDue);
     assert.equal(after.plan_day, "2026-12-21");
     assert.deepEqual({ ...after, plan_day: null }, { ...before1, plan_day: null }, "due_at, due_change_id, priority and status unchanged");
@@ -413,7 +413,7 @@ try {
     for (const id of planDueWaiters) assert.equal(dueMoveCount(id), 0);
     const view = await viewItem(bob.id, pc, 1);
     assert.equal(view.can_undo, true);
-    assert.deepEqual(view.deferral, { day: "2026-12-21", planned_task_ids: [planDue], due_moved_task_ids: [] });
+    assert.deepEqual(view.deferral, { day: "2026-12-21", planned_task_ids: [planDue], due_moved_task_ids: [], unmoved_task_ids: [] });
     assert.equal("prior_due" in view, false);
     const raw = await rawPrior(bob.id, pc, 1);
     assert.deepEqual(raw.prior_due.map((e) => [e.plan_day, e.applied_plan_day, iso(e.due_at), iso(e.applied_due_at)]), [[null, "2026-12-21", endOf("2026-12-22"), endOf("2026-12-22")]]);
@@ -427,7 +427,7 @@ try {
     assert.equal(entry.ok, true, JSON.stringify(entry));
     assert.equal(entry.due_at, endOf("2026-12-21"));
     assert.equal(entry.plan_day, undefined);
-    assert.deepEqual(entry.deferral, { day: "2026-12-21", planned_task_ids: [], due_moved_task_ids: [dueToday] });
+    assert.deepEqual(entry.deferral, { day: "2026-12-21", planned_task_ids: [], due_moved_task_ids: [dueToday], unmoved_task_ids: [] });
     assert.equal(dueIso(dueToday), endOf("2026-12-21"));
     assert.equal(planOf(dueToday), null, "the plan is cleared, so it sits on its new due day");
     assert.notEqual(taskRow(dueToday).due_change_id, before2.due_change_id, "a real due change");
@@ -452,7 +452,7 @@ try {
     const result = await tomorrow(5);
     const entry = result.results[0];
     assert.equal(entry.ok, true, JSON.stringify(entry));
-    assert.deepEqual(entry.deferral, { day: "2026-12-21", planned_task_ids: [gUndated, gLater], due_moved_task_ids: [gToday] });
+    assert.deepEqual(entry.deferral, { day: "2026-12-21", planned_task_ids: [gUndated, gLater], due_moved_task_ids: [gToday], unmoved_task_ids: [] });
     assert.equal(planOf(gUndated), "2026-12-21");
     assert.equal(dueIso(gUndated), null, "no due date stays none");
     assert.equal(planOf(gLater), "2026-12-21");
@@ -552,6 +552,239 @@ try {
     const sources = psql(`SELECT coalesce(string_agg(DISTINCT source, ','), '') FROM task_plan_moves WHERE user_id = '${bob.id}' AND task_id NOT IN ('${refusePlan}', '${halfA}');`);
     assert.deepEqual(psql(`SELECT string_agg(DISTINCT source, ',') FROM task_plan_moves WHERE task_id IN ('${refusePlan}', '${halfA}');`).split(",").sort(), ["sql", "user"], "the hand edits are 'sql', the brief's own moves 'user'");
     assert.deepEqual(sources.split(",").sort(), ["agent", "user"]);
+  });
+
+  // -------------------------------------------------------------------------
+  // Fix round 1 (Codex P2-1, Brent 12/18): a task that can't hold a plan (multi-day,
+  // Parked, a repeating pattern) is REFUSED on or before its due day or with no due
+  // date (nothing written, no log row, the row stays open); after its due day its due
+  // date moves like any task. A partly refused group moves the rest and Undo puts back
+  // only what moved. (Codex P2-2) The choice is checked under the task lock: a task
+  // changed between the read and the write refuses the whole call (MC82S, nothing
+  // changed, conflict), and the result reports what the database applied.
+  // -------------------------------------------------------------------------
+  const carol = await makeUser("carol");
+  users.push(carol);
+  const fullRow = (id) => psql(`SELECT row_to_json(t)::text FROM tasks t WHERE id = '${id}';`);
+  const planMoveCount = (id) => Number(psql(`SELECT count(*) FROM task_plan_moves WHERE task_id = '${id}';`));
+  const MULTI = { start_at: "2026-12-14T14:00:00.000Z" };
+  const PARKED = { status: "Parked" };
+  const PATTERN = { is_recurring_template: true };
+  const mdBefore = await planTask(carol.id, "Multi-day due Wed 30", { ...MULTI, due_at: endOf("2026-12-30") }); // #1
+  const mdAfter = await planTask(carol.id, "Multi-day due today", { ...MULTI, due_at: endOf("2026-12-18") }); // #2
+  const pkBefore = await planTask(carol.id, "Parked due Wed 30", { ...PARKED, due_at: endOf("2026-12-30") }); // #3
+  const pkUndated = await planTask(carol.id, "Parked, no date", { ...PARKED }); // #4
+  const pkAfter = await planTask(carol.id, "Parked due today", { ...PARKED, due_at: endOf("2026-12-18") }); // #5
+  const rtBefore = await planTask(carol.id, "Pattern due Wed 30", { ...PATTERN, due_at: endOf("2026-12-30") }); // #6
+  const rtUndated = await planTask(carol.id, "Pattern, no date", { ...PATTERN }); // #7
+  const rtAfter = await planTask(carol.id, "Pattern due Thu 17", { ...PATTERN, due_at: endOf("2026-12-17") }); // #8
+  const gPlan = await planTask(carol.id, "Group: due Wed 30", { due_at: endOf("2026-12-30") });
+  const gRefused = await planTask(carol.id, "Group: parked, no date", { ...PARKED });
+  const gDue = await planTask(carol.id, "Group: due today", { due_at: endOf("2026-12-18"), plan_day: "2026-12-18" }); // #9 = group
+  const arA = await planTask(carol.id, "All refused A", { ...PARKED });
+  const arB = await planTask(carol.id, "All refused B", { ...PATTERN, due_at: endOf("2026-12-30") }); // #10 = group
+  const stale1 = await planTask(carol.id, "Stale: deadline later", { due_at: endOf("2026-12-18") }); // #11
+  const stale2 = await planTask(carol.id, "Stale: deadline earlier", { due_at: endOf("2026-12-30") }); // #12
+  const sgA = await planTask(carol.id, "Stale group: no date", { status: "Backlog" });
+  const sgB = await planTask(carol.id, "Stale group: due today", { due_at: endOf("2026-12-18") }); // #13 = group
+  const rawA = await planTask(carol.id, "Raw call A", { due_at: endOf("2026-12-22") });
+  const rawB = await planTask(carol.id, "Raw call B", { due_at: endOf("2026-12-30") }); // #14 = group
+  const cBrief = await saveItems(carol.id, "2026-12-18", [
+    carry("md before", [mdBefore]),
+    carry("md after", [mdAfter]),
+    carry("pk before", [pkBefore]),
+    carry("pk undated", [pkUndated]),
+    carry("pk after", [pkAfter]),
+    carry("rt before", [rtBefore]),
+    carry("rt undated", [rtUndated]),
+    carry("rt after", [rtAfter]),
+    carry("partial group", [gPlan, gRefused, gDue]),
+    carry("all refused", [arA, arB]),
+    carry("stale 1", [stale1]),
+    carry("stale 2", [stale2]),
+    carry("stale group", [sgA, sgB]),
+    carry("raw", [rawA, rawB]),
+  ]);
+  const cc = cBrief.code;
+  const cAct = (list, client = admin) => actOnBriefItems(client, carol.id, cc, actions(list), PAGE);
+  const cState = async (n) => (await rawPrior(carol.id, cc, n)).state;
+
+  const REFUSED = "This task can't be planned. Change its due date in the task.";
+  for (const [label, n, id, requests] of [
+    ["multi-day due later", 1, mdBefore, [{ action: "tomorrow" }, { action: "move", date: "2026-12-30" }]],
+    ["Parked due later", 3, pkBefore, [{ action: "tomorrow" }, { action: "move", date: "2026-12-30" }]],
+    ["Parked with no due date", 4, pkUndated, [{ action: "tomorrow" }, { action: "move", date: "2027-01-04" }]],
+    ["repeating pattern due later", 6, rtBefore, [{ action: "tomorrow" }, { action: "move", date: "2026-12-30" }]],
+    ["repeating pattern with no due date", 7, rtUndated, [{ action: "tomorrow" }, { action: "move", date: "2027-01-04" }]],
+  ]) {
+    await planTest(`P2-1 ${label}: Tomorrow and Move on or before its due day (or with none) are refused with the message; the task row is byte-identical, no due or plan log row, the brief row stays open`, async () => {
+      const before = fullRow(id);
+      for (const request of requests) {
+        const entry = (await cAct([{ n, ...request }])).results[0];
+        assert.equal(entry.ok, false, JSON.stringify(entry));
+        assert.equal(entry.error, `#${n}: ${REFUSED}`);
+        assert.deepEqual(entry.refused_task_ids, [id]);
+        assert.equal(fullRow(id), before, "nothing written: deadline never pulled earlier or invented");
+        assert.equal(dueMoveCount(id), 0);
+        assert.equal(planMoveCount(id), 0);
+        assert.equal(await cState(n), "open");
+      }
+    });
+  }
+
+  for (const [label, n, id, wasDue] of [
+    ["multi-day due today", 2, mdAfter, endOf("2026-12-18")],
+    ["Parked due today", 5, pkAfter, endOf("2026-12-18")],
+    ["repeating pattern due Thu 17", 8, rtAfter, endOf("2026-12-17")],
+  ]) {
+    await planTest(`P2-1 ${label}: Tomorrow (Mon 21, after its due day) moves its due date per D1, no plan, no cascade; Undo puts it back`, async () => {
+      const statusBefore = taskRow(id).status;
+      const entry = (await cAct([{ n, action: "tomorrow" }])).results[0];
+      assert.equal(entry.ok, true, JSON.stringify(entry));
+      assert.equal(entry.due_at, endOf("2026-12-21"));
+      assert.deepEqual(entry.deferral, { day: "2026-12-21", planned_task_ids: [], due_moved_task_ids: [id], unmoved_task_ids: [] });
+      assert.equal(dueIso(id), endOf("2026-12-21"));
+      assert.equal(planOf(id), null);
+      assert.equal(taskRow(id).status, statusBefore);
+      assert.equal(dueMoveCount(id), 1);
+      assert.equal((await cAct([{ n, action: "undo" }])).results[0].ok, true);
+      assert.equal(dueIso(id), wasDue);
+    });
+  }
+
+  await planTest("P2-1 partly refused group: the plan task moves its plan, the due-today task its due date, the Parked one is left byte-identical; reported as ok with refused_task_ids, a warning and deferral.unmoved_task_ids, on reload too; Undo puts back only the two that moved, even after the refused one was edited", async () => {
+    const refusedBefore = fullRow(gRefused);
+    const entry = (await cAct([{ n: 9, action: "tomorrow" }])).results[0];
+    assert.equal(entry.ok, true, JSON.stringify(entry));
+    const expected = { day: "2026-12-21", planned_task_ids: [gPlan], due_moved_task_ids: [gDue], unmoved_task_ids: [gRefused] };
+    assert.deepEqual(entry.deferral, expected);
+    assert.deepEqual(entry.refused_task_ids, [gRefused]);
+    assert.equal(entry.warning, `#9: 1 task wasn't moved. ${REFUSED}`);
+    assert.equal(fullRow(gRefused), refusedBefore, "the refused task: no write at all (updated_at too)");
+    assert.equal(planMoveCount(gRefused), 0);
+    assert.equal(planOf(gPlan), "2026-12-21");
+    assert.equal(dueIso(gPlan), endOf("2026-12-30"));
+    assert.equal(dueIso(gDue), endOf("2026-12-21"));
+    assert.equal(planOf(gDue), null);
+    const raw = await rawPrior(carol.id, cc, 9);
+    assert.deepEqual(raw.prior_due.map((e) => e.id).sort(), [gPlan, gDue].sort(), "only the tasks it wrote are in the snapshot");
+    assert.deepEqual((await viewItem(carol.id, cc, 9)).deferral, expected, "a reload says the same");
+    psql(`UPDATE tasks SET due_at = '${endOf("2027-01-08")}' WHERE id = '${gRefused}';`); // as the message asks
+    const undone = (await cAct([{ n: 9, action: "undo" }])).results[0];
+    assert.equal(undone.ok, true, JSON.stringify(undone));
+    assert.equal(planOf(gPlan), null);
+    assert.equal(dueIso(gDue), endOf("2026-12-18"));
+    assert.equal(planOf(gDue), "2026-12-18");
+    assert.equal(dueIso(gRefused), endOf("2027-01-08"), "Undo never touches the task the move left alone");
+  });
+
+  await planTest("P2-1 a group whose every task can't be planned is refused whole, nothing written", async () => {
+    const before = [fullRow(arA), fullRow(arB)];
+    const entry = (await cAct([{ n: 10, action: "move", date: "2026-12-23" }])).results[0];
+    assert.equal(entry.ok, false);
+    assert.equal(entry.error, "#10: None of these tasks can be planned. Change their due dates in the tasks.");
+    assert.deepEqual([fullRow(arA), fullRow(arB)], before);
+    assert.equal(await cState(10), "open");
+  });
+
+  // A client that lets another writer commit between the service's read and its locked write.
+  function racing(client, hook) {
+    let pending = hook;
+    return new Proxy(client, {
+      get(target, prop) {
+        if (prop === "rpc") {
+          return (name, args, ...rest) => {
+            if (name === "brief_item_transition" && pending) {
+              const run = pending;
+              pending = null;
+              run(args); // psql through docker exec: committed before the RPC is sent
+            }
+            return target.rpc(name, args, ...rest);
+          };
+        }
+        const value = target[prop];
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }
+
+  await planTest("P2-2 interleaving 1: the deadline is moved LATER (Wed 30) after the brief read it as today and chose a due move to Wed 23: refused whole as a conflict (MC82S), the newer deadline stays, no plan, the row stays open; a retry moves the plan and keeps Wed 30", async () => {
+    const client = racing(admin, () => psql(`UPDATE tasks SET due_at = '${endOf("2026-12-30")}' WHERE id = '${stale1}';`));
+    const dueMovesBefore = dueMoveCount(stale1);
+    const entry = (await cAct([{ n: 11, action: "move", date: "2026-12-23" }], client)).results[0];
+    assert.equal(entry.ok, false, JSON.stringify(entry));
+    assert.equal(entry.conflict, true);
+    assert.match(entry.error, /#11 wasn't moved: a task changed while this was saving, so nothing was applied/);
+    assert.equal(dueIso(stale1), endOf("2026-12-30"), "not overwritten with Wed 23");
+    assert.equal(planOf(stale1), null);
+    assert.equal(dueMoveCount(stale1), dueMovesBefore + 1, "only the other writer's due move, none from the brief");
+    assert.equal(planMoveCount(stale1), 0);
+    assert.equal(await cState(11), "open");
+    const retry = (await cAct([{ n: 11, action: "move", date: "2026-12-23" }])).results[0];
+    assert.equal(retry.ok, true, JSON.stringify(retry));
+    assert.equal(retry.plan_day, "2026-12-23");
+    assert.equal(planOf(stale1), "2026-12-23");
+    assert.equal(dueIso(stale1), endOf("2026-12-30"));
+  });
+
+  await planTest("P2-2 interleaving 2: the deadline is moved EARLIER (Mon 21) after the brief chose a Wed 23 plan, which 081 would clamp to Mon: refused whole, no plan at all (no clamp), no plan log row, the row stays open", async () => {
+    const client = racing(admin, () => psql(`UPDATE tasks SET due_at = '${endOf("2026-12-21")}' WHERE id = '${stale2}';`));
+    const entry = (await cAct([{ n: 12, action: "move", date: "2026-12-23" }], client)).results[0];
+    assert.equal(entry.ok, false, JSON.stringify(entry));
+    assert.equal(entry.conflict, true);
+    assert.equal(entry.plan_day, undefined);
+    assert.equal(planOf(stale2), null);
+    assert.equal(planMoveCount(stale2), 0);
+    assert.equal(dueIso(stale2), endOf("2026-12-21"));
+    assert.equal(await cState(12), "open");
+  });
+
+  await planTest("P2-2 mixed group: one task is Parked after the read; the whole group is refused, the due-today task is not moved on its own", async () => {
+    const client = racing(admin, () => psql(`UPDATE tasks SET status = 'Parked' WHERE id = '${sgA}';`));
+    const before = fullRow(sgB);
+    const entry = (await cAct([{ n: 13, action: "tomorrow" }], client)).results[0];
+    assert.equal(entry.ok, false, JSON.stringify(entry));
+    assert.equal(entry.conflict, true);
+    assert.equal(fullRow(sgB), before);
+    assert.equal(planOf(sgA), null);
+    assert.equal(await cState(13), "open");
+  });
+
+  await planTest("082 directly: the call returns what it applied (after 081's clamp), a stale expect_task is refused (MC82S) with nothing changed, a malformed one is a 22023, and an update with no write leaves its task alone", async () => {
+    const view = await getBrief(admin, carol.id, cc, { appUrl: APP_URL });
+    const item14 = view.items.find((entry) => entry.n === 14);
+    const call = (updates, state = "deferred") =>
+      admin.rpc("brief_item_transition", {
+        p_user_id: carol.id,
+        p_item_id: item14.id,
+        p_expected_state: "open",
+        p_state: state,
+        p_fields: {},
+        p_task: null,
+        p_task_updates: updates,
+      });
+    const expectOf = (id) => {
+      const row = JSON.parse(psql(`SELECT json_build_object('due_at', due_at, 'plan_day', plan_day, 'start_at', start_at, 'status', status, 'is_recurring_template', coalesce(is_recurring_template, false))::text FROM tasks WHERE id = '${id}';`));
+      return row;
+    };
+    const beforeA = fullRow(rawA);
+    const beforeB = fullRow(rawB);
+    const stale = await call([
+      { id: rawA, plan_day: "2026-12-21", expect_task: { ...expectOf(rawA), status: "Backlog" } },
+      { id: rawB, expect_task: expectOf(rawB) },
+    ]);
+    assert.equal(stale.error?.code, "MC82S", JSON.stringify(stale.error));
+    assert.deepEqual([fullRow(rawA), fullRow(rawB)], [beforeA, beforeB]);
+    const malformed = await call([{ id: rawA, plan_day: "2026-12-21", expect_task: { due_at: null } }, { id: rawB }]);
+    assert.equal(malformed.error?.code, "22023");
+    assert.deepEqual([fullRow(rawA), fullRow(rawB)], [beforeA, beforeB]);
+    // A plan after the due day, sent raw (the app never does): 081 clamps it to Tue 22, and 'applied' says Tue 22.
+    const { data, error } = await call([{ id: rawA, plan_day: "2026-12-28" }, { id: rawB, expect_task: expectOf(rawB) }]);
+    assert.equal(error, null, error?.message);
+    assert.equal(data.ok, true);
+    assert.deepEqual(data.applied.map((e) => [e.id, e.plan_day, e.applied_plan_day]), [[rawA, null, "2026-12-22"]]);
+    assert.equal(planOf(rawA), "2026-12-22", "applied matches the stored plan");
+    assert.equal(fullRow(rawB), beforeB, "an update with no write: the task is not written (updated_at too)");
   });
 
   if (planFailures.length) {

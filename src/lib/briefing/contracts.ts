@@ -115,6 +115,8 @@ export interface DailyBriefStatusUpdateRecommendation {
  * overdue counts: open tasks whose plan day is today, or whose plan has passed (it rolls
  * forward to today, never late; Q3), undated planned tasks included (Q5); overdue tasks are
  * left out (their due date wins). `line` follows the mock: "1 due today · 2 planned ahead · 1 overdue".
+ * `overdue` means the due time has passed (not just the due day): the same rule, and the same
+ * number, as the daily-brief digest's counts.overdue. `due_today` is the rest of today's due dates.
  */
 export interface BriefingPlanDayToday {
   date: string;

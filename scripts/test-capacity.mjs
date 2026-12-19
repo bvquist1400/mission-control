@@ -165,7 +165,7 @@ await test("D4 buildPlanDayToday: plan today, a passed plan (rolled_from) and an
     task({ id: "done", status: "Done", plan_day: today }),
     task({ id: "parked", status: "Parked", plan_day: "2026-12-16" }),
   ];
-  const result = planToday.buildPlanDayToday(rows, today);
+  const result = planToday.buildPlanDayToday(rows, today, at(today, "14:00"));
   assert.deepEqual(result.tasks.map((row) => [row.id, row.rolled_from, row.due_today]), [
     ["planToday", null, false],
     ["passed", "2026-12-16", false],
@@ -201,6 +201,36 @@ await test("D4 work-intelligence snapshot: coreCounts (overdue, due soon, planne
   assert.equal(withPlans.planDayPlannedAhead, 2);
   assert.equal(withPlans.planDayLine, "1 due today · 2 planned ahead · 1 overdue");
   assert.deepEqual(withoutPlans.planDayTodayTasks, []);
+});
+
+// Fable P3-1: one overdue answer. The line's overdue is the digest's counts.overdue rule (the due
+// instant, task-range isPastDue), so a task due at 9:00 AM today, read at 2:00 PM, is overdue in both
+// and is not "due today" in the line; a task planned for today but already past its due time leaves the group.
+await test("P3-1: the planned-for-today line's overdue equals the snapshot's overdue count (the due instant), also for a timed due earlier today", () => {
+  need(snapshotModule, "buildWorkIntelligenceSnapshot");
+  need(planToday, "buildPlanDayToday");
+  const now = at("2026-12-18", "14:00");
+  const base = { user_id: "u", description: null, implementation_id: null, project_id: null, sprint_id: null, task_type: "Task", recurrence: null, estimate_source: "manual", needs_review: false, blocker: false, waiting_on: null, follow_up_at: null, stakeholder_mentions: [], tags: [], source_type: "manual", source_url: null, inbox_item_id: null, pinned_excerpt: null, pinned: false, created_at: "2026-12-10T14:00:00.000Z", updated_at: "2026-12-17T14:00:00.000Z", implementation: null, project: null, sprint: null };
+  const make = (fields) => ({ ...base, ...task(fields) });
+  const tasks = [
+    make({ id: "overdueYesterday", plan_day: "2026-12-16", due_at: EOD("2026-12-17") }),
+    make({ id: "due9am", due_at: at("2026-12-18", "09:00").toISOString() }),
+    make({ id: "plannedDue10am", plan_day: "2026-12-18", due_at: at("2026-12-18", "10:00").toISOString() }),
+    make({ id: "dueTonight", due_at: EOD("2026-12-18") }),
+    make({ id: "planned", plan_day: "2026-12-18", due_at: EOD("2026-12-30") }),
+  ];
+  const window = { requestedDate: "2026-12-18", since: "2026-12-18T05:00:00.000Z", dayStartIso: "2026-12-18T05:00:00.000Z", dayEndExclusiveIso: "2026-12-19T05:00:00.000Z", timezone: "America/New_York" };
+  const snap = snapshotModule.buildWorkIntelligenceSnapshot({ now, window, tasks, events: [], taskComments: [], currentSprint: null });
+  assert.equal(snap.coreCounts.overdue, 3, "the existing count: yesterday's, 9 AM's and 10 AM's due times have passed");
+  assert.equal(snap.planDayLine, "1 due today · 1 planned ahead · 3 overdue", "the line says the same 3");
+  assert.deepEqual(snap.planDayTodayTasks.map((row) => row.id), ["planned"], "a task past its due time is overdue, not planned for today");
+  const direct = planToday.buildPlanDayToday(tasks, "2026-12-18", now);
+  assert.equal(direct.overdue, snap.coreCounts.overdue);
+  assert.equal(direct.due_today, 1);
+  // Before 9 AM nothing of today's is overdue yet: both say 1.
+  const early = planToday.buildPlanDayToday(tasks, "2026-12-18", at("2026-12-18", "08:00"));
+  assert.equal(early.overdue, 1);
+  assert.equal(early.due_today, 3);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

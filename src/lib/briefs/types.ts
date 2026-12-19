@@ -274,6 +274,8 @@ export interface BriefRow {
  * What a Tomorrow / Move wrote, saved by brief_item_transition (064) in the same
  * transaction, so Undo is exact: each task's due date before the move (null = it
  * had none) and the one the move set (Undo only restores a task still on it).
+ * Since 082 there is one entry per task the move wrote; a task of the item with no
+ * entry was refused (it can't hold a plan) and the move left it as it was.
  */
 export interface BriefPriorDue {
   id: string;
@@ -287,13 +289,16 @@ export interface BriefPriorDue {
 
 /**
  * A deferred carry item's move, as the page and the API see it (082; null for an
- * item saved before it): the ET day, and which tasks had their plan moved and
- * which their due date (D1). The snapshot itself stays on the server.
+ * item saved before it), read from what the database applied: the ET day, which
+ * tasks had their plan moved, which their due date (D1), and which were not moved
+ * (a task that can't hold a plan, refused while the rest of its group moved). The
+ * snapshot itself stays on the server.
  */
 export interface BriefDeferral {
   day: string;
   planned_task_ids: string[];
   due_moved_task_ids: string[];
+  unmoved_task_ids: string[];
 }
 
 export interface BriefItemRow {

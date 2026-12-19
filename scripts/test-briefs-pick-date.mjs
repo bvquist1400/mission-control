@@ -8,7 +8,9 @@
 // No database. The service runs against an in-memory stand-in for Supabase whose
 // brief_item_transition mirrors 082's SQL (064's compare-and-set on the item's
 // state, the saved snapshot and the expect_due_at refusal, plus 082's plan_day,
-// plan keys in the snapshot and the expect_plan_day refusal). The real function
+// plan keys in the snapshot, the expect_plan_day refusal, the expect_task stale-
+// move refusal (MC82S), no write for an update without one, and the 'applied'
+// snapshot it returns; 081's plan rules are modelled too). The real function
 // is checked by test-briefs-pick-date-db.mjs and test-briefs-accept-db.mjs
 // against a local stack.
 //
@@ -144,10 +146,24 @@ function transition(world, args) {
       if ("expect_plan_day" in update && oldPlan !== (update.expect_plan_day ?? null)) {
         throw { code: "MC082", message: "task has a different plan day than the move left; refusing to overwrite it" };
       }
+      if ("expect_task" in update) {
+        const expect = update.expect_task;
+        if (
+          oldDue !== isoOf(expect.due_at) ||
+          oldPlan !== (expect.plan_day ?? null) ||
+          isoOf(next.start_at) !== isoOf(expect.start_at) ||
+          (next.status ?? null) !== (expect.status ?? null) ||
+          Boolean(next.is_recurring_template) !== Boolean(expect.is_recurring_template)
+        ) {
+          throw { code: "MC82S", message: "task changed after the move was decided; refusing a stale move" };
+        }
+      }
       if ("due_at" in update) next.due_at = update.due_at === null ? null : update.due_at;
       if ("plan_day" in update) next.plan_day = update.plan_day ?? null;
       if ("status" in update) next.status = update.status;
       if ("priority_score" in update) next.priority_score = Math.round(update.priority_score);
+      planRules(next);
+      if (world.afterRules) world.afterRules(next, update);
       if ("due_at" in update || "plan_day" in update) {
         snapshot.push({
           id: update.id,
@@ -169,7 +185,24 @@ function transition(world, args) {
   if (args.p_state === "open") item.prior_due = null;
   else if (args.p_state === "deferred" && snapshot.length) item.prior_due = snapshot;
   item.updated_at = new Date().toISOString();
-  return { ok: true, state: args.p_state, created_task_id: createdTaskId ?? item.created_task_id, task_inserted: inserted };
+  return {
+    ok: true,
+    state: args.p_state,
+    created_task_id: createdTaskId ?? item.created_task_id,
+    task_inserted: inserted,
+    ...(args.p_task_updates ? { applied: snapshot } : {}),
+  };
+}
+
+// 081's rules trigger, as far as these tests reach it: a Parked task or a pattern holds no plan, a
+// multi-day task holds none, and a plan is never after the due ET day (it is pulled along).
+function planRules(task) {
+  if (!task.plan_day) return;
+  const etDay = (value) => (value ? new Date(value).toLocaleDateString("en-CA", { timeZone: "America/New_York" }) : null);
+  const due = etDay(task.due_at);
+  const start = etDay(task.start_at);
+  if (task.status === "Parked" || task.is_recurring_template || (start && due && start < due)) task.plan_day = null;
+  else if (due && due < task.plan_day) task.plan_day = due;
 }
 
 function query(world, table) {
@@ -234,6 +267,12 @@ function fakeSupabase(world) {
     async rpc(name, args) {
       assert.equal(name, "brief_item_transition");
       world.rpcCalls.push(args);
+      // A write by someone else between the service's read and the locked write (one shot).
+      if (world.beforeRpc) {
+        const hook = world.beforeRpc;
+        world.beforeRpc = null;
+        hook(world, args);
+      }
       try {
         return { data: transition(world, args), error: null };
       } catch (error) {
@@ -452,10 +491,15 @@ await test("a due move writes due_at, priority and plan_day: null, the same shap
   // #2: no due date, so Tomorrow moves the plan.
   await act(world, [{ n: 2, action: "tomorrow" }]);
   const [moveCall, tomorrowCall, planCall] = world.rpcCalls;
-  assert.deepEqual(Object.keys(moveCall.p_task_updates[0]).sort(), ["due_at", "id", "plan_day", "priority_score"]);
+  // Fix round 1: every Tomorrow / Move update also carries expect_task, the fields the choice read (082, MC82S).
+  assert.deepEqual(Object.keys(moveCall.p_task_updates[0]).sort(), ["due_at", "expect_task", "id", "plan_day", "priority_score"]);
   assert.equal(moveCall.p_task_updates[0].plan_day, null);
   assert.deepEqual(Object.keys(tomorrowCall.p_task_updates[0]).sort(), Object.keys(moveCall.p_task_updates[0]).sort());
-  assert.deepEqual(planCall.p_task_updates[0], { id: T(2), plan_day: "2026-10-28" });
+  assert.deepEqual(planCall.p_task_updates[0], {
+    id: T(2),
+    plan_day: "2026-10-28",
+    expect_task: { due_at: null, plan_day: null, start_at: null, status: "Backlog", is_recurring_template: false },
+  });
   assert.equal(world.tasks.get(T(1)).status, "Backlog");
 });
 
@@ -713,6 +757,233 @@ await test("the brief view says whether Undo is possible and never exposes the s
   assert.equal(byN.get(2).can_undo, false);
   assert.equal(byN.get(3).can_undo, false);
   for (const item of view.items) assert.equal("prior_due" in item, false, `#${item.n} leaks prior_due`);
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 1 (Codex P2-1, Brent 12/18 "Use you recommendations"): a task that
+// can't hold a plan (multi-day, Parked, a repeating pattern) is REFUSED when the
+// picked day is on or before its due day or it has no due date; after its due
+// day its due date moves like any task. Never a deadline pulled earlier or
+// invented. Service level, every record kind, through the stand-in.
+// ---------------------------------------------------------------------------
+
+const END_1027 = "2026-10-28T03:59:59.999Z"; // end of Tue 10/27 EDT (the brief's day)
+const END_1028 = "2026-10-29T03:59:59.999Z"; // end of Wed 10/28 (Tomorrow from the 10/27 brief)
+const END_1030 = "2026-10-31T03:59:59.999Z"; // end of Fri 10/30
+const END_1106 = "2026-11-07T04:59:59.999Z"; // end of Fri 11/6 EST
+
+const KINDS = {
+  "multi-day": { start_at: "2026-10-20T13:00:00.000Z" },
+  Parked: { status: "Parked" },
+  "repeating pattern": { is_recurring_template: true },
+};
+
+function kindWorld(patch) {
+  const world = makeWorld();
+  addTask(world, 1, { priority_score: 61, ...patch });
+  addItem(world, 1, "carry_over", [T(1)]);
+  return world;
+}
+
+for (const [label, patch] of Object.entries(KINDS)) {
+  await test(`P2-1 ${label}: Tomorrow and Move on or before its due day are refused with the message; nothing is written (no RPC), the row stays open`, async () => {
+    for (const request of [{ n: 1, action: "tomorrow" }, { n: 1, action: "move", date: "2026-10-30" }, { n: 1, action: "move", date: "2026-10-28" }]) {
+      const world = kindWorld({ due_at: END_1030, ...patch });
+      const before = { ...world.tasks.get(T(1)) };
+      const { results } = await act(world, [request]);
+      assert.equal(results[0].ok, false, JSON.stringify(results[0]));
+      assert.equal(results[0].error, "#1: This task can't be planned. Change its due date in the task.");
+      assert.deepEqual(results[0].refused_task_ids, [T(1)]);
+      assert.equal(results[0].conflict, undefined, "a refusal, not a conflict");
+      assert.deepEqual(world.tasks.get(T(1)), before, "due date, plan and priority untouched: the deadline is never pulled earlier");
+      assert.equal(world.rpcCalls.length, 0);
+      assert.equal(itemOf(world, 1).state, "open");
+    }
+  });
+
+  // A task with no due date can't be multi-day (that needs a start before the due day), so only Parked and patterns here.
+  if (label !== "multi-day") await test(`P2-1 ${label}: with no due date, Tomorrow and Move are refused (a deadline is never invented)`, async () => {
+    for (const request of [{ n: 1, action: "tomorrow" }, { n: 1, action: "move", date: "2026-11-04" }]) {
+      const world = kindWorld({ due_at: null, ...patch });
+      const { results } = await act(world, [request]);
+      assert.equal(results[0].ok, false);
+      assert.match(results[0].error, /This task can't be planned\. Change its due date in the task\./);
+      assert.equal(world.tasks.get(T(1)).due_at, null, "still no due date");
+      assert.equal(world.tasks.get(T(1)).plan_day ?? null, null);
+      assert.equal(itemOf(world, 1).state, "open");
+    }
+  });
+
+  await test(`P2-1 ${label}: a day after its due day moves its due date (D1), plan cleared, as for any task; Undo puts it back`, async () => {
+    const world = kindWorld({ due_at: END_1027, ...patch, start_at: patch.start_at ? "2026-10-20T13:00:00.000Z" : null });
+    const before = { ...world.tasks.get(T(1)) };
+    const { results } = await act(world, [{ n: 1, action: "tomorrow" }]);
+    assert.equal(results[0].ok, true, JSON.stringify(results[0]));
+    assert.equal(results[0].due_at, END_1028);
+    assert.equal(results[0].plan_day, undefined);
+    assert.deepEqual(results[0].deferral, { day: "2026-10-28", planned_task_ids: [], due_moved_task_ids: [T(1)], unmoved_task_ids: [] });
+    assert.equal(dueOf(world, 1), END_1028);
+    assert.equal(world.tasks.get(T(1)).plan_day, null);
+    await act(world, [{ n: 1, action: "undo" }]);
+    assert.equal(dueOf(world, 1), before.due_at);
+  });
+}
+
+await test("P2-1: a start on the due day is not multi-day, so that task's plan moves as usual", async () => {
+  const world = kindWorld({ due_at: END_1030, start_at: "2026-10-30T13:00:00.000Z" });
+  const { results } = await act(world, [{ n: 1, action: "tomorrow" }]);
+  assert.equal(results[0].ok, true);
+  assert.equal(world.tasks.get(T(1)).plan_day, "2026-10-28");
+  assert.equal(dueOf(world, 1), END_1030);
+});
+
+function mixedWorld() {
+  const world = makeWorld();
+  addTask(world, 1, { due_at: END_1030 }); // plan move
+  addTask(world, 2, { due_at: null, status: "Parked" }); // refused (undated, can't hold a plan)
+  addTask(world, 3, { due_at: END_1027, is_recurring_template: true }); // due move (Tomorrow is after its due day)
+  addTask(world, 4, { due_at: END_1106, start_at: "2026-10-20T13:00:00.000Z" }); // refused (multi-day, due later)
+  addItem(world, 1, "carry_group", [T(1), T(2), T(3), T(4)]);
+  return world;
+}
+
+await test("P2-1 mixed carry_group: each task follows its own rule; the refused ones are left exactly as they were and reported (ok, refused_task_ids, warning, deferral.unmoved_task_ids)", async () => {
+  const world = mixedWorld();
+  const before2 = { ...world.tasks.get(T(2)) };
+  const before4 = { ...world.tasks.get(T(4)) };
+  const { results } = await act(world, [{ n: 1, action: "tomorrow" }]);
+  const entry = results[0];
+  assert.equal(entry.ok, true, JSON.stringify(entry));
+  assert.equal(entry.state, "deferred");
+  assert.deepEqual(entry.deferral, { day: "2026-10-28", planned_task_ids: [T(1)], due_moved_task_ids: [T(3)], unmoved_task_ids: [T(2), T(4)] });
+  assert.deepEqual(entry.refused_task_ids, [T(2), T(4)]);
+  assert.equal(entry.warning, "#1: 2 tasks weren't moved. They can't be planned. Change their due dates in the tasks.");
+  assert.equal(entry.plan_day, "2026-10-28");
+  assert.equal(entry.due_at, END_1028);
+  assert.equal(world.tasks.get(T(1)).plan_day, "2026-10-28");
+  assert.equal(dueOf(world, 1), END_1030);
+  assert.equal(dueOf(world, 3), END_1028);
+  assert.deepEqual(world.tasks.get(T(2)), before2, "refused: untouched");
+  assert.deepEqual(world.tasks.get(T(4)), before4, "refused: its later deadline is not pulled earlier");
+  // The refused tasks go to the database with no write, only the check.
+  const sent = world.rpcCalls.at(-1).p_task_updates;
+  assert.deepEqual(Object.keys(sent.find((u) => u.id === T(2))).sort(), ["expect_task", "id"]);
+  assert.deepEqual(itemOf(world, 1).prior_due.map((e) => e.id), [T(1), T(3)], "only the tasks it wrote are in the snapshot");
+});
+
+await test("P2-1 mixed carry_group: a reload says the same (the refused tasks count as not moved) and Undo puts back only the tasks that moved, even after a refused task was edited as the message asks", async () => {
+  const world = mixedWorld();
+  const before1 = { ...world.tasks.get(T(1)) };
+  const before3 = { ...world.tasks.get(T(3)) };
+  await act(world, [{ n: 1, action: "tomorrow" }]);
+  const view = await service.getBrief(fakeSupabase(world), USER, "EOD-1027", { appUrl: "http://localhost:3000" });
+  const item = view.items.find((row) => row.n === 1);
+  assert.equal(item.can_undo, true);
+  assert.deepEqual(item.deferral, { day: "2026-10-28", planned_task_ids: [T(1)], due_moved_task_ids: [T(3)], unmoved_task_ids: [T(2), T(4)] });
+  world.tasks.get(T(2)).due_at = END_1106; // Brent changes its due date in the task, as the message says
+  const { results } = await act(world, [{ n: 1, action: "undo" }]);
+  assert.equal(results[0].ok, true, JSON.stringify(results[0]));
+  assert.equal(world.tasks.get(T(1)).plan_day ?? null, before1.plan_day ?? null);
+  assert.equal(dueOf(world, 1), before1.due_at);
+  assert.equal(dueOf(world, 3), before3.due_at);
+  assert.equal(dueOf(world, 2), END_1106, "Undo never touches a task the move left alone");
+  assert.equal(itemOf(world, 1).state, "open");
+  const undoSent = world.rpcCalls.at(-1).p_task_updates.find((u) => u.id === T(2));
+  assert.deepEqual(undoSent, { id: T(2) });
+});
+
+await test("P2-1: a carry_group whose every task can't be planned is refused whole; nothing changes", async () => {
+  const world = makeWorld();
+  addTask(world, 1, { due_at: null, status: "Parked" });
+  addTask(world, 2, { due_at: END_1106, is_recurring_template: true });
+  addItem(world, 1, "carry_group", [T(1), T(2)]);
+  const { results } = await act(world, [{ n: 1, action: "move", date: "2026-10-30" }]);
+  assert.equal(results[0].ok, false);
+  assert.equal(results[0].error, "#1: None of these tasks can be planned. Change their due dates in the tasks.");
+  assert.deepEqual(results[0].refused_task_ids, [T(1), T(2)]);
+  assert.equal(world.rpcCalls.length, 0);
+  assert.equal(dueOf(world, 2), END_1106);
+  assert.equal(itemOf(world, 1).state, "open");
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 1 (Codex P2-2): the plan-or-due choice is checked under the task
+// lock. Every Tomorrow / Move update carries expect_task (the fields the choice
+// read); a task changed between the read and the locked write refuses the whole
+// call, nothing changed, as a conflict. The result reports what was applied.
+// ---------------------------------------------------------------------------
+
+await test("P2-2: every Tomorrow / Move update carries expect_task with the five fields the choice read", async () => {
+  const world = mixedWorld();
+  await act(world, [{ n: 1, action: "tomorrow" }]);
+  for (const update of world.rpcCalls.at(-1).p_task_updates) {
+    assert.deepEqual(Object.keys(update.expect_task).sort(), ["due_at", "is_recurring_template", "plan_day", "start_at", "status"]);
+  }
+  const t4 = world.rpcCalls.at(-1).p_task_updates.find((u) => u.id === T(4)).expect_task;
+  assert.deepEqual(t4, { due_at: END_1106, plan_day: null, start_at: "2026-10-20T13:00:00.000Z", status: "Backlog", is_recurring_template: false });
+});
+
+await test("P2-2 interleaving 1: the deadline moved LATER before the lock (a due move chosen, now a plan would be right): refused as a conflict, nothing changed; a retry then moves the plan and keeps the new deadline", async () => {
+  const world = kindWorld({ due_at: END_1027 });
+  world.beforeRpc = (w) => {
+    w.tasks.get(T(1)).due_at = END_1106; // the task panel sets Fri 11/6 and commits first
+  };
+  const { results } = await act(world, [{ n: 1, action: "move", date: "2026-10-30" }]);
+  assert.equal(results[0].ok, false, JSON.stringify(results[0]));
+  assert.equal(results[0].conflict, true);
+  assert.match(results[0].error, /#1 wasn't moved: a task changed while this was saving, so nothing was applied/);
+  assert.equal(dueOf(world, 1), END_1106, "the newer deadline is not overwritten with Fri 10/30");
+  assert.equal(world.tasks.get(T(1)).plan_day ?? null, null);
+  assert.equal(itemOf(world, 1).state, "open");
+  assert.equal(itemOf(world, 1).prior_due, null);
+  const retry = await act(world, [{ n: 1, action: "move", date: "2026-10-30" }]);
+  assert.equal(retry.results[0].ok, true);
+  assert.equal(world.tasks.get(T(1)).plan_day, "2026-10-30");
+  assert.equal(dueOf(world, 1), END_1106);
+});
+
+await test("P2-2 interleaving 2: the deadline moved EARLIER before the lock (a plan chosen, 081 would clamp it): refused, nothing changed, no clamp, no 'planned for' a day the task isn't on", async () => {
+  const world = kindWorld({ due_at: END_1106 });
+  world.beforeRpc = (w) => {
+    w.tasks.get(T(1)).due_at = END_1028; // now due Wed 10/28; a Fri 10/30 plan would be clamped to Wed
+  };
+  const { results } = await act(world, [{ n: 1, action: "move", date: "2026-10-30" }]);
+  assert.equal(results[0].ok, false);
+  assert.equal(results[0].conflict, true);
+  assert.equal(results[0].plan_day, undefined);
+  assert.equal(world.tasks.get(T(1)).plan_day ?? null, null, "no plan, clamped or otherwise");
+  assert.equal(dueOf(world, 1), END_1028);
+  assert.equal(itemOf(world, 1).state, "open");
+});
+
+await test("P2-2 mixed group: one task changing before the lock (it was Parked meanwhile) refuses the whole group; no other task moves", async () => {
+  const world = makeWorld();
+  addTask(world, 1, { due_at: null });
+  addTask(world, 2, { due_at: END_1027 });
+  addItem(world, 1, "carry_group", [T(1), T(2)]);
+  world.beforeRpc = (w) => {
+    w.tasks.get(T(1)).status = "Parked";
+  };
+  const { results } = await act(world, [{ n: 1, action: "tomorrow" }]);
+  assert.equal(results[0].ok, false);
+  assert.equal(results[0].conflict, true);
+  assert.equal(dueOf(world, 2), END_1027, "the due-today task is not moved on its own");
+  assert.equal(world.tasks.get(T(1)).plan_day ?? null, null);
+  assert.equal(itemOf(world, 1).state, "open");
+});
+
+await test("P2-2: the result and the row report what the database applied (its snapshot), not the choice made before the write", async () => {
+  const world = kindWorld({ due_at: END_1106 });
+  // A database rule the app doesn't model leaves a different plan than the one sent.
+  world.afterRules = (task, update) => {
+    if (update.plan_day === "2026-10-30") task.plan_day = "2026-10-29";
+  };
+  const { results } = await act(world, [{ n: 1, action: "move", date: "2026-10-30" }]);
+  assert.equal(results[0].ok, true);
+  assert.equal(results[0].plan_day, "2026-10-29", "the plan actually saved");
+  assert.deepEqual(results[0].deferral, { day: "2026-10-29", planned_task_ids: [T(1)], due_moved_task_ids: [], unmoved_task_ids: [] });
+  const view = await service.getBrief(fakeSupabase(world), USER, "EOD-1027", { appUrl: "http://localhost:3000" });
+  assert.deepEqual(view.items.find((row) => row.n === 1).deferral, results[0].deferral, "a reload says the same");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

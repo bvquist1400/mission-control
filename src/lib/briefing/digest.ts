@@ -292,7 +292,10 @@ export interface DailyBriefDigestResponse {
      */
     plan_day_today: DailyBriefDigestTaskItem[];
   };
-  /** "1 due today · 2 planned ahead · 1 overdue" (the mock's line; due today / overdue by the due date only). */
+  /**
+   * "1 due today · 2 planned ahead · 1 overdue" (the mock's line; due today / overdue by the due date only).
+   * Its overdue number is counts.overdue's rule (the due time has passed), so the two always agree.
+   */
   plan_day_line: string;
   counts: DailyBriefDigestCounts;
   /**

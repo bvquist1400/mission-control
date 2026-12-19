@@ -24,7 +24,16 @@ import {
   resolvePickedDueAt,
 } from "@/lib/briefs/due";
 import type { TodayBriefStatus } from "@/lib/briefs/button";
-import { carryMoveKind, deferralSummary, entryMoveKind, entryMovedTo, hasPlanKeys, type CarryMoveKind } from "@/lib/briefs/carry-plan";
+import {
+  CARRY_REFUSED_MESSAGE,
+  carryExpectation,
+  carryMoveKind,
+  deferralSummary,
+  entryMoveKind,
+  hasPlanKeys,
+  priorDueMovedTo,
+  type CarryMoveKind,
+} from "@/lib/briefs/carry-plan";
 import { withPlanSource } from "@/lib/task-plan-day";
 import { buildBriefNotice, telegramNotifierFromEnv, type BriefNotifier } from "@/lib/briefs/notify";
 import { normalizeBriefContent, normalizeStoredWorkDigestRef, screenDigestProposal } from "@/lib/briefs/validate";
@@ -150,7 +159,7 @@ const IDEMPOTENT_ACTIONS: ReadonlySet<BriefAction> = new Set(["accept", "done", 
  * plan day a plan move set (082), else the due date's day; null when moved before 064.
  */
 function deferredToDate(item: BriefItemRow): string | null {
-  return entryMovedTo(item.prior_due?.[0]);
+  return priorDueMovedTo(item.prior_due);
 }
 
 /**
@@ -210,7 +219,7 @@ function toViewItem(item: BriefItemRow): BriefItemRow {
   return {
     ...rest,
     can_undo: deferred || (item.state === "decided" && isUnblockedRow(item)),
-    ...(deferred ? { deferral: deferralSummary(priorDue) } : {}),
+    ...(deferred ? { deferral: deferralSummary(priorDue, item.task_ids) } : {}),
   };
 }
 
@@ -1179,10 +1188,17 @@ export interface BriefActionResult {
    * created task's due date (null = no date), only when this call created it.
    */
   due_at?: string | null;
-  /** Tomorrow / Move: the plan day, only when at least one task's plan moved (D1, 082). */
+  /** Tomorrow / Move: the plan day the database saved, only when at least one task's plan moved (D1, 082). */
   plan_day?: string;
-  /** Tomorrow / Move: which tasks had their plan moved and which their due date (082). */
+  /**
+   * Tomorrow / Move: what the database applied (082's snapshot, after 081's rules): which tasks had their
+   * plan moved, which their due date, and which were not moved (refused: they can't hold a plan).
+   */
   deferral?: BriefDeferral;
+  /** Tomorrow / Move: the tasks refused because they can't hold a plan (Brent 12/18); they were left as they were. */
+  refused_task_ids?: string[];
+  /** Tomorrow / Move of a group: why some of its tasks were not moved, while the rest were. */
+  warning?: string;
   /** Accept: who holds the created task ("brent"), only when this call created it. */
   owner?: string;
   choice?: string;
@@ -1273,6 +1289,8 @@ interface TransitionOutcome {
   created_task_id?: string | null;
   choice?: string | null;
   task_inserted?: boolean;
+  /** 082, a call with task updates: the snapshot entries of what it applied (after 081's rules). */
+  applied?: BriefPriorDue[];
 }
 
 /**
@@ -1316,6 +1334,8 @@ function errorMessage(caught: unknown): string {
 const TASK_CHANGED_SQLSTATE = "MC064";
 /** Undo refused by the database because a task's plan changed after the move (082, SQLSTATE MC082). */
 const TASK_PLAN_CHANGED_SQLSTATE = "MC082";
+/** Tomorrow / Move refused by the database because a task changed after the service read it (082, SQLSTATE MC82S). */
+const TASK_STALE_SQLSTATE = "MC82S";
 
 function errorCode(caught: unknown): unknown {
   return caught && typeof caught === "object" ? (caught as { code?: unknown }).code : undefined;
@@ -1327,6 +1347,9 @@ function actionErrorMessage(item: BriefItemRow, caught: unknown): string {
   }
   if (errorCode(caught) === TASK_PLAN_CHANGED_SQLSTATE) {
     return `#${item.n} can't be undone: a task's plan day was changed after the move, and Undo would overwrite it. Change it in Baseline.`;
+  }
+  if (errorCode(caught) === TASK_STALE_SQLSTATE) {
+    return `#${item.n} wasn't moved: a task changed while this was saving, so nothing was applied. Refresh and decide again.`;
   }
   return errorMessage(caught);
 }
@@ -1351,11 +1374,19 @@ function conflictResult(item: BriefItemRow, action: BriefAction, outcome: Transi
  * now. brief_item_transition applies them in the same transaction as the item's
  * new state, so they land together or not at all. A deferral (Tomorrow, or Move
  * to a picked day) moves each task by its own rule (D1, `carryMoveKind`):
- *   - the day is on or before the task's due day, or it has no due date: only
- *     its plan moves (Q12). due_at, due_change_id and priority stay as they are;
  *   - the day is after its due day: its due date moves, with the recomputed
  *     priority, exactly like Tomorrow always has, and the plan is cleared in the
- *     same write so the task sits on its new due day.
+ *     same write so the task sits on its new due day;
+ *   - otherwise (on or before its due day, or no due date): only its plan moves
+ *     (Q12). due_at, due_change_id and priority stay as they are;
+ *   - except a task that can't hold a plan (multi-day, Parked, a repeating
+ *     pattern): it is refused and nothing is written to it (Brent 12/18). The
+ *     caller refuses the whole action when every task is refused; in a group the
+ *     others still move, and the refused ones go to the database with no change.
+ * Every deferral update also carries `expect_task`, the fields this choice read:
+ * 082 checks them under the task lock and refuses the whole call (MC82S, nothing
+ * changed) if any task changed after this read, so the choice is never applied
+ * to a task it wasn't made for.
  * Nothing here touches the date cascade (the brief's write path never has), so a
  * moved task's dependents stay where they are either way.
  */
@@ -1379,34 +1410,36 @@ async function buildCarryUpdates(
 
   const updates = item.task_ids.map((taskId) => {
     const task = tasks.get(taskId)!;
-    const change: Partial<Task> = {};
     const kind: CarryMoveKind | null = day ? carryMoveKind(task, day) : null;
-    if (action.action === "done") change.status = "Done";
-    if (action.action === "park") change.status = "Parked";
-    if (kind === "plan") {
+    const from_status = task.status as TaskStatus;
+    if (kind !== null) {
+      const expect_task = carryExpectation(task);
+      // A refused task: nothing to write, only the check that it is still the task this choice was made for.
+      if (kind === "refused") return { id: taskId, kind, from_status, write: { expect_task } };
       // A plan move writes plan_day alone: no due date, no priority (priority follows the due date only).
-      return { id: taskId, plan_day: day, kind, from_status: task.status as TaskStatus };
+      if (kind === "plan") return { id: taskId, kind, from_status, write: { plan_day: day, expect_task } };
+      const moved = { ...task, due_at: dueAt, plan_day: null } as Task;
+      return {
+        id: taskId,
+        kind,
+        from_status,
+        write: { due_at: dueAt, plan_day: null, priority_score: recalculateTaskPriority(moved, highPriorityNames), expect_task },
+      };
     }
-    if (kind === "due" && dueAt) {
-      change.due_at = dueAt;
-      change.plan_day = null;
-    }
-    change.priority_score = recalculateTaskPriority({ ...task, ...change } as Task, highPriorityNames);
-    return { id: taskId, ...change, kind, from_status: task.status as TaskStatus };
+    const status: TaskStatus = action.action === "done" ? "Done" : "Parked";
+    return {
+      id: taskId,
+      kind,
+      from_status,
+      status,
+      write: { status, priority_score: recalculateTaskPriority({ ...task, status } as Task, highPriorityNames) },
+    };
   });
-  // Nothing moves a due date (plan moves only, or a write of the same instant): 067's "any due
-  // change" won't clear a Recently unblocked pill then, so the caller clears it.
-  const dueUnchanged =
-    dueAt !== undefined &&
-    updates.every((update) => {
-      if (update.kind === "plan") return true;
-      const current = tasks.get(update.id)!.due_at;
-      return current !== null && Date.parse(current) === Date.parse(dueAt);
-    });
-  const planned = updates.filter((update) => update.kind === "plan").map((update) => update.id);
-  const dueMoved = updates.filter((update) => update.kind === "due").map((update) => update.id);
-  const deferral: BriefDeferral | null = day ? { day, planned_task_ids: planned, due_moved_task_ids: dueMoved } : null;
-  return { dueAt: dueMoved.length ? dueAt : undefined, planDay: planned.length ? day : null, deferral, updates, dueUnchanged };
+  // Nothing moves a due date (plan moves and refusals only): 067's "any due change" won't
+  // clear a Recently unblocked pill then, so the caller clears it.
+  const dueUnchanged = dueAt !== undefined && updates.every((update) => update.kind !== "due");
+  const refused = updates.filter((update) => update.kind === "refused").map((update) => update.id);
+  return { updates, dueUnchanged, refused };
 }
 
 /** SQLSTATEs of a lock wait that ran out: the task is held by another write. */
@@ -1439,17 +1472,22 @@ async function clearUnblockPill(supabase: AnySupabase, userId: string, item: Bri
  * undo if any task has been edited since, rather than overwrite a newer date or
  * plan (MC064 / MC082). An item saved before 082 has no plan keys: its Undo is
  * 064's, due date only.
+ * A task of a group that the move refused (it can't hold a plan) has no entry in
+ * an 082 snapshot: the move never touched it, so Undo leaves it alone too (it is
+ * sent with no change and no check, so editing it since never blocks the Undo).
  */
 async function buildUndoUpdates(supabase: AnySupabase, userId: string, item: BriefItemRow) {
   const snapshot = new Map((item.prior_due ?? []).map((entry) => [entry.id, entry] as const));
   const missing = item.task_ids.filter((id) => !snapshot.has(id));
-  if (missing.length || snapshot.size === 0) {
+  const refusedOnly = snapshot.size > 0 && [...snapshot.values()].every(hasPlanKeys);
+  if (snapshot.size === 0 || (missing.length && !refusedOnly)) {
     throw new BriefServiceError(409, `#${item.n} can't be undone: its earlier due dates weren't saved. Change the task dates in Baseline.`);
   }
   const tasks = await assertTasksOwned(supabase, userId, item.task_ids);
   const highPriorityNames = await getHighPriorityStakeholderNames(supabase, userId);
-  return [...new Set(item.task_ids)].map((taskId) => {
-    const before = snapshot.get(taskId)!;
+  return [...new Set(item.task_ids)].map((taskId): Record<string, unknown> => {
+    const before = snapshot.get(taskId);
+    if (!before) return { id: taskId };
     const task = tasks.get(taskId)!;
     if (!hasPlanKeys(before)) {
       return {
@@ -1669,7 +1707,7 @@ export async function actOnBriefItems(
         case "park": {
           // One transaction: the item's new state and every task write commit together or not at all.
           // So "already" below can only ever mean the tasks really were updated.
-          const { dueAt, planDay, deferral, updates, dueUnchanged } = await buildCarryUpdates(
+          const { updates, dueUnchanged, refused } = await buildCarryUpdates(
             supabase,
             userId,
             brief,
@@ -1677,6 +1715,21 @@ export async function actOnBriefItems(
             { action: action.action, date: action.date },
             now
           );
+          // Every task refused (it can't hold a plan, and the day is on or before its due day or it
+          // has none): nothing is written and the row stays open (Brent 12/18).
+          if (refused.length && refused.length === updates.length) {
+            results.push({
+              n: item.n,
+              action: action.action,
+              ok: false,
+              refused_task_ids: refused,
+              error:
+                updates.length > 1
+                  ? `#${item.n}: None of these tasks can be planned. Change their due dates in the tasks.`
+                  : `#${item.n}: ${CARRY_REFUSED_MESSAGE}`,
+            });
+            continue;
+          }
           if (dueUnchanged && isUnblockedRow(item)) await clearUnblockPill(supabase, userId, item);
           const outcome = await transitionItem(
             supabase,
@@ -1686,13 +1739,7 @@ export async function actOnBriefItems(
             next,
             { acted_at: actedAt },
             null,
-            updates.map((update) => ({
-              id: update.id,
-              ...("status" in update && update.status ? { status: update.status } : {}),
-              ...("due_at" in update && update.due_at ? { due_at: update.due_at } : {}),
-              ...("plan_day" in update ? { plan_day: update.plan_day } : {}),
-              ...("priority_score" in update ? { priority_score: update.priority_score } : {}),
-            })),
+            updates.map((update) => ({ id: update.id, ...update.write })),
             authSource
           );
           if (!outcome.ok) {
@@ -1704,18 +1751,35 @@ export async function actOnBriefItems(
             continue;
           }
           for (const update of updates) {
-            if ("status" in update && update.status && update.status !== update.from_status) {
+            if (update.status && update.status !== update.from_status) {
               queueTaskStatusTransition(supabase, {
                 userId,
                 taskId: update.id,
                 fromStatus: update.from_status,
-                toStatus: update.status as TaskStatus,
+                toStatus: update.status,
               });
             }
           }
-          if (dueAt) result.due_at = dueAt;
-          if (planDay) result.plan_day = planDay;
-          if (deferral) result.deferral = deferral;
+          if (action.action === "tomorrow" || action.action === "move") {
+            // Report what the database applied (its snapshot, after 081's rules), never the choice made
+            // before the write: the row, a reload and this result all read the same entries.
+            const applied = Array.isArray(outcome.applied) ? outcome.applied : [];
+            const deferral = deferralSummary(applied, item.task_ids);
+            if (deferral) {
+              result.deferral = deferral;
+              const firstPlan = applied.find((entry) => entryMoveKind(entry) === "plan");
+              const firstDue = applied.find((entry) => entryMoveKind(entry) === "due");
+              if (firstPlan?.applied_plan_day) result.plan_day = firstPlan.applied_plan_day;
+              if (firstDue?.applied_due_at) result.due_at = new Date(firstDue.applied_due_at).toISOString();
+            }
+            if (refused.length) {
+              result.refused_task_ids = refused;
+              result.warning =
+                refused.length === 1
+                  ? `#${item.n}: 1 task wasn't moved. ${CARRY_REFUSED_MESSAGE}`
+                  : `#${item.n}: ${refused.length} tasks weren't moved. They can't be planned. Change their due dates in the tasks.`;
+            }
+          }
           result.task_ids = item.task_ids;
           break;
         }
@@ -1728,12 +1792,16 @@ export async function actOnBriefItems(
         (caught instanceof BriefServiceError ||
           errorCode(caught) === TASK_CHANGED_SQLSTATE ||
           errorCode(caught) === TASK_PLAN_CHANGED_SQLSTATE);
+      // A task changed between the read and the locked write (082, MC82S): nothing was applied, so it
+      // is a conflict like an item that changed. Re-read and decide again.
+      const stale = errorCode(caught) === TASK_STALE_SQLSTATE;
       results.push({
         n: item.n,
         action: action.action,
         ok: false,
         error: actionErrorMessage(item, caught),
         ...(undoBlocked ? { undo_blocked: true } : {}),
+        ...(stale ? { conflict: true } : {}),
       });
     }
   }

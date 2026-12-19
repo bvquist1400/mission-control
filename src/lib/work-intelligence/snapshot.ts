@@ -387,7 +387,8 @@ export function buildWorkIntelligenceSnapshot(input: BuildWorkIntelligenceSnapsh
     now: input.now,
   });
   // Planned for today (D4): its own group; overdue / due-soon above stay on the due date.
-  const planDayToday = buildPlanDayToday(input.tasks, input.window.requestedDate);
+  // Its overdue number uses the same rule as coreCounts.overdue below (the due instant before now).
+  const planDayToday = buildPlanDayToday(input.tasks, input.window.requestedDate, input.now);
   const coreCounts = {
     overdue: overdueTasks.length,
     dueSoon: dueSoonTasks.length,

@@ -294,13 +294,21 @@ await test("D1 carryMoveKind: the due day is the ET day (11:30 PM ET is still th
   assert.equal(carryPlan.carryMoveKind(lateEt, "2026-12-23"), "due");
 });
 
-await test("D1 carryMoveKind: a task that can't hold a plan (multi-day, Parked, repeating pattern) keeps the due move", () => {
+await test("P2-1 carryMoveKind: a task that can't hold a plan (multi-day, Parked, repeating pattern) is refused on or before its due day or with no due date, and moves its due date only after its due day (never pulled earlier, never invented)", () => {
   need(carryPlan, "carryMoveKind");
   const day = "2026-12-21";
-  assert.equal(carryPlan.carryMoveKind({ due_at: EOD("2026-12-30"), start_at: "2026-12-14T14:00:00.000Z" }, day), "due");
-  assert.equal(carryPlan.carryMoveKind({ due_at: EOD("2026-12-30"), status: "Parked" }, day), "due");
-  assert.equal(carryPlan.carryMoveKind({ due_at: EOD("2026-12-30"), is_recurring_template: true }, day), "due");
+  const multiDay = { due_at: EOD("2026-12-30"), start_at: "2026-12-14T14:00:00.000Z" };
+  const parked = { due_at: EOD("2026-12-30"), status: "Parked" };
+  const pattern = { due_at: EOD("2026-12-30"), is_recurring_template: true };
+  for (const [label, task] of [["multi-day", multiDay], ["Parked", parked], ["pattern", pattern]]) {
+    assert.equal(carryPlan.carryMoveKind(task, day), "refused", `${label}: before its due day`);
+    assert.equal(carryPlan.carryMoveKind(task, "2026-12-30"), "refused", `${label}: on its due day`);
+    assert.equal(carryPlan.carryMoveKind(task, "2026-12-31"), "due", `${label}: after its due day, as for any task`);
+  }
+  assert.equal(carryPlan.carryMoveKind({ due_at: null, status: "Parked" }, day), "refused", "undated Parked: no deadline invented");
+  assert.equal(carryPlan.carryMoveKind({ due_at: null, is_recurring_template: true }, day), "refused", "undated pattern");
   assert.equal(carryPlan.carryMoveKind({ due_at: EOD("2026-12-30"), start_at: EOD("2026-12-30") }, day), "plan", "a start on the due day is not multi-day");
+  assert.equal(carryPlan.CARRY_REFUSED_MESSAGE, "This task can't be planned. Change its due date in the task.");
 });
 
 const planEntry = (id, before, plan = null, applied = "2026-12-21") => ({ id, due_at: before, applied_due_at: before, plan_day: plan, applied_plan_day: applied });
@@ -308,11 +316,16 @@ const dueEntry = (id, before, after, plan = null) => ({ id, due_at: before, appl
 
 await test("deferralSummary: which tasks had their plan moved and which their due date, and the day; null for an item saved before 082", () => {
   need(carryPlan, "deferralSummary");
-  assert.deepEqual(carryPlan.deferralSummary([planEntry("a", EOD("2026-12-22"))]), { day: "2026-12-21", planned_task_ids: ["a"], due_moved_task_ids: [] });
-  assert.deepEqual(carryPlan.deferralSummary([dueEntry("b", EOD("2026-12-18"), EOD("2026-12-21"), "2026-12-18")]), { day: "2026-12-21", planned_task_ids: [], due_moved_task_ids: ["b"] });
+  assert.deepEqual(carryPlan.deferralSummary([planEntry("a", EOD("2026-12-22"))]), { day: "2026-12-21", planned_task_ids: ["a"], due_moved_task_ids: [], unmoved_task_ids: [] });
+  assert.deepEqual(carryPlan.deferralSummary([dueEntry("b", EOD("2026-12-18"), EOD("2026-12-21"), "2026-12-18")]), { day: "2026-12-21", planned_task_ids: [], due_moved_task_ids: ["b"], unmoved_task_ids: [] });
   assert.deepEqual(
     carryPlan.deferralSummary([planEntry("a", null), dueEntry("b", EOD("2026-12-17"), EOD("2026-12-21"))]),
-    { day: "2026-12-21", planned_task_ids: ["a"], due_moved_task_ids: ["b"] }
+    { day: "2026-12-21", planned_task_ids: ["a"], due_moved_task_ids: ["b"], unmoved_task_ids: [] }
+  );
+  // Fix round 1: a task of the item with no entry was refused (it can't hold a plan): not moved.
+  assert.deepEqual(
+    carryPlan.deferralSummary([planEntry("a", null), dueEntry("b", EOD("2026-12-17"), EOD("2026-12-21"))], ["a", "r", "b"]),
+    { day: "2026-12-21", planned_task_ids: ["a"], due_moved_task_ids: ["b"], unmoved_task_ids: ["r"] }
   );
   assert.equal(carryPlan.deferralSummary([{ id: "c", due_at: null, applied_due_at: EOD("2026-12-21") }]), null, "pre-082 snapshot");
   assert.equal(carryPlan.deferralSummary(null), null);
@@ -338,6 +351,28 @@ await test("deferralText: the row says 'Planned for Mon 21 · Due Tue 22', 'Plan
   assert.equal(carryPlan.deferralText(one(["a", "u"], []), ["a", "u"], lookup), "All 2 planned for Mon 21");
   assert.equal(carryPlan.deferralText(one([], ["b", "a"]), ["b", "a"], lookup), "All 2 due moved to Mon 21");
   assert.equal(carryPlan.deferralText(one(["a", "u"], ["b"]), ["a", "u", "b"], lookup), "2 planned for Mon 21 · 1 due moved to Mon 21");
+  const withUnmoved = (planned, moved, unmoved) => ({ ...one(planned, moved), unmoved_task_ids: unmoved });
+  assert.equal(carryPlan.deferralText(withUnmoved(["a"], ["b"], ["r"]), ["a", "r", "b"], lookup), "1 planned for Mon 21 · 1 due moved to Mon 21 · 1 not moved (can't be planned)");
+  assert.equal(carryPlan.deferralText(withUnmoved(["a"], [], ["r"]), ["a", "r"], lookup), "1 planned for Mon 21 · 1 not moved (can't be planned)");
+});
+
+// Fable P3-2: a saved entry is described by what actually changed. A due write to the
+// same instant with no plan stored, or a plan write that 081 cleared, never reads as a plan move.
+await test("P3-2 entryMoveKind: 'due' when the due date moved, 'plan' only when a plan is stored and the due date stayed, 'none' when nothing moved; such an entry never reads as 'Planned for'", () => {
+  need(carryPlan, "entryMoveKind", "deferralSummary", "deferralText");
+  const sameDue = { id: "s", due_at: EOD("2026-12-21"), applied_due_at: EOD("2026-12-21"), plan_day: null, applied_plan_day: null };
+  const cleared = { id: "c", due_at: EOD("2026-12-30"), applied_due_at: EOD("2026-12-30"), plan_day: null, applied_plan_day: null };
+  assert.equal(carryPlan.entryMoveKind(planEntry("a", EOD("2026-12-22"))), "plan");
+  assert.equal(carryPlan.entryMoveKind(dueEntry("b", EOD("2026-12-18"), EOD("2026-12-21"))), "due");
+  assert.equal(carryPlan.entryMoveKind(sameDue), "none", "a due write to the same instant, no plan stored");
+  assert.equal(carryPlan.entryMoveKind(cleared), "none", "a plan write that 081 cleared");
+  // A one-task row (Fable's B6 / B7 cases): never "Planned for … · Due …".
+  const summary = carryPlan.deferralSummary([sameDue, planEntry("a", EOD("2026-12-22"))], ["s", "a"]);
+  assert.deepEqual(summary, { day: "2026-12-21", planned_task_ids: ["a"], due_moved_task_ids: [], unmoved_task_ids: ["s"] });
+  assert.equal(carryPlan.deferralSummary([sameDue], ["s"]), null, "an item that moved nothing has no deferral line");
+  const text = carryPlan.deferralText({ day: "2026-12-21", planned_task_ids: [], due_moved_task_ids: [], unmoved_task_ids: ["s"] }, ["s"], () => EOD("2026-12-21"));
+  assert.equal(text, "Not moved (can't be planned)");
+  assert.doesNotMatch(text, /Planned for/);
 });
 
 await test("MCP act_on_brief_items says how Tomorrow / Move choose plan or due date, that nothing cascades, and that Undo puts back exactly what changed; the word 'Claude' never appears", async () => {
@@ -349,7 +384,12 @@ await test("MCP act_on_brief_items says how Tomorrow / Move choose plan or due d
   assert.match(text, /on or before its due day, or it has no due date, they move its plan day/);
   assert.match(text, /after its due day, they move its due date to the end of that ET day and clear its plan/);
   assert.match(text, /Neither ever cascades/);
-  assert.match(text, /planned_task_ids, due_moved_task_ids/);
+  assert.match(text, /planned_task_ids, due_moved_task_ids, unmoved_task_ids/);
+  assert.match(text, /can\\'t hold a plan \(multi-day, Parked or a repeating pattern\) is refused when the day is on or before its due day or it has no due date/);
+  assert.match(text, /This task can\\'t be planned\. Change its due date in the task\./);
+  assert.match(text, /refused_task_ids/);
+  assert.match(text, /undo then puts back only the tasks that moved/);
+  assert.match(text, /If a task changed after it was read, the move is refused with nothing changed \(ok=false, conflict=true\)/);
   assert.match(text, /puts back exactly what changed/);
   assert.match(text, /refused if the task\\'s plan or due date was changed since/);
   assert.doesNotMatch(text, /Claude/);

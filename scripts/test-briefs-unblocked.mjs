@@ -156,6 +156,23 @@ function transition(world, args) {
   if (!item) return { ok: false, reason: "not_found" };
   if (item.state !== args.p_expected_state) return { ok: false, reason: "conflict", state: item.state, choice: item.choice };
   const snapshot = [];
+  // 082's stale-move check (MC82S): checked for every task before anything is written (one transaction).
+  for (const update of args.p_task_updates ?? []) {
+    const task = world.tasks.get(update.id);
+    const expect = update.expect_task;
+    if (
+      expect &&
+      (iso(task.due_at) !== iso(expect.due_at) ||
+        (task.plan_day ?? null) !== (expect.plan_day ?? null) ||
+        iso(task.start_at ?? null) !== iso(expect.start_at) ||
+        (task.status ?? null) !== (expect.status ?? null) ||
+        Boolean(task.is_recurring_template) !== Boolean(expect.is_recurring_template))
+    ) {
+      const error = new Error("stale move");
+      error.code = "MC82S";
+      throw error;
+    }
+  }
   for (const update of args.p_task_updates ?? []) {
     const task = world.tasks.get(update.id);
     if ("expect_due_at" in update && iso(task.due_at) !== iso(update.expect_due_at)) {
@@ -193,7 +210,7 @@ function transition(world, args) {
   if ("choice" in args.p_fields) item.choice = args.p_fields.choice;
   if (args.p_state === "open") item.prior_due = null;
   else if (args.p_state === "deferred" && snapshot.length) item.prior_due = snapshot;
-  return { ok: true, state: args.p_state };
+  return { ok: true, state: args.p_state, ...(args.p_task_updates ? { applied: snapshot } : {}) };
 }
 
 function tableRows(world, table) {

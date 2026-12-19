@@ -35,8 +35,10 @@ interface ActResult {
   task_id?: string;
   choice?: string;
   due_at?: string | null;
-  /** Tomorrow / Move: which tasks had their plan moved and which their due date (082). */
+  /** Tomorrow / Move: what the database applied: plan moved, due date moved, not moved (082). */
   deferral?: BriefDeferral;
+  /** Tomorrow / Move of a group: some tasks can't be planned and were left as they were. */
+  warning?: string;
   owner?: string;
   already?: boolean;
   error?: string;
@@ -194,6 +196,8 @@ export function BriefPage({ view, lateDigestBanner = null }: { view: BriefView; 
           // Tomorrow / Move just saved the earlier dates and plans (064, 082), so Undo is on offer straight away.
           patch.can_undo = true;
           if (result.deferral) patch.deferral = result.deferral;
+          // A group whose tasks that can't hold a plan were left as they were: say so once.
+          if (result.warning) toast({ message: result.warning, tone: "warning" });
           const dueAt = result.due_at;
           // Only the tasks whose due date moved get the new date; a plan move leaves the due date alone (D1).
           const dueMovedIds = result.deferral ? result.deferral.due_moved_task_ids : item.task_ids;

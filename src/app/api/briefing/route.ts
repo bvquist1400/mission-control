@@ -407,9 +407,11 @@ export async function GET(request: NextRequest) {
     );
 
     // Planned for today (D4): its own group; the lists and counts above stay on the due date.
+    // Its overdue number is the digest's rule (the due instant before now), so both agree.
     const planDayToday = buildPlanDayToday(
       allTasks.map((task) => ({ ...taskToSummary(task), plan_day: task.plan_day ?? null })),
-      todayET
+      todayET,
+      now
     );
 
     const todayData: TodayBriefingData = {

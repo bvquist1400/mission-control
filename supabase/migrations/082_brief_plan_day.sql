@@ -21,7 +21,18 @@
 --     longer the one the move left, the whole call is refused with SQLSTATE
 --     MC082 and everything rolls back (064's MC064 still covers the due date).
 --     A plan-only Undo sends expect_due_at without due_at, so a due date set
---     since is refused too.
+--     since is refused too;
+--   - Tomorrow / Move send expect_task with every task: the fields the app's
+--     plan-or-due choice read (due_at, plan_day, start_at, status,
+--     is_recurring_template). They are compared under the same row lock; if any
+--     differs, the task changed after the app read it, and the whole call is
+--     refused with SQLSTATE MC82S and rolls back, so a choice is never applied
+--     to a task it wasn't made for (fix round 1);
+--   - an update with no write (only id and expectations: a task of a group the
+--     brief refused because it can't hold a plan, or that task's Undo) writes
+--     nothing to the task and saves no snapshot entry for it;
+--   - a call with task updates returns the snapshot it saved as 'applied'
+--     (the plan as 081's rules left it), so the app reports what was applied.
 -- Items saved before 082 have no plan keys: their Undo is 064's (due date only).
 -- 081's triggers still run on every write here: the rules trigger (a due date
 -- before the plan pulls it along; Parked clears it) and the plan log (source
@@ -61,6 +72,10 @@ DECLARE
   v_due_at TIMESTAMPTZ;
   v_old_due TIMESTAMPTZ;
   v_old_plan DATE;
+  v_old_start TIMESTAMPTZ;
+  v_old_status TEXT;
+  v_old_recurring BOOLEAN;
+  v_expect JSONB;
   v_new_plan DATE;
   v_snapshot JSONB := '[]'::jsonb;
 BEGIN
@@ -166,9 +181,12 @@ BEGIN
       --     the whole call rolls back, if the task's date (MC064) or plan (MC082) is
       --     no longer the one the move left. A plan-only Undo sends expect_due_at
       --     without due_at, so a due date set since is caught too.
+      --   - a Tomorrow / Move carries expect_task, the fields the app's plan-or-due choice
+      --     read; any difference means the task changed after that read (MC82S, all rolled back).
       IF (v_update ? 'due_at') OR (v_update ? 'plan_day')
-        OR (v_update ? 'expect_due_at') OR (v_update ? 'expect_plan_day') THEN
-        SELECT due_at, plan_day INTO v_old_due, v_old_plan
+        OR (v_update ? 'expect_due_at') OR (v_update ? 'expect_plan_day') OR (v_update ? 'expect_task') THEN
+        SELECT due_at, plan_day, start_at, status::text, COALESCE(is_recurring_template, false)
+        INTO v_old_due, v_old_plan, v_old_start, v_old_status, v_old_recurring
         FROM tasks
         WHERE id = v_update_id AND user_id = p_user_id
         FOR NO KEY UPDATE;
@@ -188,20 +206,41 @@ BEGIN
           RAISE EXCEPTION 'task % has a different plan day than the move left; refusing to overwrite it', v_update_id
             USING ERRCODE = 'MC082';
         END IF;
+
+        IF v_update ? 'expect_task' THEN
+          v_expect := v_update->'expect_task';
+          IF jsonb_typeof(v_expect) IS DISTINCT FROM 'object'
+            OR NOT (v_expect ?& ARRAY['due_at', 'plan_day', 'start_at', 'status', 'is_recurring_template']) THEN
+            RAISE EXCEPTION 'expect_task must carry due_at, plan_day, start_at, status and is_recurring_template' USING ERRCODE = '22023';
+          END IF;
+          IF v_old_due IS DISTINCT FROM (v_expect->>'due_at')::timestamptz
+            OR v_old_plan IS DISTINCT FROM (v_expect->>'plan_day')::date
+            OR v_old_start IS DISTINCT FROM (v_expect->>'start_at')::timestamptz
+            OR v_old_status IS DISTINCT FROM (v_expect->>'status')
+            OR v_old_recurring IS DISTINCT FROM COALESCE((v_expect->>'is_recurring_template')::boolean, false) THEN
+            RAISE EXCEPTION 'task % changed after the move was decided; refusing a stale move', v_update_id
+              USING ERRCODE = 'MC82S';
+          END IF;
+        END IF;
       END IF;
 
-      UPDATE tasks SET
-        status = CASE WHEN v_update ? 'status' THEN (v_update->>'status')::task_status ELSE status END,
-        due_at = CASE WHEN v_update ? 'due_at' THEN (v_update->>'due_at')::timestamptz ELSE due_at END,
-        plan_day = CASE WHEN v_update ? 'plan_day' THEN (v_update->>'plan_day')::date ELSE plan_day END,
-        priority_score = CASE
-          WHEN v_update ? 'priority_score' THEN ROUND((v_update->>'priority_score')::numeric)::int
-          ELSE priority_score
-        END
-      WHERE id = v_update_id AND user_id = p_user_id
-      RETURNING plan_day INTO v_new_plan;
+      -- An update with nothing to write (a refused task of a group, or its Undo) leaves the task alone.
+      IF (v_update ? 'status') OR (v_update ? 'due_at') OR (v_update ? 'plan_day') OR (v_update ? 'priority_score') THEN
+        UPDATE tasks SET
+          status = CASE WHEN v_update ? 'status' THEN (v_update->>'status')::task_status ELSE status END,
+          due_at = CASE WHEN v_update ? 'due_at' THEN (v_update->>'due_at')::timestamptz ELSE due_at END,
+          plan_day = CASE WHEN v_update ? 'plan_day' THEN (v_update->>'plan_day')::date ELSE plan_day END,
+          priority_score = CASE
+            WHEN v_update ? 'priority_score' THEN ROUND((v_update->>'priority_score')::numeric)::int
+            ELSE priority_score
+          END
+        WHERE id = v_update_id AND user_id = p_user_id
+        RETURNING plan_day INTO v_new_plan;
 
-      IF NOT FOUND THEN
+        IF NOT FOUND THEN
+          RAISE EXCEPTION 'task % no longer exists', v_update_id USING ERRCODE = 'P0002';
+        END IF;
+      ELSIF NOT EXISTS (SELECT 1 FROM tasks WHERE id = v_update_id AND user_id = p_user_id) THEN
         RAISE EXCEPTION 'task % no longer exists', v_update_id USING ERRCODE = 'P0002';
       END IF;
 
@@ -240,12 +279,13 @@ BEGIN
     created_task_id = COALESCE(v_task_id, created_task_id)
   WHERE id = p_item_id AND user_id = p_user_id;
 
+  -- 082: with task updates, also what was applied (the snapshot entries, after 081's rules).
   RETURN jsonb_build_object(
     'ok', true,
     'state', p_state,
     'created_task_id', COALESCE(v_task_id, v_item.created_task_id),
     'task_inserted', v_inserted
-  );
+  ) || CASE WHEN p_task_updates IS NOT NULL THEN jsonb_build_object('applied', v_snapshot) ELSE '{}'::jsonb END;
 END;
 $$;
 
