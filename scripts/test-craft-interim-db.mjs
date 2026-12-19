@@ -4,7 +4,7 @@
 // prompts/build-craft-interim.md plus Astra's added tests. Fake data shaped like the 12/18 mittens only (no live ids).
 // Destructive only to this local stack (S8 rolls 083 back and re-applies it).
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -147,6 +147,37 @@ const isDone = (id) => psql(`SELECT is_done FROM task_checklist_items WHERE id='
 const handRows = (m) => Array.from({ length: 21 }, (_, i) => m.items[`m1:${28 + i}`]);
 const starts = (m) => psql(`SELECT coalesce(string_agg(coalesce(segment_id::text, 't:' || task_id) || '=' || start_number || '/' || rule, ',' ORDER BY coalesce(segment_id::text, task_id::text)), '') FROM craft_section_starts WHERE project_id='${m.projectId}';`);
 
+/** A second database session that holds a transaction open (fix round 1: overlapping edits, not edits that finished first). */
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+function session(label) {
+  const child = spawn("docker", ["exec", "-i", container, "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"]);
+  let output = "";
+  child.stdout.on("data", (c) => { output += c; });
+  child.stderr.on("data", (c) => { output += c; });
+  const closed = new Promise((done) => child.on("close", done));
+  child.stdin.write(`SET application_name = '${label}';\n`);
+  return {
+    send: (sql) => child.stdin.write(sql + "\n"),
+    async wait(marker) { for (let i = 0; i < 400; i++) { if (output.includes(marker)) return; if (output.includes("ERROR:")) throw new Error(`${label}: ${output}`); await sleep(25); } throw new Error(`${label}: missing ${marker}: ${output}`); },
+    async end() { child.stdin.end(); await closed; return output; },
+  };
+}
+/** Holds an uncommitted UPDATE of one item's words (the same direct item UPDATE the checklist PATCH route does). */
+async function holdEdit(label, itemId, text) {
+  const s = session(label);
+  s.send(`BEGIN; UPDATE task_checklist_items SET text = ${lit(text)} WHERE id = '${itemId}'; SELECT 'held-${label}';`);
+  await s.wait(`held-${label}`);
+  return s;
+}
+/** True once a database backend (not the holder) is waiting on a lock inside one of the counter functions. */
+async function counterWaiting(fn) {
+  for (let i = 0; i < 400; i++) {
+    if (Number(psql(`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%${fn}%' AND application_name <> 'psql';`)) >= 1) return true;
+    await sleep(25);
+  }
+  return false;
+}
+
 /** PostgREST reloads its schema cache on NOTIFY, a moment after the migration commits. */
 async function schemaReloaded(who) {
   for (let i = 0; i < 50; i++) {
@@ -169,7 +200,15 @@ function screenNumbers(view) {
   const now = card.match(/<p class="craft-pf-now">([^<]*)<\/p>/)?.[1] ?? "";
   // A number in the row words would be a second, different number (the 12/18 "Rnd 30" beside "ROUND 49").
   const wordNumbers = [now, ...then.map((t) => t[1])].map((text) => text.match(/^(?:Row|Rnd|Round)\s+(\d+)/i)?.[1]).map((n) => (n === undefined ? null : Number(n)));
-  return { big, of, then: then.map((t) => t[0]), button: button ? [Number(button[1]), button[2] ? Number(button[2]) : null] : null, wordNumbers, html };
+  // The inside screen's "Next rows" list: the same rows, so the same numbers (fix round 1: it showed the raw labels).
+  const list = html.match(/<ol class="craft-next">([\s\S]*?)<\/ol>/)?.[1] ?? "";
+  const nextRows = [...list.matchAll(/<li(?: class="([^"]*)")?>([\s\S]*?)<\/li>/g)].filter((x) => !/craft-next-check/.test(x[1] ?? "")).map((x) => {
+    const span = x[2].match(/^<span>(?:[^<]*? · )?(?:round|row) (\d+)<\/span><p>([^<]*)<\/p>$/i);
+    if (span) return { n: Number(span[1]), words: span[2] };
+    const raw = x[2].match(/^(?:Row|Rnd|Round)\s+(\d+)/i); // the old list: the raw words are the only number it shows
+    return { n: raw ? Number(raw[1]) : null, words: x[2], raw: true };
+  });
+  return { big, of, then: then.map((t) => t[0]), button: button ? [Number(button[1]), button[2] ? Number(button[2]) : null] : null, wordNumbers, nextRows, html };
 }
 function assertOneNumbering(view, expected) {
   const s = screenNumbers(view);
@@ -177,6 +216,14 @@ function assertOneNumbering(view, expected) {
   assert.equal(s.of, expected.of, "of");
   assert.deepEqual(s.then.slice(0, 2), expected.next, "next two rows");
   assert.deepEqual(s.button, [expected.n, expected.next[0] ?? null], "Round done button");
+  // Next rows (the whole counter screen, not only the Now card): the current row, then the next two, same numbers.
+  assert.deepEqual(s.nextRows.slice(0, 3).map((r) => r.n), [expected.n, ...expected.next.slice(0, 2)], "Next rows numbers");
+  assert.equal(s.nextRows.some((r) => r.raw), false, "Next rows is not the raw words");
+  for (const r of s.nextRows.slice(0, 3)) {
+    const lead = r.words.match(/^(?:Row|Rnd|Round)\s+(\d+)/i)?.[1];
+    if (expected.label) assert.equal(Number(lead), r.n, `Next rows: a 'label' row's words carry the number it shows ("${r.words}")`);
+    else assert.equal(lead, undefined, `Next rows: no second number in "${r.words}"`);
+  }
   if (expected.label) assert.deepEqual(s.wordNumbers.slice(0, 3), [expected.n, ...expected.next.slice(0, 2)], "label words agree");
   else assert.deepEqual(s.wordNumbers.slice(0, 3).filter((n) => n !== null), [], "no second number in the words");
   return s;
@@ -576,6 +623,136 @@ try {
     assertOneNumbering(u.body.view, { n: 16, of: 21, next: [17, 18] });
     v = u.body.view;
     assert.match(screenNumbers(v).html, /class="craft-cue"[\s\S]*<b>Measure<\/b><span>Hand 3 in above the thumb gap<\/span>[\s\S]*Mark reached<\/button>/);
+  });
+
+  await test("S7c one numbering on the whole screen where labels run on: a straight piece whose Hand reads Rnd 18–38 (Rnd 33 is section round 16) and a 'label' piece, after Round done, Mark reached and its Undo", async () => {
+    const m = seed(a.id, { handLabelFrom: 18 });
+    let v = await getView(a, m.projectId);
+    assert.equal(psql(`SELECT text FROM task_checklist_items WHERE id='${m.items["m1:43"]}';`), "Rnd 33 · knit");
+    assertOneNumbering(v, { n: 16, of: 21, next: [17, 18] });
+    const done = await post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "done", expected_row: 43 });
+    assertOneNumbering(done.body.view, { n: 17, of: 21, next: [18, 19] });
+    await post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "undo_one", expected_row: 44, to_row: 43 });
+    const plan = (await reach(a, m, { action: "preview", part_id: m.m1 })).body.result;
+    const c = await reach(a, m, { action: "commit", part_id: m.m1, fingerprint: plan.fingerprint });
+    assert.equal(c.status, 200, JSON.stringify(c.body).slice(0, 300));
+    assertOneNumbering(c.body.view, { n: 1, of: 6, next: [2, 3] });
+    const u = await reach(a, m, { action: "undo", change_id: c.body.result.change_id });
+    assertOneNumbering(u.body.view, { n: 16, of: 21, next: [17, 18] });
+    // The label fix and its Undo: Undo label fix brings the damaged labels back, and the list must not follow them.
+    const k = seed(a.id);
+    const kp = (await reach(a, k, { action: "preview", part_id: k.m1 })).body.result;
+    await reach(a, k, { action: "commit", part_id: k.m1, fingerprint: kp.fingerprint });
+    const lp = (await relabel(a, k, { action: "preview" })).body.result;
+    const lc = await relabel(a, k, { action: "commit", fingerprint: lp.fingerprint });
+    assertOneNumbering(lc.body.view, { n: 1, of: 6, next: [2, 3] });
+    const lu = await relabel(a, k, { action: "undo", change_id: lc.body.result.change_id });
+    assert.equal(lu.status, 200, JSON.stringify(lu.body).slice(0, 300));
+    assertOneNumbering(lu.body.view, { n: 1, of: 6, next: [2, 3] });
+    assert.equal(psql(`SELECT text FROM task_checklist_items WHERE id='${k.items["m1:49"]}';`), "Rnd 50 · k2tog around the markers", "the damaged label is back in the words");
+    // A 'label' piece: pattern numbers, from craft_row, in every place.
+    const l = seed(a.id);
+    assert.equal((await post(partRoute, a, l.projectId, "part", { part_id: l.m3, expected_part_id: l.m1 })).status, 200);
+    assertOneNumbering(await getView(a, l.projectId), { n: 20, of: 45, next: [21, 22], label: true });
+    const d3 = await post(rowRoute, a, l.projectId, "row", { part_id: l.m3, mode: "done", expected_row: 20 });
+    assertOneNumbering(d3.body.view, { n: 21, of: 45, next: [22, 23], label: true });
+    const p3 = (await reach(a, l, { action: "preview", part_id: l.m3 })).body.result;
+    const c3 = await reach(a, l, { action: "commit", part_id: l.m3, fingerprint: p3.fingerprint });
+    assert.equal(c3.status, 200, JSON.stringify(c3.body).slice(0, 300));
+    const u3 = await reach(a, l, { action: "undo", change_id: c3.body.result.change_id });
+    assertOneNumbering(u3.body.view, { n: 21, of: 45, next: [22, 23], label: true });
+  });
+
+  // ── Fix round 1: overlapping edits (two sessions) ───────────────────────────
+  await test("R1-2 Mark reached while a text edit on round 16 is held open: never deletes the edited row (refused whole, nothing changed), and a held edit of the measuring step is caught too", async () => {
+    for (const [what, itemKey, text] of [["a stretch row", "m1:43", "Rnd 16 · knit, then k2tog twice"], ["the measuring step", "check", "Switch to 4 mm needles"]]) {
+      const m = seed(a.id);
+      const plan = (await reach(a, m, { action: "preview", part_id: m.m1 })).body.result;
+      const before = snapshot(m, `i.id <> '${m.items[itemKey]}'`), f = facts(m), m2 = rowsOf(m.m2);
+      const hold = await holdEdit("hold-edit", m.items[itemKey], text);
+      const pending = reach(a, m, { action: "commit", part_id: m.m1, fingerprint: plan.fingerprint });
+      assert.equal(await counterWaiting("craft_reach"), true, `${what}: Mark reached waits on the held edit`);
+      hold.send("COMMIT;");
+      await hold.end();
+      const c = await pending;
+      if (c.status === 200 && itemKey === "m1:43") {
+        // Mark reached serializing first is allowed, but what Undo would put back must be the edited words, never the old ones.
+        assert.equal(psql(`SELECT x->>'text' FROM craft_counter_changes c, jsonb_array_elements(c.removed_rows) x WHERE c.project_id='${m.projectId}' AND x->>'id'='${m.items[itemKey]}';`), text, "an edited row's old words were stored");
+      } else {
+        // Refused whole: "stale" (the fingerprint differs) or the plan no longer offers it (the edited round now has different words,
+        // or the step is now an equipment instruction): either way a 409 and nothing below changes.
+        assert.equal(c.status, 409, `${what}: ${JSON.stringify(c.body).slice(0, 300)}`);
+        assert.ok(["stale", "stopped", "not_measure"].includes(c.body.reason), `${what}: reason ${c.body.reason}`);
+        assert.equal(psql(`SELECT count(*) FROM task_checklist_items WHERE id = ANY (ARRAY['${handRows(m).slice(15).join("','")}']::uuid[]);`), "6", `${what}: no stretch row was deleted`);
+        assert.equal(psql(`SELECT text FROM task_checklist_items WHERE id='${m.items[itemKey]}';`), text, `${what}: the edit stands`);
+        assert.equal(isDone(m.items.check), "f", `${what}: the Check stays unticked`);
+        assert.equal(psql(`SELECT count(*) FROM craft_counter_changes WHERE project_id='${m.projectId}';`), "0", `${what}: nothing stored`);
+        assert.equal(snapshot(m, `i.id <> '${m.items[itemKey]}'`), before, `${what}: no other item changed`);
+        assert.equal(facts(m), f);
+        assert.equal(rowsOf(m.m2), m2);
+      }
+    }
+  });
+
+  await test("R1-2b a text edit held open on a row outside the stretch's section (another section, another piece) does not hold Mark reached up, and Undo of it still works", async () => {
+    const m = seed(a.id);
+    const plan = (await reach(a, m, { action: "preview", part_id: m.m1 })).body.result;
+    const hold = await holdEdit("hold-edit", m.items["m1:5"], "Rnd 5 · k1, p1 rib, snug");
+    const hold2 = await holdEdit("hold-edit-2", m.items["m2:3"], "Rnd 3 · knit, snug");
+    const c = await reach(a, m, { action: "commit", part_id: m.m1, fingerprint: plan.fingerprint });
+    assert.equal(c.status, 200, JSON.stringify(c.body).slice(0, 300));
+    hold.send("COMMIT;"); hold2.send("COMMIT;");
+    await hold.end(); await hold2.end();
+    assert.equal((await reach(a, m, { action: "undo", change_id: c.body.result.change_id })).status, 200);
+  });
+
+  await test("R1-2c lock order: on a 'label' piece an edit held open that would flip its numbering (075's deferred trigger NOWAITs the piece Mark reached holds) is waited for and ends cleanly, no deadlock; two commits of one preview at once give one change", async () => {
+    const m = seed(a.id);
+    const plan = (await reach(a, m, { action: "preview", part_id: m.m3 })).body.result;
+    const hold = await holdEdit("hold-edit", m.items["m3:30"], "Rnd 99 · knit");
+    const pending = reach(a, m, { action: "commit", part_id: m.m3, fingerprint: plan.fingerprint });
+    assert.equal(await counterWaiting("craft_reach"), true, "Mark reached waits on the held edit");
+    hold.send("COMMIT;");
+    const held = await hold.end();
+    const c = await pending;
+    assert.ok(!/deadlock/i.test(held + JSON.stringify(c.body)), `no deadlock: ${held}`);
+    // Either the editor's commit lost to the busy piece (the trigger's NOWAIT: its tx is rolled back, so Mark reached goes ahead on the
+    // unedited words), or the edit committed first and Mark reached refused whole. Never a half change, never the edited row deleted on old words.
+    if (c.status === 200) assert.equal(psql(`SELECT row_numbering FROM craft_parts WHERE id='${m.m3}';`), "label", "the rolled-back edit never flipped the numbering");
+    else assert.equal(c.status, 409);
+    const n = seed(a.id);
+    const np = (await reach(a, n, { action: "preview", part_id: n.m1 })).body.result;
+    const both = await Promise.all([reach(a, n, { action: "commit", part_id: n.m1, fingerprint: np.fingerprint }), reach(a, n, { action: "commit", part_id: n.m1, fingerprint: np.fingerprint })]);
+    assert.deepEqual(both.map((r) => r.status), [200, 200]);
+    assert.deepEqual(both.map((r) => r.body.result.status).sort(), ["duplicate", "ok"]);
+    assert.equal(psql(`SELECT count(*) FROM craft_counter_changes WHERE project_id='${n.projectId}';`), "1");
+  });
+
+  await test("R1-3 Undo label fix while a text edit on one fixed row is held open: refused whole (text_changed), the other five rows keep the fixed labels and the change is not marked undone", async () => {
+    const m = seed(a.id);
+    const lp = (await relabel(a, m, { action: "preview" })).body.result;
+    const lc = await relabel(a, m, { action: "commit", fingerprint: lp.fingerprint });
+    assert.equal(lc.status, 200);
+    const fixed = rowsOf(m.m1);
+    const edited = "Rnd 3 · k2tog around the markers, then purl";
+    const hold = await holdEdit("hold-edit", m.items["m1:51"], edited);
+    const pending = relabel(a, m, { action: "undo", change_id: lc.body.result.change_id });
+    assert.equal(await counterWaiting("craft_relabel_undo"), true, "Undo waits on the held edit");
+    hold.send("COMMIT;");
+    await hold.end();
+    const u = await pending;
+    assert.deepEqual([u.status, u.body.reason], [409, "text_changed"], JSON.stringify(u.body).slice(0, 300));
+    assert.equal(psql(`SELECT count(*) FROM craft_counter_changes WHERE id='${lc.body.result.change_id}' AND undone_at IS NULL;`), "1", "not marked undone");
+    assert.equal(rowsOf(m.m1), fixed.replace("Rnd 3 · k2tog around the markers/", `${edited}/`), "only the edited row differs: the other five still read as fixed");
+    // A held edit on a row the fix never touched doesn't stop Undo.
+    const k = seed(a.id);
+    const kp = (await relabel(a, k, { action: "preview" })).body.result;
+    const kc = await relabel(a, k, { action: "commit", fingerprint: kp.fingerprint });
+    const hold2 = await holdEdit("hold-edit", k.items["m1:30"], "Rnd 3 · knit, snug");
+    const ku = await relabel(a, k, { action: "undo", change_id: kc.body.result.change_id });
+    hold2.send("COMMIT;");
+    await hold2.end();
+    assert.deepEqual([ku.status, ku.body.result?.restored], [200, 6], JSON.stringify(ku.body).slice(0, 300));
   });
 
   // ── Extras ──────────────────────────────────────────────────────────────────

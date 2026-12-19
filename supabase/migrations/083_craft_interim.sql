@@ -26,15 +26,18 @@
 --     only a later reviewed migration may. The interim screens don't show it; slice 1 reads it.
 --
 -- Helpers (all dropped by the rollback): craft_counter_rows (each row of a piece with its section and its number in
--- that section), craft_reach_measure / craft_reach_words (the measuring-step and same-words rules, mirrored in
--- src/lib/craft/counter.ts and compared in test:craft-interim-db), craft_reach_plan, craft_reach_piece_fp,
+-- that section), craft_reach_measure / craft_reach_words (the measuring-step and same-words rules; they are
+-- decided only here: the app asks the database and does not mirror them), craft_reach_plan, craft_reach_piece_fp,
 -- craft_relabel_plan, craft_relabel_lock, craft_counter_changes_guard.
 --
 -- Every new function is SECURITY INVOKER with search_path = public and lock_timeout 5s, checks
 -- work_sessions_assert_caller(p_user_id), is revoked from PUBLIC/anon and granted to authenticated/service_role (074).
 -- Write locks: craft_part_lock (the piece's tasks FOR NO KEY UPDATE in id order, the craft project, the piece) for
--- Mark reached and its Undo; Check round labels takes every task of the project's pieces in id order, then the craft
--- project, then the pieces in id order (074's craft_frog order) because it can touch several pieces.
+-- Mark reached and its Undo; Check round labels and its Undo take every task of the project's pieces in id order, then the
+-- craft project, then the pieces in id order (074's craft_frog order) because they can touch several pieces. Then, last
+-- and in id order, FOR NO KEY UPDATE on the checklist rows the function reads (Mark reached: the section's rows and the
+-- measuring step; Undo label fix: the fixed rows), so a plain text edit held open on one of them (the checklist PATCH
+-- route takes no piece lock) is waited for and read, never skipped or deleted on its old words.
 --
 -- Rollback: supabase/rollbacks/083_craft_interim.down.sql. It keeps craft_set_total exactly as defined here (Astra
 -- r3: the rollback must never restore 074's relabelling function), drops the new functions and keeps every stored
@@ -462,6 +465,27 @@ BEGIN
   IF v_plan->>'fingerprint' <> p_fingerprint THEN
     RETURN jsonb_build_object('status', 'stale', 'part_id', p_part_id, 'plan', v_plan);
   END IF;
+  -- The plan above was read without row locks, and a plain checklist edit (the checklist PATCH route's direct item UPDATE
+  -- takes no piece or task lock) can be open at this moment. So lock every row the fingerprint covers: the section's rows
+  -- and the measuring step, in id order (FOR NO KEY UPDATE: a sitting's foreign-key check on a row isn't held up), then
+  -- read the plan again. Each statement of this READ COMMITTED function sees what the waited-for edit committed, so an
+  -- edited, ticked, moved or deleted row changes the fingerprint and the whole change is refused as stale; a row nobody
+  -- can touch any more cannot change between this check and the DELETE below. Lock order: tasks, craft project, piece
+  -- (craft_part_lock), then these rows by id. Every other writer of one of these rows either takes craft_part_lock first
+  -- (the craft functions) or holds just this one row and only ever NOWAITs the parents (the 071/075 triggers), so it can
+  -- wait for us but never the other way round: no cycle.
+  PERFORM 1 FROM task_checklist_items i
+    WHERE i.user_id = p_user_id
+      AND (i.id = (v_plan->'check'->>'id')::uuid
+        OR i.id IN (SELECT r.item_id FROM craft_counter_rows(p_user_id, p_part_id) r WHERE r.section_key = v_plan->'section'->>'key'))
+    ORDER BY i.id FOR NO KEY UPDATE;
+  v_plan := craft_reach_plan(p_user_id, p_part_id);
+  IF NOT (v_plan->>'offered')::boolean THEN
+    RETURN jsonb_build_object('status', 'refused', 'reason', v_plan->>'reason', 'part_id', p_part_id, 'plan', v_plan);
+  END IF;
+  IF v_plan->>'fingerprint' <> p_fingerprint THEN
+    RETURN jsonb_build_object('status', 'stale', 'part_id', p_part_id, 'plan', v_plan);
+  END IF;
   SELECT i.id, i.text, i.is_done, i.completed_at INTO v_check FROM task_checklist_items i
     WHERE i.id = (v_plan->'check'->>'id')::uuid AND i.user_id = p_user_id FOR UPDATE;
   v_ids := ARRAY(SELECT (x->>'id')::uuid FROM jsonb_array_elements(v_plan->'rows') x);
@@ -754,6 +778,13 @@ BEGIN
              AND c.part_ids && v_ch.part_ids AND (c.created_at, c.id) > (v_ch.created_at, v_ch.id)) THEN
     RETURN jsonb_build_object('status', 'refused', 'reason', 'later_change', 'change_id', p_change_id);
   END IF;
+  -- Lock the fixed rows (id order, after craft_relabel_lock's tasks, project and pieces) before reading their words: a
+  -- plain text edit held open on one of them (the checklist PATCH route takes no piece lock) is waited for, and the check
+  -- below then reads what it committed. Without this the check could pass on the old words and the UPDATE skip the edited
+  -- row, leaving five of six restored and the change marked undone.
+  PERFORM 1 FROM task_checklist_items i
+    WHERE i.user_id = p_user_id AND i.id IN (SELECT (x->>'id')::uuid FROM jsonb_array_elements(v_ch.relabels) x)
+    ORDER BY i.id FOR NO KEY UPDATE;
   SELECT COALESCE(jsonb_agg(x->'id'), '[]'::jsonb) INTO v_bad FROM jsonb_array_elements(v_ch.relabels) x
     WHERE NOT EXISTS (SELECT 1 FROM task_checklist_items i WHERE i.id = (x->>'id')::uuid AND i.user_id = p_user_id AND i.text = x->>'after');
   IF jsonb_array_length(v_bad) > 0 THEN
@@ -763,6 +794,10 @@ BEGIN
     FROM jsonb_array_elements(v_ch.relabels) x
     WHERE i.id = (x->>'id')::uuid AND i.user_id = p_user_id AND i.text = x->>'after';
   GET DIAGNOSTICS v_count = ROW_COUNT;
+  -- All or none: the full stored set is restored, or this transaction (and the "undone" mark) is rolled back.
+  IF v_count <> jsonb_array_length(v_ch.relabels) THEN
+    RAISE EXCEPTION 'CRAFT_BUSY: the rows changed while saving; try again' USING ERRCODE = '40001';
+  END IF;
   PERFORM set_config('craft.counter_write', 'on', true);
   UPDATE craft_counter_changes SET undone_at = clock_timestamp() WHERE id = v_ch.id AND user_id = p_user_id;
   PERFORM set_config('craft.counter_write', '', true);
