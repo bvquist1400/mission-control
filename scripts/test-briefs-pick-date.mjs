@@ -136,6 +136,12 @@ function transition(world, args) {
     for (const update of args.p_task_updates) {
       if (!item.task_ids.includes(update.id)) throw { code: "22023", message: "task is not part of this item" };
       const task = world.tasks.get(update.id);
+      // 082 (fix round 2): an update with no write and no expectation (the Undo of a refused task) needs no task.
+      const bare = Object.keys(update).every((key) => key === "id" || key === "clear_unblock");
+      if (!task && bare) {
+        updated.push(update.id);
+        continue;
+      }
       if (!task) throw { code: "P0002", message: "task no longer exists" };
       const next = { ...(staged.get(update.id) ?? task) };
       const oldDue = isoOf(next.due_at);
@@ -890,6 +896,22 @@ await test("P2-1 mixed carry_group: a reload says the same (the refused tasks co
   assert.equal(itemOf(world, 1).state, "open");
   const undoSent = world.rpcCalls.at(-1).p_task_updates.find((u) => u.id === T(2));
   assert.deepEqual(undoSent, { id: T(2) });
+});
+
+await test("fix round 2 (Fable P3): Undo of a partly refused group still works after a refused (never moved) task was deleted; only the moved tasks are read", async () => {
+  const world = mixedWorld();
+  const before1 = { ...world.tasks.get(T(1)) };
+  const before3 = { ...world.tasks.get(T(3)) };
+  const moved = await act(world, [{ n: 1, action: "tomorrow" }]);
+  assert.equal(moved.results[0].ok, true, JSON.stringify(moved.results[0]));
+  world.tasks.delete(T(2)); // a refused task, deleted after the move
+  const { results } = await act(world, [{ n: 1, action: "undo" }]);
+  assert.equal(results[0].ok, true, JSON.stringify(results[0]));
+  assert.equal(results[0].undo_blocked, undefined);
+  assert.equal(world.tasks.get(T(1)).plan_day ?? null, before1.plan_day ?? null);
+  assert.equal(dueOf(world, 3), before3.due_at);
+  assert.equal(itemOf(world, 1).state, "open");
+  assert.deepEqual(world.rpcCalls.at(-1).p_task_updates.find((u) => u.id === T(2)), { id: T(2) });
 });
 
 await test("P2-1: a carry_group whose every task can't be planned is refused whole; nothing changes", async () => {

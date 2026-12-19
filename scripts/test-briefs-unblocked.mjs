@@ -155,6 +155,9 @@ function transition(world, args) {
   const item = world.items.find((entry) => entry.id === args.p_item_id);
   if (!item) return { ok: false, reason: "not_found" };
   if (item.state !== args.p_expected_state) return { ok: false, reason: "conflict", state: item.state, choice: item.choice };
+  // 082's clear_unblock runs 067's clear_task_unblock inside this transaction: its lock wait running
+  // out fails the whole call, before anything is kept.
+  if (world.failClear && (args.p_task_updates ?? []).some((update) => update.clear_unblock === true)) throw world.failClear;
   const snapshot = [];
   // 082's stale-move check (MC82S): checked for every task before anything is written (one transaction).
   for (const update of args.p_task_updates ?? []) {
@@ -204,6 +207,8 @@ function transition(world, args) {
       if (task.unblocked_at && update.status !== task.status) clearPill(world, task.id, update.status === "Done" ? "finished" : "parked");
       task.status = update.status;
     }
+    // 082 (fix round 2): the pill clears here, after the checks above, in the same transaction.
+    if (update.clear_unblock === true && task) clearPill(world, task.id, "brief");
   }
   item.state = args.p_state;
   if ("acted_at" in args.p_fields) item.acted_at = args.p_fields.acted_at;
@@ -347,6 +352,12 @@ function fakeSupabase(world) {
         return { data: { ok: true, cleared: clearPill(world, args.p_task_id, args.p_reason) > 0 }, error: null };
       }
       assert.equal(name, "brief_item_transition");
+      // Another writer commits after the service's read and before its locked write.
+      if (world.beforeTransition) {
+        const run = world.beforeTransition;
+        world.beforeTransition = null;
+        run(world);
+      }
       try {
         return { data: transition(world, args), error: null };
       } catch (error) {
@@ -376,7 +387,15 @@ async function act(world, code, list, now = NOW) {
 }
 
 const rowsOf = (world) => world.items.filter((item) => item.payload.group === "Recently unblocked");
-const clears = (world) => world.rpcs.filter((call) => call.name === "clear_task_unblock");
+/** Every pill clear the service asked for: 082's clear_unblock on a transition's task update (fix round 2). */
+const clears = (world) =>
+  world.rpcs.flatMap((call) =>
+    call.name === "brief_item_transition"
+      ? (call.args.p_task_updates ?? []).filter((update) => update.clear_unblock === true).map((update) => ({ task_id: update.id }))
+      : call.name === "clear_task_unblock"
+        ? [{ separate_rpc: true, task_id: call.args.p_task_id }]
+        : []
+  );
 
 // ---------------------------------------------------------------------------
 // Words
@@ -618,7 +637,7 @@ await test("a failed read never fails the save: the brief lands and the reply sa
 // Act
 // ---------------------------------------------------------------------------
 
-await test("Keep clears the pill through clear_task_unblock, then decides the row; the task doesn't change", async () => {
+await test("Keep clears the pill and decides the row in ONE transition (082's clear_unblock, fix round 2); the task doesn't change", async () => {
   const world = makeWorld();
   const task = addPill(world, 1, { due_at: LATER });
   const { code } = await save(world);
@@ -626,8 +645,9 @@ await test("Keep clears the pill through clear_task_unblock, then decides the ro
   assert.equal(results[0].ok, true, results[0].error);
   assert.equal(results[0].state, "decided");
   assert.equal(results[0].choice, "keep");
-  assert.deepEqual(world.rpcs.map((call) => call.name), ["clear_task_unblock", "brief_item_transition"], "the pill first, so a failure can be retried");
-  assert.deepEqual(clears(world)[0].args, { p_user_id: USER, p_task_id: task.id, p_reason: "brief" });
+  assert.deepEqual(world.rpcs.map((call) => call.name), ["brief_item_transition"], "no separate clear: a refusal can't leave the pill cleared");
+  assert.deepEqual(world.rpcs[0].args.p_task_updates, [{ id: task.id, clear_unblock: true }], "no task write, only the clear");
+  assert.deepEqual(clears(world), [{ task_id: task.id }]);
   assert.equal(world.tasks.get(task.id).unblocked_at, null);
   assert.equal(world.tasks.get(task.id).due_at, LATER, "a later date is kept");
   assert.equal(world.tasks.get(task.id).status, "Planned");
@@ -658,14 +678,15 @@ await test("Keep repeated is a no-op, and on an ordinary carry-over it is refuse
   assert.doesNotMatch(refused.message, /use .*keep/, "the hint doesn't offer keep");
 });
 
-await test("Move to today on a task already due today: no due change, so clear_task_unblock clears the pill", async () => {
+await test("Move to today on a task already due today: no due change, so the transition itself clears the pill (clear_unblock)", async () => {
   const world = makeWorld();
   const task = addPill(world, 1, { due_at: END_OF_TODAY });
   const { code } = await save(world);
   const { results } = await act(world, code, [{ n: 1, action: "move", date: "2026-10-30" }]);
   assert.equal(results[0].ok, true, results[0].error);
   assert.equal(results[0].state, "deferred");
-  assert.deepEqual(world.rpcs.map((call) => call.name), ["clear_task_unblock", "brief_item_transition"]);
+  assert.deepEqual(world.rpcs.map((call) => call.name), ["brief_item_transition"]);
+  assert.deepEqual(clears(world), [{ task_id: task.id }]);
   assert.equal(world.tasks.get(task.id).unblocked_at, null);
   assert.equal(world.unblocks[0].cleared_reason, "brief");
 });
@@ -707,18 +728,44 @@ await test("a task due before today: Today moves its due date (D1) and the due c
   assert.equal(world.unblocks[0].cleared_reason, "redated");
 });
 
-await test("a busy task: nothing changes, the row stays open, and the message is plain", async () => {
+await test("a busy task: nothing changes, the row stays open, the pill stays, and the message is plain", async () => {
   for (const code of ["55P03", "57014"]) {
-    const world = makeWorld();
-    addPill(world, 1);
-    const saved = await save(world);
-    world.failClear = { code, message: "canceling statement due to lock timeout" };
-    const { results } = await act(world, saved.code, [{ n: 1, action: "keep" }]);
-    assert.equal(results[0].ok, false);
-    assert.match(results[0].error, /#1: the task is busy right now; nothing changed\. Try again\./);
-    assert.equal(rowsOf(world)[0].state, "open");
-    assert.equal(world.rpcs.filter((call) => call.name === "brief_item_transition").length, 0);
+    for (const action of [{ n: 1, action: "keep" }, { n: 1, action: "move", date: "2026-10-30" }]) {
+      const world = makeWorld();
+      const task = addPill(world, 1, { due_at: LATER });
+      const saved = await save(world);
+      world.failClear = { code, message: "canceling statement due to lock timeout" };
+      const { results } = await act(world, saved.code, [action]);
+      assert.equal(results[0].ok, false);
+      assert.match(results[0].error, /#1: the task is busy right now; nothing changed\. Try again\./);
+      assert.equal(rowsOf(world)[0].state, "open");
+      assert.equal(world.tasks.get(task.id).unblocked_at, YESTERDAY_940);
+      assert.equal(world.tasks.get(task.id).plan_day ?? null, null);
+      assert.equal(world.unblocks[0].cleared_at, null);
+    }
   }
+});
+
+await test("fix round 2 (Codex P2-3): a plan-only edit after the read makes the Move stale; the refusal leaves the pill, unblocked_at and the unblock record as they were", async () => {
+  const world = makeWorld();
+  const task = addPill(world, 1, { due_at: LATER });
+  const { code } = await save(world);
+  world.beforeTransition = (w) => {
+    w.tasks.get(task.id).plan_day = "2026-11-03"; // a plan-only edit: 067 keeps the pill
+  };
+  const record = { ...world.unblocks[0] };
+  const { results } = await act(world, code, [{ n: 1, action: "move", date: "2026-11-02" }]);
+  assert.equal(results[0].ok, false, JSON.stringify(results[0]));
+  assert.equal(results[0].conflict, true);
+  assert.equal(world.tasks.get(task.id).unblocked_at, YESTERDAY_940, "the pill is still on");
+  assert.deepEqual(world.unblocks[0], record, "the unblock record is untouched");
+  assert.equal(world.tasks.get(task.id).plan_day, "2026-11-03", "the other writer's plan stays");
+  assert.equal(rowsOf(world)[0].state, "open");
+  assert.deepEqual(world.rpcs.map((call) => call.name), ["brief_item_transition"], "no clear outside the transaction");
+  const retry = await act(world, code, [{ n: 1, action: "move", date: "2026-11-02" }]);
+  assert.equal(retry.results[0].ok, true, retry.results[0].error);
+  assert.equal(world.tasks.get(task.id).unblocked_at, null, "a move that goes through still clears it");
+  assert.equal(world.unblocks[0].cleared_reason, "brief");
 });
 
 await test("an ordinary carry-over is untouched: a same-date Move never calls clear_task_unblock", async () => {

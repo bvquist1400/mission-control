@@ -237,6 +237,103 @@ try {
     assert.equal((await rowFor(user.id, code, task)).state, "open");
   });
 
+  // Fix round 2 (Codex P2-3): the pill clear and the guarded move are ONE transaction. A client
+  // that lets another writer commit just before the brief's brief_item_transition call (the
+  // service's own read already done), so the move is decided on what is now stale.
+  function racing(base, hook) {
+    let pending = hook;
+    return new Proxy(base, {
+      get(target, prop) {
+        if (prop === "rpc") {
+          return (name, args, ...rest) => {
+            if (name === "brief_item_transition" && pending) {
+              const run = pending;
+              pending = null;
+              run(args); // psql through docker exec: committed before the RPC is sent
+            }
+            return target.rpc(name, args, ...rest);
+          };
+        }
+        const value = target[prop];
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }
+  const etDay = (offsetDays) => psql(`SELECT ((now() AT TIME ZONE 'America/New_York')::DATE + ${offsetDays})::TEXT;`);
+  /** The whole task row and every unblock record of the task, byte for byte (updated_at included). */
+  const pillState = (taskId) => ({
+    task: psql(`SELECT row_to_json(t)::text FROM tasks t WHERE id = '${taskId}';`),
+    records: psql(`SELECT coalesce(json_agg(row_to_json(u) ORDER BY u.created_at, u.id), '[]')::text FROM task_unblocks u WHERE task_id = '${taskId}';`),
+  });
+  const planOf = (taskId) => psql(`SELECT coalesce(plan_day::text, '') FROM tasks WHERE id = '${taskId}';`) || null;
+
+  await test("P2-3: a plan-only edit races a Move on a Recently unblocked row (the edit keeps the pill under 067); the refused move leaves the task, the pill, unblocked_at and the unblock record unchanged", async () => {
+    const due = dueAtEndOf(10);
+    const { task } = await unblockedTask(user.id, "Race the pill", { due_at: due });
+    const { code } = await save(client, user.id);
+    const row = await rowFor(user.id, code, task);
+    assert.ok((await taskRow(task)).unblocked_at, "the pill is on");
+    const before = pillState(task);
+    let raced = null;
+    const racer = racing(client, () => {
+      psql(`UPDATE tasks SET plan_day = '${etDay(4)}' WHERE id = '${task}';`);
+      raced = pillState(task); // the other writer's commit: a plan-only edit, so 067 keeps the pill
+    });
+    const parsed = parseBriefActions([{ n: row.n, action: "move", date: etDay(3) }]);
+    assert.equal(parsed.ok, true, parsed.errors?.join("\n"));
+    const { results } = await actOnBriefItems(racer, user.id, code, parsed.value);
+    assert.ok(raced, "the racing write ran");
+    assert.equal(results[0].ok, false, JSON.stringify(results[0]));
+    assert.equal(results[0].conflict, true);
+    assert.match(results[0].error, /wasn't moved: a task changed while this was saving, so nothing was applied/);
+    const after = pillState(task);
+    assert.equal(JSON.parse(after.task).unblocked_at, JSON.parse(before.task).unblocked_at, "the pill and unblocked_at are unchanged");
+    assert.equal(after.records, before.records, "the unblock record is unchanged: still open, no cleared_at or reason");
+    assert.equal(JSON.parse(raced.task).unblocked_at, JSON.parse(before.task).unblocked_at, "the plan-only edit itself kept the pill (067)");
+    assert.equal(after.task, raced.task, "task row unchanged since the other write: pill, plan and due all as it left them");
+    assert.equal(JSON.parse(after.records).filter((record) => record.cleared_at === null).length, 1);
+    assert.equal(planOf(task), etDay(4), "the other writer's plan stays");
+    assert.equal((await rowFor(user.id, code, task)).state, "open");
+    const next = await save(client, user.id);
+    assert.ok(await rowFor(user.id, next.code, task), "still Recently unblocked in the next brief");
+  });
+
+  await test("P2-3 control: the same Move without a race moves the plan and clears the pill as 'brief', in the same write", async () => {
+    const due = dueAtEndOf(10);
+    const { task } = await unblockedTask(user.id, "Pill control", { due_at: due });
+    const { code } = await save(client, user.id);
+    const row = await rowFor(user.id, code, task);
+    const before = await taskRow(task);
+    const { results } = await act(client, user.id, code, [{ n: row.n, action: "move", date: etDay(3) }]);
+    assert.equal(results[0].ok, true, results[0].error);
+    assert.equal(results[0].plan_day, etDay(3));
+    const after = await taskRow(task);
+    assert.equal(after.unblocked_at, null);
+    assert.equal(after.due_at, before.due_at);
+    assert.equal(planOf(task), etDay(3));
+    const record = await unblockRow(task);
+    assert.ok(record.cleared_at);
+    assert.equal(record.cleared_reason, "brief");
+  });
+
+  await test("P2-3 Keep: a Keep refused because the row changed after the read (a conflict) leaves the pill and the record unchanged; a Keep that goes through clears them", async () => {
+    const { task } = await unblockedTask(user.id, "Race a keep", { due_at: dueAtEndOf(6) });
+    const { code } = await save(client, user.id);
+    const row = await rowFor(user.id, code, task);
+    const before = pillState(task);
+    const racer = racing(client, () => psql(`UPDATE brief_items SET state = 'decided', choice = 'keep' WHERE id = '${row.id}';`));
+    const parsed = parseBriefActions([{ n: row.n, action: "keep" }]);
+    const { results } = await actOnBriefItems(racer, user.id, code, parsed.value);
+    assert.equal(results[0].ok, false, JSON.stringify(results[0]));
+    assert.equal(results[0].conflict, true);
+    assert.deepEqual(pillState(task), before, "nothing cleared");
+    psql(`UPDATE brief_items SET state = 'open', choice = NULL WHERE id = '${row.id}';`);
+    const kept = await act(client, user.id, code, [{ n: row.n, action: "keep" }]);
+    assert.equal(kept.results[0].ok, true, kept.results[0].error);
+    assert.equal((await taskRow(task)).unblocked_at, null);
+    assert.equal((await unblockRow(task)).cleared_reason, "brief");
+  });
+
   await test("a pill on tasks that were never Waiting, and a task still held by something else", async () => {
     const backlog = await unblockedTask(user.id, "Was Backlog", { status: "Backlog", due_at: dueAtEndOf(5) });
     const started = await unblockedTask(user.id, "Was In Progress", { status: "In Progress", due_at: dueAtEndOf(5) });

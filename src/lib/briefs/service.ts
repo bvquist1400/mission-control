@@ -1351,6 +1351,10 @@ function actionErrorMessage(item: BriefItemRow, caught: unknown): string {
   if (errorCode(caught) === TASK_STALE_SQLSTATE) {
     return `#${item.n} wasn't moved: a task changed while this was saving, so nothing was applied. Refresh and decide again.`;
   }
+  // A lock wait that ran out (the pill clear's 067 lock_timeout, among others): the whole transition rolled back.
+  if (TASK_BUSY_SQLSTATES.has(String(errorCode(caught)))) {
+    return `#${item.n}: the task is busy right now; nothing changed. Try again.`;
+  }
   return errorMessage(caught);
 }
 
@@ -1446,21 +1450,16 @@ async function buildCarryUpdates(
 const TASK_BUSY_SQLSTATES: ReadonlySet<string> = new Set(["55P03", "57014"]);
 
 /**
- * Clears the task's pill for an action that writes nothing to the task (Keep, or a
- * Move or Tomorrow to the date it already has), through 067's clear_task_unblock.
- * It runs BEFORE the item changes state: a failure leaves the row open to try
- * again. If the item then turns out to have been acted on elsewhere, every way out
- * of "open" clears the pill anyway. Clearing a pill that's already gone is a no-op.
+ * A Recently unblocked row's pill, for an action whose own write won't clear it
+ * (Keep writes nothing to the task; a Tomorrow / Move that only moves the plan
+ * leaves the due date, so 067's "any due change" trigger doesn't fire). The
+ * update asks brief_item_transition (082) to clear it with 067's
+ * clear_task_unblock(user, task, 'brief') INSIDE the same transaction, after its
+ * checks: a refused, stale or failed move leaves the pill, unblocked_at and the
+ * unblock record untouched (fix round 2, Codex P2-3). Clearing a pill that's
+ * already gone is a no-op.
  */
-async function clearUnblockPill(supabase: AnySupabase, userId: string, item: BriefItemRow): Promise<void> {
-  const { error } = await supabase.rpc("clear_task_unblock", { p_user_id: userId, p_task_id: item.task_ids[0], p_reason: "brief" });
-  if (error) {
-    if (TASK_BUSY_SQLSTATES.has(String(error.code))) {
-      throw new BriefServiceError(503, `#${item.n}: the task is busy right now; nothing changed. Try again.`);
-    }
-    throw error;
-  }
-}
+const CLEAR_UNBLOCK = { clear_unblock: true } as const;
 
 /**
  * Undo of a deferral: every task goes back to exactly what the transition saved.
@@ -1474,7 +1473,8 @@ async function clearUnblockPill(supabase: AnySupabase, userId: string, item: Bri
  * 064's, due date only.
  * A task of a group that the move refused (it can't hold a plan) has no entry in
  * an 082 snapshot: the move never touched it, so Undo leaves it alone too (it is
- * sent with no change and no check, so editing it since never blocks the Undo).
+ * sent with no change and no check, so editing it since never blocks the Undo,
+ * and neither does deleting it: it isn't looked up, fix round 2).
  */
 async function buildUndoUpdates(supabase: AnySupabase, userId: string, item: BriefItemRow) {
   const snapshot = new Map((item.prior_due ?? []).map((entry) => [entry.id, entry] as const));
@@ -1483,7 +1483,8 @@ async function buildUndoUpdates(supabase: AnySupabase, userId: string, item: Bri
   if (snapshot.size === 0 || (missing.length && !refusedOnly)) {
     throw new BriefServiceError(409, `#${item.n} can't be undone: its earlier due dates weren't saved. Change the task dates in Baseline.`);
   }
-  const tasks = await assertTasksOwned(supabase, userId, item.task_ids);
+  // Only the tasks the move wrote are read (and must still exist); a refused one is sent bare.
+  const tasks = await assertTasksOwned(supabase, userId, item.task_ids.filter((id) => snapshot.has(id)));
   const highPriorityNames = await getHighPriorityStakeholderNames(supabase, userId);
   return [...new Set(item.task_ids)].map((taskId): Record<string, unknown> => {
     const before = snapshot.get(taskId);
@@ -1661,8 +1662,18 @@ export async function actOnBriefItems(
           break;
         }
         case "keep": {
-          await clearUnblockPill(supabase, userId, item);
-          const outcome = await transitionItem(supabase, userId, item, item.state, next, { acted_at: actedAt, choice: KEEP_CHOICE }, null, null, authSource);
+          // The task isn't written; the pill clears in the same transaction as the row's new state.
+          const outcome = await transitionItem(
+            supabase,
+            userId,
+            item,
+            item.state,
+            next,
+            { acted_at: actedAt, choice: KEEP_CHOICE },
+            null,
+            [...new Set(item.task_ids)].map((id) => ({ id, ...CLEAR_UNBLOCK })),
+            authSource
+          );
           if (!outcome.ok) {
             results.push(conflictResult(item, action.action, outcome));
             continue;
@@ -1730,7 +1741,9 @@ export async function actOnBriefItems(
             });
             continue;
           }
-          if (dueUnchanged && isUnblockedRow(item)) await clearUnblockPill(supabase, userId, item);
+          // No due date moves, so 067 won't clear a Recently unblocked pill: 082 clears it in this same
+          // transaction, after its stale check, so a refused move leaves the pill as it was.
+          const clearPill = dueUnchanged && isUnblockedRow(item);
           const outcome = await transitionItem(
             supabase,
             userId,
@@ -1739,7 +1752,11 @@ export async function actOnBriefItems(
             next,
             { acted_at: actedAt },
             null,
-            updates.map((update) => ({ id: update.id, ...update.write })),
+            updates.map((update) => ({
+              id: update.id,
+              ...update.write,
+              ...(clearPill && update.kind !== "refused" ? CLEAR_UNBLOCK : {}),
+            })),
             authSource
           );
           if (!outcome.ok) {

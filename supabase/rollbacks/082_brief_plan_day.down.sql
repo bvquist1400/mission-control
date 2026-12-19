@@ -1,14 +1,15 @@
 -- Rollback for 082_brief_plan_day.sql: restores brief_item_transition exactly as
 -- 064_brief_item_prior_due.sql defines it (no plan_day in a task update, no
--- expect_plan_day or expect_task check, no plan keys in the snapshot, no
--- 'applied' in the answer, every listed task written). Same signature, so the
+-- expect_plan_day or expect_task check, no clear_unblock, no plan keys in the
+-- snapshot, no 'applied' in the answer, every listed task written). Same signature, so the
 -- grants and everything that calls it are untouched; the schema is then as it
 -- was at 081. Re-running is safe.
 --
 -- ORDER: roll the app back first. The part 3 app sends plan_day,
--- expect_plan_day and expect_task in brief task updates; 064's function ignores
--- all three, so a Tomorrow that should move a plan would mark the card moved
--- while the plan stays where it was, and a stale move would not be refused. Do not run this while the code that GitHub main or
+-- expect_plan_day, expect_task and clear_unblock in brief task updates; 064's
+-- function ignores all four, so a Tomorrow that should move a plan would mark the card moved
+-- while the plan stays where it was, a stale move would not be refused, and a
+-- Keep would leave the Recently unblocked pill on. Do not run this while the code that GitHub main or
 -- production serves still writes plan keys (the ship kit checks that before
 -- the yes and again before the write, as for 081).
 --

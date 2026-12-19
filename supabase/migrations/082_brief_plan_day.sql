@@ -30,7 +30,21 @@
 --     to a task it wasn't made for (fix round 1);
 --   - an update with no write (only id and expectations: a task of a group the
 --     brief refused because it can't hold a plan, or that task's Undo) writes
---     nothing to the task and saves no snapshot entry for it;
+--     nothing to the task and saves no snapshot entry for it. With no
+--     expectation either (the Undo of a refused task) the task may since have
+--     been deleted: the move never touched it, so its absence doesn't block the
+--     Undo of the tasks that did move (fix round 2). For the same reason the
+--     item's created_task_id is written only by an Accept that has a task, so
+--     055's ownership trigger (which re-checks every task_ids entry whenever an
+--     UPDATE names created_task_id) no longer runs on other transitions;
+--   - a task update may carry clear_unblock: true (a Recently unblocked row's
+--     Keep, or a Tomorrow / Move that leaves the due date alone, so 067's
+--     trigger won't clear the pill itself). The pill is cleared HERE, through
+--     067's own clear_task_unblock(user, task, 'brief') (the same record and
+--     reason as before), after the expect checks passed and in the same
+--     transaction as the move: a refused or stale call (MC82S, any error, or a
+--     row that changed state) leaves the pill, unblocked_at and the unblock
+--     record exactly as they were (fix round 2, Codex P2-3);
 --   - a call with task updates returns the snapshot it saved as 'applied'
 --     (the plan as 081's rules left it), so the app reports what was applied.
 -- Items saved before 082 have no plan keys: their Undo is 064's (due date only).
@@ -224,7 +238,9 @@ BEGIN
         END IF;
       END IF;
 
-      -- An update with nothing to write (a refused task of a group, or its Undo) leaves the task alone.
+      -- An update with nothing to write (a refused task of a group, its Undo, or a Keep) leaves the
+      -- task alone. Its existence isn't required: a task with an expectation was already locked and
+      -- read above (P0002 if gone), and one with none (the Undo of a refused task) was never moved.
       IF (v_update ? 'status') OR (v_update ? 'due_at') OR (v_update ? 'plan_day') OR (v_update ? 'priority_score') THEN
         UPDATE tasks SET
           status = CASE WHEN v_update ? 'status' THEN (v_update->>'status')::task_status ELSE status END,
@@ -240,8 +256,13 @@ BEGIN
         IF NOT FOUND THEN
           RAISE EXCEPTION 'task % no longer exists', v_update_id USING ERRCODE = 'P0002';
         END IF;
-      ELSIF NOT EXISTS (SELECT 1 FROM tasks WHERE id = v_update_id AND user_id = p_user_id) THEN
-        RAISE EXCEPTION 'task % no longer exists', v_update_id USING ERRCODE = 'P0002';
+      END IF;
+
+      -- A Recently unblocked row's pill (Keep, or a move that leaves the due date alone): cleared in
+      -- this transaction, after the checks above, with 067's own function (record and reason 'brief').
+      -- Anything that refuses the call afterwards rolls this back too.
+      IF (v_update->'clear_unblock') = 'true'::jsonb THEN
+        PERFORM clear_task_unblock(p_user_id, v_update_id, 'brief');
       END IF;
 
       -- The snapshot: 064's entry, plus the plan before and the plan as the write
@@ -275,9 +296,18 @@ BEGIN
       WHEN p_state = 'open' THEN NULL
       WHEN p_state = 'deferred' AND jsonb_array_length(v_snapshot) > 0 THEN v_snapshot
       ELSE prior_due
-    END,
-    created_task_id = COALESCE(v_task_id, created_task_id)
+    END
   WHERE id = p_item_id AND user_id = p_user_id;
+
+  -- created_task_id is written only when Accept created or found a task. 055's ownership
+  -- trigger fires on any UPDATE that names created_task_id, and re-checks every task_ids entry:
+  -- naming it on every transition made the Undo of a partly refused group fail once the
+  -- refused (never moved) task was deleted (fix round 2, Fable P3). The trigger still runs for
+  -- every insert, every task_ids change and every Accept; no transition changes task_ids.
+  IF v_task_id IS NOT NULL THEN
+    UPDATE brief_items SET created_task_id = v_task_id
+    WHERE id = p_item_id AND user_id = p_user_id;
+  END IF;
 
   -- 082: with task updates, also what was applied (the snapshot entries, after 081's rules).
   RETURN jsonb_build_object(

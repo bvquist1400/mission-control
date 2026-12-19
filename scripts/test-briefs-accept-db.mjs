@@ -589,6 +589,8 @@ try {
   const sgB = await planTask(carol.id, "Stale group: due today", { due_at: endOf("2026-12-18") }); // #13 = group
   const rawA = await planTask(carol.id, "Raw call A", { due_at: endOf("2026-12-22") });
   const rawB = await planTask(carol.id, "Raw call B", { due_at: endOf("2026-12-30") }); // #14 = group
+  const delPlan = await planTask(carol.id, "Deleted-refused group: due Wed 30", { due_at: endOf("2026-12-30") });
+  const delRefused = await planTask(carol.id, "Deleted-refused group: parked, no date", { ...PARKED }); // #15 = group
   const cBrief = await saveItems(carol.id, "2026-12-18", [
     carry("md before", [mdBefore]),
     carry("md after", [mdAfter]),
@@ -604,6 +606,7 @@ try {
     carry("stale 2", [stale2]),
     carry("stale group", [sgA, sgB]),
     carry("raw", [rawA, rawB]),
+    carry("deleted refused", [delPlan, delRefused]),
   ]);
   const cc = cBrief.code;
   const cAct = (list, client = admin) => actOnBriefItems(client, carol.id, cc, actions(list), PAGE);
@@ -748,6 +751,20 @@ try {
     assert.equal(fullRow(sgB), before);
     assert.equal(planOf(sgA), null);
     assert.equal(await cState(13), "open");
+  });
+
+  await planTest("Fix round 2 (Fable P3): Undo of a partly refused group still works when the refused (never moved) task was deleted since: the moved task comes back, the row reopens", async () => {
+    const entry = (await cAct([{ n: 15, action: "tomorrow" }])).results[0];
+    assert.equal(entry.ok, true, JSON.stringify(entry));
+    assert.deepEqual(entry.refused_task_ids, [delRefused]);
+    assert.equal(planOf(delPlan), "2026-12-21");
+    psql(`DELETE FROM tasks WHERE id = '${delRefused}';`);
+    const undone = (await cAct([{ n: 15, action: "undo" }])).results[0];
+    assert.equal(undone.ok, true, JSON.stringify(undone));
+    assert.equal(undone.state, "open");
+    assert.equal(planOf(delPlan), null, "the moved task's plan is back to none");
+    assert.equal(dueIso(delPlan), endOf("2026-12-30"));
+    assert.equal(await cState(15), "open");
   });
 
   await planTest("082 directly: the call returns what it applied (after 081's clamp), a stale expect_task is refused (MC82S) with nothing changed, a malformed one is a 22023, and an update with no write leaves its task alone", async () => {
