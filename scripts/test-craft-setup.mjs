@@ -452,6 +452,10 @@ const gear2a = (html) => html.replace(/ <button type="button" class="rv-go" aria
 // (Tree 2's row 7 of 19, not row 59 of 157), and a row in no band names its section. Every number in those places is
 // masked on both sides, so everything else still has to match the pin byte for byte.
 const nums083 = (html) => html
+  // Fix round 1: a Next rows line is now the section's own number then the words (<li class="craft-next-row"><span>row 7</span><p>Row 7</p></li>);
+  // the pin has the raw words (<li>Row 59</li>). Both read as the words here (a bare label's digits masked); test:craft's blanket test and test:craft-interim pin the numbers.
+  .replace(/<li class="craft-next-row"><span>(?:[^<]*? · )?(?:row|round) \d+<\/span><p>([^<]*)<\/p><\/li>/g, "<li>$1</li>")
+  .replace(/<li>(Row|Round) \d+<\/li>/g, "<li>$1 #</li>")
   .replace(/<span class="craft-pf-num">\d+<\/span>/g, '<span class="craft-pf-num">#</span>').replace(/<span class="craft-pf-of">of \d+/g, '<span class="craft-pf-of">of #')
   .replace(/<span>(row|round) \d+<\/span>/g, "<span>$1 #</span>").replace(/<p( class="craft-pf-now")?>(Row|Round) \d+<\/p>/g, "<p$1>$2 #</p>")
   .replace(/<span>(?:[^<]* · )?(Row|Round) \d+(?: of \d+)?( · ridge \d+)?<\/span>/g, "<span>$1 #$2</span>")

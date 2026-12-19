@@ -105,8 +105,10 @@ await test("SSR (S2): row/ridge, the timer card with Start, Log sitting and the 
 });
 await test("SSR: blanket shows bands, next rows and separate border count", () => {
     const html = render(blanket);
-    for (const word of ["Tree 2", "Waffle 3", "Row 59", "Round 1"])
+    // Fix round 1: Next rows shows the section's own number ("Row 7" of Tree 2), not the raw label "Row 59".
+    for (const word of ["Tree 2", "Waffle 3", "Row 7", "Round 1"])
         assert.ok(html.includes(word));
+    assert.ok(!/Row 5\d/.test(html.match(/<ol class="craft-next">[\s\S]*?<\/ol>/)?.[0] ?? "Row 59"), "Next rows has no second number");
 });
 await test("SSR: empty craft project renders a useful empty state", () => {
     assert.match(render(input()), /This project has no craft parts yet/);
