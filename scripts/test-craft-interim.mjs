@@ -131,6 +131,49 @@ await test("One numbering (Astra): the Round done button, upcoming rows and the 
     assert.match(html, new RegExp(`<small>round ${n} → ${next[0]}</small>`));
   }
 });
+/** The "Next rows" list on the inside screen: each row's displayed number, its section prefix and its words. */
+const nextList = (html) => {
+  const list = html.match(/<ol class="craft-next">([\s\S]*?)<\/ol>/)?.[1] ?? "";
+  return [...list.matchAll(/<li(?: class="([^"]*)")?>([\s\S]*?)<\/li>/g)].filter((x) => !/craft-next-check/.test(x[1] ?? "")).map((x) => {
+    const span = x[2].match(/^<span>(?:([^<]*?) · )?(?:round|row) (\d+)<\/span><p>([^<]*)<\/p>$/i);
+    if (span) return { n: Number(span[2]), section: span[1] ?? null, words: span[3] };
+    // The old list: the row's raw words, whose leading "Rnd N" is the only number it shows.
+    const raw = x[2].match(/^(?:Row|Rnd|Round)\s+(\d+)/i);
+    return { n: raw ? Number(raw[1]) : null, section: null, words: x[2], raw: true };
+  });
+};
+await test("One numbering, whole counter screen (fix round 1): Next rows shows the section's own number and words, never the raw label, beside the Now card", () => {
+  const gone = (data) => { // Mark reached on the hand: rounds 16–21 removed, the Check ticked.
+    data.items = data.items.filter((item) => !(item.craft_row >= 43 && item.craft_row <= 48));
+    data.plain_items[0].is_done = true;
+    return data;
+  };
+  const cases = [
+    ["damaged straight piece after Mark reached (labels Rnd 50–55, section 1–6)", gone(mitten()), { n: 1, of: 6, next: [1, 2, 3, 4, 5], label: false }],
+    ["damaged straight piece, a round done before it", mitten({ handTicked: 16 }), { n: 17, of: 21, next: [17, 18, 19, 20, 21], label: false }],
+    ["straight piece whose labels run on (Rnd 33 for section round 16)", (() => { const d = mitten(); for (const item of d.items) if (item.craft_row >= 28 && item.craft_row <= 48) item.text = item.text.replace(/Rnd \d+/, `Rnd ${item.craft_row - 10}`); return d; })(), { n: 16, of: 21, next: [16, 17, 18, 19, 20], label: false }],
+    ["'label' piece", labelled(), { n: 20, of: 45, next: [20, 21, 22, 23, 24], label: true }],
+    ["'label' piece after a round done", labelled(3), { n: 21, of: 45, next: [21, 22, 23, 24, 25], label: true }],
+    ["after Undo (the stretch is back)", mitten(), { n: 16, of: 21, next: [16, 17, 18, 19, 20], label: false }],
+  ];
+  for (const [name, data, e] of cases) {
+    const html = render(buildCraftView(data));
+    assert.deepEqual(big(html), [e.n, e.of], `${name}: Now card`);
+    const list = nextList(html);
+    assert.deepEqual(list.map((x) => x.n), e.next, `${name}: Next rows numbers`);
+    assert.equal(list.some((x) => x.raw), false, `${name}: Next rows is not the raw words`);
+    for (const x of list) {
+      const lead = x.words.match(/^(?:Row|Rnd|Round)\s+(\d+)/i)?.[1];
+      if (e.label) assert.equal(Number(lead), x.n, `${name}: a 'label' row's words carry the pattern number it shows`);
+      else assert.equal(lead, undefined, `${name}: no second number in "${x.words}"`);
+    }
+    assert.equal(new Set(list.filter((x) => x.section !== null).map((x) => x.section)).size <= 1, true, `${name}: other sections are named`);
+  }
+  // Across a section the row names its section, as the upcoming list does; the <ol> draws no marker of its own.
+  const html = render(buildCraftView(mitten({ handTicked: 19 })));
+  assert.deepEqual(nextList(html).map((x) => [x.section, x.n]), [[null, 20], [null, 21], ["Top decreases", 1], ["Top decreases", 2], ["Top decreases", 3]]);
+  assert.match(readFileSync(fileURLToPath(new URL("../src/components/craft/craft-clay.css", import.meta.url)), "utf8"), /\.craft-inside \.craft-next \{[^}]*list-style: none/, "the <ol> has no second, different number");
+});
 await test("Mark reached texts (Clay): toast \"Hand reached at 15 rounds\", preview lines, partway line, refusals and Undo refusals", () => {
   assert.equal(K.reachedText(reachPlan), "Hand reached at 15 rounds");
   assert.deepEqual(K.reachPreviewLines(reachPlan, "Top decreases"), [

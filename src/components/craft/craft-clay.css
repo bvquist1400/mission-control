@@ -25,3 +25,10 @@
 .craft-clay-primary { display: inline-flex; align-items: center; justify-content: center; min-height: 52px; padding: 0 18px; border: 0; border-radius: 10px; background: var(--clay-accent); color: var(--clay-paper); font-size: 17px; font-weight: 650; cursor: pointer; }
 .craft-clay-note { margin: 8px 0 12px; padding: 10px 12px; background: var(--clay-paper); color: var(--clay-accent); border-radius: 10px; font-size: 14px; line-height: 1.45; }
 .craft-clay-refusal { margin: 10px 0; padding: 12px 14px; background: var(--clay-active); color: var(--clay-accent); border-radius: 12px; font-size: 15px; font-weight: 600; line-height: 1.4; }
+/* Next rows (fix round 1): the same line as the Now card's upcoming rows, the section's own number then the words, and no
+ * <ol> marker of its own: a second, different number for the same row is what 083 removes. */
+.craft-inside .craft-next { list-style: none; padding-left: 0; }
+.craft-inside .craft-next li.craft-next-row { display: grid; grid-template-columns: minmax(64px, max-content) minmax(0, 1fr); gap: 8px; }
+.craft-inside .craft-next li.craft-next-row > span { font-family: var(--font-plex-mono); font-size: 12px; font-weight: 600; line-height: 1.7; letter-spacing: .04em; text-transform: uppercase; overflow-wrap: anywhere; }
+.craft-inside .craft-next li.craft-next-row > p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.craft-inside .craft-next li.craft-next-check { margin-left: 0; }
