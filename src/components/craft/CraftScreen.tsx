@@ -6,7 +6,8 @@ import { Button, buttonClasses } from "@/components/ui/Button";
 import { CraftProjectSwitcher } from "@/components/craft/CraftProjectSwitcher";
 import { CraftScreenMenu, hiddenPartsText } from "@/components/craft/CraftScreenMenu";
 import {
-  AddRowsSheet, BandCloseSheet, ChangeTotalSheet, CheckFirstSheet, EarlierSteps, FixCountSheet, LogSittingSheet, NewDaySheet, NoteSheet, PartsList, PartsSheet, TimerConflictSheet, TimerFixSheet, UndoRowsSheet,
+  AddRowsSheet, BandCloseSheet, ChangeTotalSheet, CheckFirstSheet, CounterUndoSheet, EarlierSteps, FixCountSheet, LogSittingSheet, MarkReachedSheet, NewDaySheet, NoteSheet, PartsList, PartsSheet,
+  RelabelSheet, TimerConflictSheet, TimerFixSheet, UndoRowsSheet,
   type BandCheck, type OtherTimer, type Send, type SendReply,
 } from "@/components/craft/CraftSheets";
 import { useWakeLock } from "@/components/craft/useWakeLock";
@@ -20,10 +21,12 @@ import { linkForPart, type RavelryState } from "@/lib/ravelry/types";
 import { GearSheet, type GearFocus } from "@/components/craft/CraftGear";
 import { percentFor } from "@/lib/ravelry/progress";
 import { watchFootWhenTwoColumn, watchTwoColumn } from "@/lib/craft/layout";
+import { measureWords, reachRefusalText, reachedText, type ReachPlan } from "@/lib/craft/counter";
 import "./craft.css";
+import "./craft-clay.css";
 
 type Screen = CraftView & { projects?: CraftProjectOption[]; ravelry?: RavelryState | null };
-type SheetName = "log" | "log-then-start" | "undo" | "fix" | "total" | "note" | "timer" | "new-day" | "parts" | "check-first" | "pace" | "add-rows";
+type SheetName = "log" | "log-then-start" | "undo" | "fix" | "total" | "note" | "timer" | "new-day" | "parts" | "check-first" | "pace" | "add-rows" | "reach" | "undo-reached" | "undo-relabel" | "relabel";
 interface Failure { text: string; retry: (() => void) | null }
 type Act = (label: string, kind: Parameters<Send>[0], body: Record<string, unknown>, onOk?: (reply: SendReply) => void, onNotOk?: (reply: SendReply) => boolean, method?: "POST" | "DELETE") => Promise<SendReply>;
 
@@ -41,7 +44,10 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   const [tick, setTick] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const [toast, setToast] = useState<{ row: number; partId: string; word: string; undo: ReturnType<typeof toastUndo>; id: number } | null>(null);
+  const [toast, setToast] = useState<{ row: number; n: number; partId: string; word: string; undo: ReturnType<typeof toastUndo>; id: number } | null>(null);
+  // 083: Mark reached's toast ("Hand reached at 15 rounds" · Undo) and the preview it showed.
+  const [reachToast, setReachToast] = useState<{ text: string; changeId: string; id: number } | null>(null);
+  const [reachPlan, setReachPlan] = useState<ReachPlan | null>(null);
   const [undoTo, setUndoTo] = useState<number | undefined>(undefined);
   const [undoMode, setUndoMode] = useState<"undo" | "rip">("undo");
   // S3 F3: what the server actually saved (or ripped back), shown once the sheet closes.
@@ -154,6 +160,11 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   const afterLast = view.after_last_checks ?? [];
   const totalPart = view.parts.find((entry) => entry.id === (totalPartId ?? part?.id)) ?? null;
   const nextRow = part && !part.finished ? nextExistingRow(view.row_states, part.current_row, part.total_rows) : null;
+  // 083 (rule 4): one numbering everywhere: the section's own number for the current row, the next row and the toast.
+  const numberOf = (row: number) => view.row_numbers?.[row]?.n ?? row;
+  const section = part?.section ?? null;
+  const nextNo = nextRow !== null ? view.row_numbers?.[nextRow] : undefined;
+  const nextLabel = nextRow === null ? null : `${nextNo && section && nextNo.section !== section.name ? `${nextNo.section} ` : ""}${numberOf(nextRow)}`;
   const timer = view.timer;
   const nowMs = tick === null ? Date.parse(view.server_now) : tick + offset;
   const elapsed = timer ? (tick === null ? timer.elapsed_seconds : timerElapsedAt(timer, nowMs)) : 0;
@@ -231,7 +242,8 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
       setSaved(null);
       const id = Date.now();
       // FR1 (Fable F2): Undo unticks only the row it names; rows after it already ticked → "Undo rows…" instead.
-      setToast({ row, partId, word, undo: toastUndo(before, total, row, result?.current_row ?? row + 1), id });
+      setReachToast(null);
+      setToast({ row, n: numberOf(row), partId, word, undo: toastUndo(before, total, row, result?.current_row ?? row + 1), id });
       toastTimer.current = setTimeout(() => setToast((t) => (t?.id === id ? null : t)), UNDO_TOAST_MS);
       if (result?.needs_check) setCheck(result.needs_check);
     });
@@ -242,6 +254,34 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
     setToast(null);
     if (t.undo.kind === "sheet") { openUndo("undo", t.undo.to); return; }
     void act("undo", "row", { part_id: t.partId, ...t.undo.body });
+  }
+  // 083: Mark reached reads a fresh preview first; what it shows is exactly what the commit may change.
+  async function openReach() {
+    if (!part) return;
+    setBusy("reach-preview"); setFailure(null);
+    const reply = await send("reach", { action: "preview", part_id: part.id });
+    setBusy(null);
+    const plan = reply.body?.result as ReachPlan | undefined;
+    if (!reply.ok || !plan) { setFailure({ text: reply.error ?? "Not loaded. Try again.", retry: null }); return; }
+    if (!plan.offered) { setFailure({ text: reachRefusalText(plan), retry: null }); void refresh(); return; }
+    setReachPlan(plan); setSheet("reach");
+  }
+  function onReached(reply: SendReply, plan: ReachPlan) {
+    setSheet(null);
+    const result = reply.body?.result as { change_id?: string; partway?: boolean } | undefined;
+    if (!result?.change_id) return;
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast(null); setSaved(null);
+    const id = Date.now();
+    const kept = plan.partway && plan.current ? ` ${plan.row_word === "round" ? "Round" : "Row"} ${plan.current.n} is partway through a sitting, so it stays.` : "";
+    setReachToast({ text: `${reachedText(plan)}.${kept}`, changeId: result.change_id, id });
+    toastTimer.current = setTimeout(() => setReachToast((t) => (t?.id === id ? null : t)), UNDO_TOAST_MS);
+  }
+  function undoReach() {
+    if (!reachToast) return;
+    const t = reachToast;
+    setReachToast(null);
+    void act("reach-undo", "reach", { action: "undo", change_id: t.changeId });
   }
   const timerBody = (action: string, extra: Record<string, unknown> = {}) => ({ action, ...(part ? { part_id: part.id } : {}), ...(timer ? { expected_version: timer.version } : {}), ...extra });
   const onTimerRefusal = (reply: SendReply) => {
@@ -274,6 +314,9 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
           actions={part ? [
             { label: `Undo ${word}s…`, onSelect: () => openUndo("undo") }, { label: "Fix count…", onSelect: () => setSheet("fix") },
             { label: "Ripped back…", onSelect: () => openUndo("rip") },
+            ...(view.counter_undo?.reached ? [{ label: "Undo Mark reached…", onSelect: () => setSheet("undo-reached") }] : []),
+            { label: `Check ${word} labels…`, onSelect: () => setSheet("relabel") },
+            ...(view.counter_undo?.relabel ? [{ label: "Undo label fix…", onSelect: () => setSheet("undo-relabel") }] : []),
             { label: `Change total ${word}s…`, onSelect: () => openTotal(null) }, { label: "Parts…", onSelect: () => setSheet("parts") }, { label: "Add a note…", onSelect: () => setSheet("note") },
             ...ravelryMenu,
           ] : view.parts.length ? [{ label: "Parts…", onSelect: () => setSheet("parts") }, ...ravelryMenu] : ravelryMenu.length ? ravelryMenu : undefined} />
@@ -314,13 +357,22 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
                 </>
               ) : (
                 <>
-                  <div className="craft-pf-hd"><span className="craft-pf-lab">{part.quarter > 0 ? "Finish" : "Now"} · {part.row_word}</span><span className="craft-pf-num">{part.current_row}</span><span className="craft-pf-of">of {part.total_rows}{part.ridge !== null && <span className="craft-pf-ridge"> · ridge {part.ridge}</span>}</span></div>
-                  <p className="craft-pf-band"><strong>{view.current_segment?.name ?? "No band for this row"}</strong> · {part.done_rows} of {part.row_count} {part.row_word}s ticked</p>
+                  <div className="craft-pf-hd"><span className="craft-pf-lab">{part.quarter > 0 ? "Finish" : "Now"} · {part.row_word}</span><span className="craft-pf-num">{section?.n ?? part.current_row}</span><span className="craft-pf-of">of {section?.of ?? part.total_rows}{part.ridge !== null && <span className="craft-pf-ridge"> · ridge {part.ridge}</span>}</span></div>
+                  <p className="craft-pf-band"><strong>{section?.name || view.current_segment?.name || "No band for this row"}</strong> · {part.done_rows} of {part.row_count} {part.row_word}s ticked</p>
                   {part.quarter > 0 && <p className="craft-quarter">{["", "¼", "½", "¾"][part.quarter]} of this {part.row_word} done</p>}
-                  <p className="craft-pf-now">{nowRow?.text ?? part.row_label}</p>
-                  {rowNotes.length > 0 && <ul className="craft-pf-notes" aria-label={`Notes on ${word} ${part.current_row}`}>{rowNotes.map((note) => <li key={note.id}>{note.text}</li>)}</ul>}
+                  <p className="craft-pf-now">{nowRow?.words || nowRow?.text || part.row_label}</p>
+                  {view.reach?.check && (
+                    <div className="craft-cue" role="group" aria-label="Measuring step">
+                      <svg aria-hidden="true" viewBox="0 0 24 24" className="craft-cue-i"><path d="M2 15 15 2l7 7L9 22zM6 11l3 3m0-6 2 2m1-5 3 3" /></svg>
+                      <p><b>Measure</b><span>{capitalFirst(measureWords(view.reach.check.text))}</span></p>
+                      <button type="button" className="craft-cue-btn" onClick={() => { void openReach(); }} disabled={busy !== null} aria-busy={busy === "reach-preview" || undefined}>
+                        <svg aria-hidden="true" viewBox="0 0 24 24" className="craft-cue-i craft-cue-check"><path d="M5 12l4 4 10-10" /></svg>Mark reached
+                      </button>
+                    </div>
+                  )}
+                  {rowNotes.length > 0 && <ul className="craft-pf-notes" aria-label={`Notes on ${word} ${section?.n ?? part.current_row}`}>{rowNotes.map((note) => <li key={note.id}>{note.text}</li>)}</ul>}
                   {upcoming.length > 0 && <ol className="craft-pf-then" aria-label={`Upcoming ${part.row_word}s`}>{upcoming.map((entry) => entry.kind === "row"
-                    ? <li key={entry.id}><span>{part.row_word} {entry.row}</span><p>{entry.text}</p></li>
+                    ? <li key={entry.id}><span>{entry.section && section && entry.section !== section.name ? `${entry.section} · ` : ""}{part.row_word} {entry.n ?? entry.row}</span><p>{entry.words || entry.text}</p></li>
                     : <li key={`check-${entry.check.id}`} className="craft-then-check"><span>check</span><p>{checkBeforeText(entry.check)} {entry.check.text}</p></li>)}</ol>}
                 </>
               )}
@@ -348,8 +400,14 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
               )}
               {toast && (
                 <div className="craft-toast" role="status">
-                  <span>{toast.word === "round" ? "Round" : "Row"} {toast.row} done</span>
-                  <button type="button" onClick={undoToast} aria-label={toast.undo.kind === "sheet" ? `Undo: choose which ${toast.word}s` : `Undo ${toast.word} ${toast.row}`}>{toast.undo.kind === "sheet" ? "Undo…" : "Undo"}</button>
+                  <span>{toast.word === "round" ? "Round" : "Row"} {toast.n} done</span>
+                  <button type="button" onClick={undoToast} aria-label={toast.undo.kind === "sheet" ? `Undo: choose which ${toast.word}s` : `Undo ${toast.word} ${toast.n}`}>{toast.undo.kind === "sheet" ? "Undo…" : "Undo"}</button>
+                </div>
+              )}
+              {reachToast && (
+                <div className="craft-toast craft-reach-toast" role="status">
+                  <span>{reachToast.text}</span>
+                  <button type="button" onClick={undoReach} aria-label="Undo Mark reached">Undo</button>
                 </div>
               )}
               <div className="craft-timer" data-state={timer ? (timer.running ? "running" : "paused") : "idle"}>
@@ -384,7 +442,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
                   <Button variant="secondary" size="lg" className="craft-log" onClick={() => setSheet("log")} disabled={busy !== null}>Log sitting</Button>
                   <button type="button" className="craft-done" onClick={rowDone} disabled={busy !== null || part.finished} aria-busy={busy === "row" || undefined}>
                     <span>✓ {Word} done</span>
-                    <small>{part.finished ? "all ticked" : `${word} ${part.current_row}${nextRow ? ` → ${nextRow}` : " (last)"}`}</small>
+                    <small>{part.finished ? "all ticked" : `${word} ${section?.n ?? part.current_row}${nextLabel ? ` → ${nextLabel}` : " (last)"}`}</small>
                   </button>
                 </div>
               )}
@@ -424,8 +482,8 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
               </div>
             )}
           </section>
-          <section><h2>Bands</h2>{view.segments.length ? <><div className="craft-strip" aria-label="Band progress">{view.segments.map((segment) => <span key={segment.id} data-state={segment.state} title={`${segment.name}: ${segment.from_row}–${segment.to_row}, ${segment.state}`} style={{ flexGrow: segment.to_row - segment.from_row + 1 }} />)}</div><ol className="craft-bands">{view.segments.map((segment) => <li key={segment.id} data-state={segment.state} aria-current={segment.state === "current" ? "step" : undefined}><span>{segment.state === "done" ? "✓ " : ""}{segment.name}</span><span>{part?.row_word}s {segment.from_row}–{segment.to_row}<small>{segment.state}</small></span></li>)}</ol></> : <p>No bands yet.</p>}
-            {view.next_segment && <div className="craft-peek"><p className="craft-eyebrow">Coming up</p><h3>{view.next_segment.name}</h3><p>{part?.row_word}s {view.next_segment.from_row}–{view.next_segment.to_row}</p></div>}
+          <section><h2>Bands</h2>{view.segments.length ? <><div className="craft-strip" aria-label="Band progress">{view.segments.map((segment) => <span key={segment.id} data-state={segment.state} title={`${segment.name}: ${segment.from_n ?? segment.from_row}–${segment.to_n ?? segment.to_row}, ${segment.state}`} style={{ flexGrow: segment.to_row - segment.from_row + 1 }} />)}</div><ol className="craft-bands">{view.segments.map((segment) => <li key={segment.id} data-state={segment.state} aria-current={segment.state === "current" ? "step" : undefined}><span>{segment.state === "done" ? "✓ " : ""}{segment.name}</span><span>{part?.row_word}s {segment.from_n ?? segment.from_row}–{segment.to_n ?? segment.to_row}<small>{segment.state}</small></span></li>)}</ol></> : <p>No bands yet.</p>}
+            {view.next_segment && <div className="craft-peek"><p className="craft-eyebrow">Coming up</p><h3>{view.next_segment.name}</h3><p>{part?.row_word}s {view.next_segment.from_n ?? view.next_segment.from_row}–{view.next_segment.to_n ?? view.next_segment.to_row}</p></div>}
           </section>
           <section><h2>Next rows</h2>{nextEntries.length ? <ol className="craft-next">{nextEntries.map((entry) => entry.kind === "row" ? <li key={entry.id}>{entry.text}</li>
             : <li key={`check-${entry.check.id}`} className="craft-next-check">{checkBeforeText(entry.check)} {entry.check.text}</li>)}</ol> : <p>No unticked rows.</p>}</section>
@@ -444,6 +502,14 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
       {sheet === "pace" && estimate && <CraftPaceSheet estimate={estimate} projectId={projectId} onClose={() => setSheet(null)} reload={paceKey} onAddRows={addRows} />}
       {part && sheet === "add-rows" && <AddRowsSheet open onClose={() => setSheet(null)} view={view} part={part} send={send} sittings={noRowSittings} sittingParts={estimate?.sitting_parts}
         onSaved={(reply, target) => { setSheet(null); confirm(sittingRowsAddedText(target.word, (reply.body?.result ?? {}) as Parameters<typeof sittingRowsAddedText>[1], target.parts > 1 ? target.name : null)); }} />}
+      {part && sheet === "reach" && reachPlan && <MarkReachedSheet plan={reachPlan} send={send} onClose={() => setSheet(null)} onReached={onReached}
+        nextSection={view.next_segment?.name ?? null} />}
+      {sheet === "undo-reached" && view.counter_undo?.reached && <CounterUndoSheet change={view.counter_undo.reached} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
+        onDone={() => { setSheet(null); confirm("Mark reached undone. The removed rounds are back and the step is unticked.".replace("rounds", `${word}s`)); }} />}
+      {sheet === "undo-relabel" && view.counter_undo?.relabel && <CounterUndoSheet change={view.counter_undo.relabel} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
+        onDone={() => { setSheet(null); confirm("Label fix undone. The old labels are back."); }} />}
+      {sheet === "relabel" && <RelabelSheet projectId={projectId} word={word === "round" ? "round" : "row"} partCount={view.parts.length} send={send} onClose={() => setSheet(null)}
+        onFixed={(reply) => { setSheet(null); const n = Number((reply.body?.result as { changed?: number } | undefined)?.changed ?? 0); confirm(`${n} ${n === 1 ? "label" : "labels"} fixed. Undo label fix… is in the ⋯ menu.`); }} />}
       {sheet === "check-first" && <CheckFirstSheet checks={dueChecks} onClose={() => setSheet(null)} onYes={checksThenRow} onNotYet={() => { setSheet(null); rowDoneNow(); }} />}
       {sheet === "note" && <NoteSheet open onClose={() => setSheet(null)} part={part} send={send} />}
       {sheet === "timer" && <TimerFixSheet open onClose={() => setSheet(null)} view={view} send={send} />}
@@ -476,6 +542,8 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
     </main>
   );
 }
+
+const capitalFirst = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** A sitting's rows on the screen, as S2 wrote them ("Blanket: row 61 · Blanket: row 62"), plus S3's "Blanket: part of row 63". */
 function sittingRowsText(sitting: CraftView["recent_sittings"][number]): string {

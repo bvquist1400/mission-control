@@ -30,6 +30,16 @@
   --rule-2: light-dark(rgba(47, 53, 32, 0.12), rgba(236, 234, 223, 0.11));
   --on-ink: light-dark(#f6f7f0, #171a10);
 
+  /* Clay (Craft counter, 083 interim fix: mock-craft-v3-clay). Accent on paper, the active section's wash, the
+     button base, outline, soft ink, focus ring. */
+  --clay-accent: light-dark(#98462d, #ffb591);
+  --clay-paper: light-dark(#f7f2eb, #271d19);
+  --clay-active: light-dark(#f9e8dd, #50362b);
+  --clay-base: light-dark(#fffdf9, #342722);
+  --clay-outline: light-dark(#dabcae, #765747);
+  --clay-soft: light-dark(#796056, #d5b8a9);
+  --clay-focus: light-dark(#b55f40, #e39b76);
+
   /* Brand olive: primary buttons, today, selection, ticks. */
   --brand: light-dark(#4e5a27, #a9bc6a);
   --brand-ink: light-dark(#f4f5ea, #171a10);

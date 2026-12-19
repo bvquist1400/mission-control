@@ -18,10 +18,11 @@ import {
   newIdempotencyKey, partwayDefault, partwayRow, quarterText, retakeLogForm, rowFromRidgesDone, rowsText, setTotalPlan, setTotalRefusalText, sheetChangeText,
   sheetFactsOf, sittingCountText, sittingPlan, sittingSummary, timerMinutes, undoChoices, wordTitle, type LogForm, type RowWord, type SheetFacts,
   addRowsBody, addRowsDefaultPart, addRowsDefaults, addRowsPlan, addRowsRefusal, addRowsSummary, addRowsTarget, sittingChoiceText, type SittingChoice,
-  estRange, lowerRefusal, raiseDefaults, raiseSummary, renumberText, rowLabelOf, runsText, takeBackPlan, takeBackRowsText, totalForLastEst,
+  raiseDefaults, raiseSummary, rowLabelOf,
 } from "@/lib/craft/actions";
+import { measureWords, reachPreviewLines, relabelPreviewLines, undoRefusalText, type ReachPlan, type RelabelPlan } from "@/lib/craft/counter";
 
-export type Send = (kind: "row" | "timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
+export type Send = (kind: "row" | "timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows" | "reach" | "relabel", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
 export interface SendReply { ok: boolean; status: number | null; body: Record<string, unknown> | null; error: string | null }
 type Part = NonNullable<CraftView["active_part"]>;
 
@@ -397,18 +398,15 @@ export function BandCloseSheet({ check, onClose, part, send }: { check: BandChec
 
 // ── Change total ───────────────────────────────────────────────────────────
 /**
- * Change total rows/rounds for any part, finished ones too (FR3: from the Parts list as well as the menu). Lowering
- * drops only unticked "(est.)" (or blank) rows and renumbers the rows after them; with "(est.)" rows the sheet can
- * set "Last (est.) round needed" and the total follows. FR4: it always opens on the part's own total (no change; Save
- * waits for one). Raising never prefills: the text starts empty and Save waits for text or a deliberate "Same as
- * round N"; the work type starts on the last non-(est.) row's; with a step right after the last row it asks whether
- * the new rows go before or after it. Lowering can take back the last rows whatever their text (rows a raise added by
- * mistake) only after naming them and asking a second time. FR5: only rows a raise added (never a set-up pattern row
- * or an "(est.)" row); a lowering that can't be saved names the real blocker and offers the total it can reach.
+ * Change total rows/rounds for any part, finished ones too (FR3: from the Parts list as well as the menu). 083 (rule 5):
+ * raise only. The field starts and stops at the part's own total; lowering moved to Mark reached, which removes the
+ * stretch it previews and can be undone. Raising never prefills: the text starts empty and Save waits for text or a
+ * deliberate "Same as round N"; the work type starts on the last non-(est.) row's; with a step right after the last row
+ * it asks whether the new rows go before or after it.
  */
 export function ChangeTotalSheet({ open, onClose, view: live, part: livePart, send, initial }: { open: boolean; onClose: () => void; view: CraftView; part: CraftView["parts"][number]; send: Send;
-  /** A starting state (screenshots and tests): total, text, work type, where raised rows go, the take-back question open, the mode. */
-  initial?: { total?: number; text?: string; type?: string; place?: "after_row" | "after_steps"; takeBack?: boolean; mode?: "est" | "total"; lastEst?: number } }) {
+  /** A starting state (screenshots and tests): total, text, work type, where raised rows go. */
+  initial?: { total?: number; text?: string; type?: string; place?: "after_row" | "after_steps" } }) {
   const [snap, setSnap] = useState(() => ({ view: live, part: livePart }));
   const { view, part } = snap;
   const word = part.row_word as RowWord;
@@ -418,48 +416,34 @@ export function ChangeTotalSheet({ open, onClose, view: live, part: livePart, se
   const rows = useMemo(() => partRowsOf(view, part.id), [view, part.id]);
   const label = rowLabelOf(rows, word);
   const last = rows.length ? rows[rows.length - 1] : null;
-  const est = estRange(rows, part.total_rows);
   const defaults = raiseDefaults(rows);
   const steps = useMemo(() => trailingStepsOf(view, part.id), [view, part.id]);
-  const [mode, setMode] = useState<"est" | "total">(est && initial?.mode === "est" ? "est" : "total");
-  const [value, setValue] = useState<number | null>(initial?.total ?? part.total_rows);
-  const [lastEst, setLastEst] = useState<{ value: number | null; touched: boolean }>({ value: initial?.lastEst ?? est?.max ?? null, touched: initial?.lastEst !== undefined });
+  const [value, setValue] = useState<number | null>(initial?.total !== undefined ? Math.max(initial.total, part.total_rows) : part.total_rows);
   const [text, setText] = useState<{ value: string; same: boolean }>({ value: initial?.text ?? "", same: false });
   const [type, setType] = useState(initial?.type ?? defaults.type ?? "");
   const [place, setPlace] = useState<"after_row" | "after_steps" | null>(initial?.place ?? null);
-  const [asked, setAsked] = useState<number | null>(initial?.takeBack ? initial.total ?? null : null);
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
-  // FR4 (Fable 4): no change until something is changed (the "(est.)" stepper counts once it is used).
-  const target = mode === "est" && est ? (lastEst.touched && lastEst.value !== null ? totalForLastEst(rows, part.total_rows, lastEst.value) : part.total_rows) : value;
-  const plan = target === null ? null : setTotalPlan(rows, part.total_rows, target);
-  const takeBack = target === null ? null : takeBackPlan(rows, part.total_rows, target);
-  const asking = asked !== null && asked === target && takeBack?.kind === "remove";
-  // FR5: a lowering that can't be saved names the real blocker and offers the total it can reach ("Use total 27").
-  const refusal = target === null || plan?.kind !== "refused" ? null : lowerRefusal(word, rows, part.total_rows, target);
+  const plan = value === null ? null : setTotalPlan(rows, part.total_rows, value);
   const types = [...new Set([...(view.work_types ?? []), ...(defaults.type ? [defaults.type] : [])])].sort();
   const onScreen = view.active_part?.id === part.id;
   const typed = text.value.trim();
   const textOk = typed !== "" || text.same;
   const placeOk = !steps.length || place !== null;
-  async function save(how: "take_back" | null) {
+  async function save() {
     if (changed) {
       if (!nowPart) { onClose(); return; }
-      setSnap({ view: live, part: nowPart }); setValue(nowPart.total_rows); setAsked(null); setState({ busy: false, error: null }); return;
+      setSnap({ view: live, part: nowPart }); setValue(nowPart.total_rows); setState({ busy: false, error: null }); return;
     }
-    if (!plan) return;
-    if (how === "take_back") { if (takeBack?.kind !== "remove") return; }
-    else if (plan.kind === "add") { if (!textOk || !placeOk) return; }
-    else if (plan.kind !== "remove") return;
+    if (!plan || plan.kind !== "add" || !textOk || !placeOk) return;
     setState({ busy: true, error: null });
-    const reply = await send("total", { part_id: part.id, total: target, expected_total: part.total_rows,
-      ...(plan.kind === "add" ? { text: typed || null, work_type: type || null, ...(steps.length && place ? { how: place } : {}) } : {}),
-      ...(how ? { how } : {}) });
+    const reply = await send("total", { part_id: part.id, total: value, expected_total: part.total_rows,
+      text: typed || null, work_type: type || null, ...(steps.length && place ? { how: place } : {}) });
     if (!reply.ok) { setState({ busy: false, error: reply.error }); return; }
     onClose();
   }
   function submit(event: FormEvent) {
     event.preventDefault();
-    void save(asking ? "take_back" : null);
+    void save();
   }
   // 074: added rows get the part's stitch count, else the last row's units.
   const units = part.stitch_count ?? last?.units ?? null;
@@ -467,20 +451,13 @@ export function ChangeTotalSheet({ open, onClose, view: live, part: livePart, se
     : !textOk ? `Type the pattern text for the new ${word}s${defaults.same ? `, or pick “Same as ${word} ${defaults.same.row}”` : ""}.`
     : !placeOk ? `Pick where the new ${word}s go: before or after ${steps.length === 1 ? "the step" : "the steps"} after ${label} ${last?.row}.`
     : raiseSummary({ label, add: plan.add, lastRow: last?.row ?? null, text: typed, type, units, onScreen, steps, place });
-  const canSave = Boolean(plan && (plan.kind === "remove" || (plan.kind === "add" && textOk && placeOk)));
+  const canSave = Boolean(plan && plan.kind === "add" && textOk && placeOk);
   return (
     <Sheet open={open} onClose={onClose} title={`Change total ${word}s`}>
       <form onSubmit={submit} className="craft-total-form">
-        <p className="craft-sheet-sub">{part.name}: {part.total_rows} {word}s now{part.finished ? ", all ticked" : `, on ${word} ${part.current_row}`}. Only unticked (est.) {word}s can be dropped; the {word}s after them move up to close the gap.</p>
-        {est && (
-          <div className="craft-toggle craft-total-mode" role="group" aria-label="Set by">
-            <Button type="button" variant="toggle" size="sm" active={mode === "total"} onClick={() => setMode("total")}>Total {word}s</Button>
-            <Button type="button" variant="toggle" size="sm" active={mode === "est"} onClick={() => setMode("est")}>Last (est.) {word} needed</Button>
-          </div>
-        )}
-        {mode === "est" && est
-          ? <Stepper id="craft-total-est" label={`Last (est.) ${word} needed`} hint={target !== null ? `total ${target}` : undefined} min={est.min} max={est.max} value={lastEst.value} onChange={(v) => setLastEst({ value: v, touched: true })} />
-          : <Stepper id="craft-total" label={`Total ${word}s`} min={1} max={CRAFT_MAX_ROWS} value={value} onChange={setValue} />}
+        <p className="craft-sheet-sub">{part.name}: {part.total_rows} {word}s now{part.finished ? ", all ticked" : ""}. Change total adds {word}s at the end.</p>
+        <p className="craft-clay-note">Finished a stretch early? Use <strong>Mark reached</strong> on its measuring step. It removes only the {word}s you never knitted, and you can undo it.</p>
+        <Stepper id="craft-total" label={`Total ${word}s`} min={part.total_rows} max={CRAFT_MAX_ROWS} value={value} onChange={setValue} />
         {plan?.kind === "add" && (
           <>
             {/* FR5 (Opus 3-4, Sol 3): where the new rows go comes first, right under the total, so it is in view above the sticky foot at 360 px. */}
@@ -512,35 +489,131 @@ export function ChangeTotalSheet({ open, onClose, view: live, part: livePart, se
             </div>
           </>
         )}
-        {asking && takeBack?.kind === "remove" ? (
-          <div className="craft-sheet-foot craft-take-back" role="group" aria-label="Take back">
-            {changed && <p className="craft-sheet-warn craft-sheet-changed" role="status">{changed}</p>}
-            <p className="craft-check-q">Also remove {takeBackRowsText(word, rows, takeBack.remove)}?</p>
-            <p className="craft-sheet-sub">A raise added them; they are unticked and in no sitting. Their pattern text goes with them. New total {takeBack.total}.</p>
-            <ErrorLine text={state.error} />
-            <div className="craft-sheet-actions">
-              <Button type="button" variant="secondary" size="lg" onClick={() => setAsked(null)} disabled={state.busy}>Keep them</Button>
-              <Button type="submit" variant="danger" size="lg" disabled={state.busy} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : changed ? CHANGED_LABEL : "Yes, remove them"}</Button>
-            </div>
-          </div>
-        ) : (
-          <>
-            {refusal?.suggest !== null && refusal?.suggest !== undefined && (
-              <p className="craft-take-back-offer">
-                <Button type="button" variant="ghost" size="sm" onClick={() => { const n = refusal.suggest as number; setMode("total"); setValue(n); }}>Use total {refusal.suggest}</Button>
-              </p>
-            )}
-            {takeBack?.kind === "remove" && (
-              <p className="craft-take-back-offer">
-                <Button type="button" variant="ghost" size="sm" onClick={() => setAsked(target)}>Remove the last {takeBack.remove.length === 1 ? word : `${takeBack.remove.length} ${word}s`} instead ({label} {runsText(takeBack.remove)})…</Button>
-              </p>
-            )}
-            <Foot changed={changed} error={state.error} summaryWarn={plan?.kind === "refused"}
-              summary={!plan ? "Type a number." : plan.kind === "same" ? "Same as now." : plan.kind === "add" ? addLine
-                : plan.kind === "remove" ? renumberText(word, rows, plan) : refusal?.text ?? setTotalRefusalText(word, plan)}
-              busy={state.busy} onCancel={onClose} saveLabel={changed ? CHANGED_LABEL : "Save total"} disabled={!changed && !canSave} />
-          </>
-        )}
+        <Foot changed={changed} error={state.error} summaryWarn={plan?.kind === "refused"}
+          summary={!plan ? "Type a number." : plan.kind === "same" ? `Same as now. Raise the total to add ${word}s.` : plan.kind === "add" ? addLine : setTotalRefusalText(word, plan)}
+          busy={state.busy} onCancel={onClose} saveLabel={changed ? CHANGED_LABEL : "Save total"} disabled={!changed && !canSave} />
+      </form>
+    </Sheet>
+  );
+}
+
+// ── Mark reached (083, rules 2 and 3) ──────────────────────────────────────
+/**
+ * The exact preview of Mark reached (Clay's words): what is reached, exactly which rounds go, the step it ticks, the
+ * partway round it keeps, notes on removed rounds, and what is unchanged. "Mark reached" sends the preview's
+ * fingerprint; the server refuses the whole change when anything differs (a stale screen), naming why.
+ */
+export function MarkReachedSheet({ plan: initialPlan, nextSection, send, onClose, onReached }: {
+  plan: ReachPlan; nextSection: string | null; send: Send; onClose: () => void; onReached: (reply: SendReply, plan: ReachPlan) => void;
+}) {
+  const [plan] = useState(initialPlan);
+  const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!plan.fingerprint) return;
+    setState({ busy: true, error: null });
+    const reply = await send("reach", { action: "commit", part_id: plan.part_id, fingerprint: plan.fingerprint });
+    if (!reply.ok) { setState({ busy: false, error: reply.error }); return; }
+    onReached(reply, plan);
+  }
+  const lines = reachPreviewLines(plan, nextSection);
+  return (
+    <Sheet open title="Mark reached" onClose={onClose}>
+      <form onSubmit={submit} className="craft-reach-sheet">
+        <p className="craft-reach-head">{lines[0]}</p>
+        <ul className="craft-reach-lines">{lines.slice(1).map((line) => <li key={line}>{line}</li>)}</ul>
+        <ErrorLine text={state.error} />
+        <div className="craft-sheet-actions">
+          <Button type="button" variant="secondary" size="lg" onClick={onClose} disabled={state.busy}>Cancel</Button>
+          <button type="submit" className="craft-clay-primary" disabled={state.busy || Boolean(state.error)} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : "Mark reached"}</button>
+        </div>
+      </form>
+    </Sheet>
+  );
+}
+
+/**
+ * ⋯ → "Undo Mark reached…" / "Undo label fix…" after a reload: reads only the stored change. A refusal ("You've knitted
+ * 2 rounds of Top decreases since. Undo those first.") is shown in the sheet and nothing changes.
+ */
+export function CounterUndoSheet({ change, word, send, onClose, onDone, initialError }: {
+  change: NonNullable<CraftView["counter_undo"]["reached"]>; word: RowWord; send: Send; onClose: () => void; onDone: (reply: SendReply) => void;
+  /** A starting refusal (screenshots and tests). */
+  initialError?: string;
+}) {
+  const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: initialError ?? null });
+  const reached = change.kind === "reached";
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setState({ busy: true, error: null });
+    const reply = await send(reached ? "reach" : "relabel", { action: "undo", change_id: change.id });
+    if (!reply.ok) {
+      const body = reply.body as { reason?: string; result?: Parameters<typeof undoRefusalText>[0] } | null;
+      setState({ busy: false, error: reply.error ?? (body?.result ? undoRefusalText(body.result, word, reached ? "reached" : "relabel") : null) });
+      return;
+    }
+    onDone(reply);
+  }
+  const what = reached
+    ? `Puts back the ${change.count} ${change.count === 1 ? word : `${word}s`} Mark reached removed${change.section_name ? ` from ${change.section_name}` : ""}${change.check_text ? ` and unticks ‘${measureWords(change.check_text)}’` : ""}.`
+    : `Puts back the old words of the ${change.count} ${change.count === 1 ? "label" : "labels"} the label fix changed.`;
+  return (
+    <Sheet open title={reached ? "Undo Mark reached" : "Undo label fix"} onClose={onClose}>
+      <form onSubmit={submit}>
+        <p className="craft-sheet-sub">{what} Nothing else changes.</p>
+        {state.error && <p className="craft-clay-refusal" role="alert">{state.error}</p>}
+        <div className="craft-sheet-actions">
+          <Button type="button" variant="secondary" size="lg" onClick={onClose} disabled={state.busy}>{state.error ? "Close" : "Cancel"}</Button>
+          <button type="submit" className="craft-clay-primary" disabled={state.busy || Boolean(state.error)} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : "Undo"}</button>
+        </div>
+      </form>
+    </Sheet>
+  );
+}
+
+// ── Check round labels… (083, rule 4b) ─────────────────────────────────────
+/**
+ * Lists every label change ("Top decreases: Rnd 50 → Rnd 1 … Rnd 55 → Rnd 6. Nothing else changes."), or says the labels
+ * already match. "Fix labels" sends the preview's fingerprint; a label edited since is refused whole.
+ */
+export function RelabelSheet({ projectId, word, partCount, send, onClose, onFixed, initialPlan }: {
+  projectId: string; word: RowWord; partCount: number; send: Send; onClose: () => void; onFixed: (reply: SendReply) => void;
+  /** A starting preview (screenshots and tests). */
+  initialPlan?: RelabelPlan;
+}) {
+  const [plan, setPlan] = useState<RelabelPlan | null>(initialPlan ?? null);
+  const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: !initialPlan, error: null });
+  useEffect(() => {
+    if (initialPlan) return;
+    let live = true;
+    void send("relabel", { action: "preview" }).then((reply) => {
+      if (!live) return;
+      if (reply.ok && reply.body?.result) { setPlan(reply.body.result as unknown as RelabelPlan); setState({ busy: false, error: null }); }
+      else setState({ busy: false, error: reply.error ?? "The labels couldn't be checked. Try again." });
+    });
+    return () => { live = false; };
+  }, [projectId, send, initialPlan]);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!plan?.changes.length) { onClose(); return; }
+    setState({ busy: true, error: null });
+    const reply = await send("relabel", { action: "commit", fingerprint: plan.fingerprint });
+    if (!reply.ok) { setState({ busy: false, error: reply.error }); return; }
+    onFixed(reply);
+  }
+  const lines = plan ? relabelPreviewLines(plan, word, partCount) : [];
+  const fixes = Boolean(plan?.changes.length);
+  return (
+    <Sheet open title={`Check ${word} labels`} onClose={onClose}>
+      <form onSubmit={submit} className="craft-relabel-sheet">
+        {!plan && state.busy && <p className="craft-sheet-sub">Checking…</p>}
+        {plan && <p className="craft-sheet-sub">{fixes ? `Each label gets its ${word}'s number in its section. Ticks, sittings, notes and counts stay as they are.` : ""}</p>}
+        {lines.length > 0 && <ul className="craft-reach-lines">{lines.map((line) => <li key={line}>{line}</li>)}</ul>}
+        <ErrorLine text={state.error} />
+        <div className="craft-sheet-actions">
+          <Button type="button" variant="secondary" size="lg" onClick={onClose} disabled={state.busy && Boolean(plan)}>{fixes ? "Cancel" : "Close"}</Button>
+          {fixes && <button type="submit" className="craft-clay-primary" disabled={state.busy || Boolean(state.error)} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : "Fix labels"}</button>}
+        </div>
       </form>
     </Sheet>
   );

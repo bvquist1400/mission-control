@@ -1,0 +1,27 @@
+/*
+ * Craft counter interim fix (083): the new and changed elements in Clay's design (mock-craft-v3-clay), never Plum.
+ * Its own file so craft.css (pinned by test-craft-layout: e1f4988's base, then only the Duo block) stays as it was.
+ * The Clay colours are light-dark() tokens in globals.css (--clay-*).
+ */
+/* The measuring step on the Now card: ruler, bold "Measure" and the step's words, the outline "Mark reached" button. */
+.craft-cue { display: flex; align-items: center; gap: 14px; margin-top: 12px; padding: 14px 16px; min-height: 76px; background: var(--clay-active); color: var(--clay-accent); border-radius: 14px; font-size: 15px; }
+.craft-cue p { flex: 1; min-width: 0; }
+.craft-cue b { display: block; font-size: 16px; font-weight: 650; }
+.craft-cue span { display: block; margin-top: 2px; font-size: 14px; text-wrap: pretty; overflow-wrap: anywhere; }
+.craft-cue-i { width: 25px; height: 25px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.craft-cue-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 15px; border: 1px solid color-mix(in srgb, var(--clay-accent) 38%, transparent); border-radius: 9px; background: var(--clay-base); color: var(--clay-accent); font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.craft-cue-btn .craft-cue-check { width: 19px; height: 19px; }
+.craft-cue-btn:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--clay-accent); }
+.craft-cue-btn:focus-visible, .craft-clay-primary:focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
+.craft-cue-btn:disabled, .craft-clay-primary:disabled { opacity: .45; cursor: default; }
+@media (max-width: 420px) { .craft-cue { padding: 12px; gap: 10px; } .craft-cue > .craft-cue-i { display: none; } .craft-cue b { font-size: 15px; } .craft-cue span { font-size: 13px; } .craft-cue-btn { padding: 0 10px; } }
+/* Mark reached's toast, as Clay's announce line: active-section ground, accent words. */
+.craft-toast.craft-reach-toast { background: var(--clay-active); color: var(--clay-accent); border: 1px solid color-mix(in srgb, var(--clay-accent) 30%, transparent); border-radius: 12px; }
+.craft-toast.craft-reach-toast button { border-radius: 9px; }
+/* The Mark reached / label preview and the Undo sheets. */
+.craft-reach-head { margin: 4px 0 8px; color: var(--clay-accent); font-size: 18px; font-weight: 650; }
+.craft-reach-lines { display: grid; gap: 8px; margin: 0 0 14px; padding: 12px 14px; list-style: none; background: var(--clay-paper); border-radius: 12px; font-size: 15px; line-height: 1.45; }
+.craft-reach-lines li { overflow-wrap: anywhere; }
+.craft-clay-primary { display: inline-flex; align-items: center; justify-content: center; min-height: 52px; padding: 0 18px; border: 0; border-radius: 10px; background: var(--clay-accent); color: var(--clay-paper); font-size: 17px; font-weight: 650; cursor: pointer; }
+.craft-clay-note { margin: 8px 0 12px; padding: 10px 12px; background: var(--clay-paper); color: var(--clay-accent); border-radius: 10px; font-size: 14px; line-height: 1.45; }
+.craft-clay-refusal { margin: 10px 0; padding: 12px 14px; background: var(--clay-active); color: var(--clay-accent); border-radius: 12px; font-size: 15px; font-weight: 600; line-height: 1.4; }
