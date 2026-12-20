@@ -134,9 +134,10 @@ async function loadOneCraftView(client: SupabaseClient<Database>, userId: string
       .eq("user_id", userId).in("id", ids).order("id").range(from, to)));
   }
   const counter_changes = await counterChanges(client, userId, id);
+  const section_starts = await sectionStarts(client, userId, id);
   const input = { project: projectResult.data, craft_project: craftResult.data, parts, segments, items,
     sessions, session_items, sitting_details, timer: timerResult.data, server_now: now.toISOString(), remove_blockers,
-    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes };
+    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts };
   const first = buildCraftView(input);
   // 083: the Mark reached cue for the screen's part, from the database's own rule (craft_reach_preview).
   const reach = first.active_part && !first.active_part.finished ? await reachPlan(client, userId, first.active_part.id) : null;
@@ -155,17 +156,33 @@ async function reachPlan(client: SupabaseClient<Database>, userId: string, partI
 
 /** 083: the project's stored changes not undone yet, newest first (before 083: none). */
 async function counterChanges(client: SupabaseClient<Database>, userId: string, projectId: string): Promise<CraftCounterChange[]> {
-  const { data, error } = await client.from("craft_counter_changes").select("id, kind, part_id, section_name, created_at, removed_rows, check_item, relabels")
-    .eq("user_id", userId).eq("project_id", projectId).is("undone_at", null).order("created_at", { ascending: false }).order("id").limit(20);
+  const { data, error } = await client.from("craft_counter_changes").select("id, kind, part_id, section_name, section_key, created_at, removed_rows, check_item, relabels, numbers")
+    .eq("user_id", userId).eq("project_id", projectId).is("undone_at", null).order("created_at", { ascending: false }).order("id").limit(50);
   if (error) {
     if (error.code === "PGRST205" || error.code === "42P01") return [];
     throw error;
   }
-  return (data ?? []).map((row) => ({
-    id: row.id, kind: row.kind === "relabel" ? "relabel" as const : "reached" as const, part_id: row.part_id, section_name: row.section_name, created_at: row.created_at,
-    count: Array.isArray(row.kind === "relabel" ? row.relabels : row.removed_rows) ? ((row.kind === "relabel" ? row.relabels : row.removed_rows) as unknown[]).length : 0,
-    check_text: row.check_item && typeof row.check_item === "object" && !Array.isArray(row.check_item) ? String((row.check_item as Record<string, unknown>).text ?? "") || null : null,
-  }));
+  const length = (value: unknown) => (Array.isArray(value) ? value.length : 0);
+  const obj = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null);
+  return (data ?? []).map((row) => {
+    const kind = row.kind === "relabel" ? "relabel" as const : row.kind === "numbers" ? "numbers" as const : "reached" as const;
+    const numbers = obj(row.numbers);
+    return {
+      id: row.id, kind, part_id: row.part_id, section_name: row.section_name, section_key: row.section_key ?? null, created_at: row.created_at,
+      count: kind === "relabel" ? length(row.relabels) : kind === "numbers" ? Number(numbers?.count ?? 0) : length(row.removed_rows),
+      check_text: obj(row.check_item) ? String(obj(row.check_item)?.text ?? "") || null : null,
+      first_number: kind === "numbers" ? Number(numbers?.start_number ?? 0) || null : null,
+      last_number: kind === "numbers" ? Number(numbers?.last_number ?? 0) || null : null,
+    };
+  });
+}
+
+/** 083: each section's stored start and numbering (before 083: none, so every section is counted in the section). */
+async function sectionStarts(client: SupabaseClient<Database>, userId: string, projectId: string): Promise<NonNullable<CraftInput["section_starts"]>> {
+  const rows = await pagedSelect<NonNullable<CraftInput["section_starts"]>[number]>((from, to) => client.from("craft_section_starts")
+    .select("part_id, segment_id, task_id, start_number, numbering").eq("user_id", userId).eq("project_id", projectId).order("id").range(from, to))
+    .catch((error: { code?: string }) => { if (error?.code === "PGRST205" || error?.code === "42P01") return []; throw error; });
+  return rows;
 }
 
 /** 072's rule for Remove, asked once per view. Before 072 is applied (no such function) the screen loads without Remove. */

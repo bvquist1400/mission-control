@@ -83,6 +83,65 @@ export function rowsText(word: RowWord, rows: number[]): string {
   return `${plural(word, sorted.length)} ${runs.join(", ")}`;
 }
 
+/** The numbers the counter shows for a part's rows, by craft_row (the view's row_numbers): the same number as Now. */
+export type RowNames = Readonly<Record<number, { n: number; of?: number; section: string }>>;
+
+/**
+ * A part with one section (a plain blanket or scarf) has nothing to tell apart: its rows are "row 63", as before, not
+ * "Blanket row 63". A section is named only where the part has more than one, which is where "round 16" would be a guess.
+ */
+const oneSection = new WeakMap<object, boolean>();
+export function hasOneSection(names: RowNames): boolean {
+  let one = oneSection.get(names);
+  if (one === undefined) { const first = Object.values(names)[0]?.section; one = Object.values(names).every((name) => name.section === first); oneSection.set(names, one); }
+  return one;
+}
+const sectionPrefix = (names: RowNames, section: string, sep: string) => (section && !hasOneSection(names) ? `${section}${sep}` : "");
+
+/**
+ * Rows by the name the counter gives them (fix round 2): "Hand rounds 15–16 and Top decreases round 1". Each section is
+ * named once with its own numbers (counted 1–N, or the pattern's numbers when the section is stored that way). Rows with
+ * no name (a stale screen) fall back to the part-wide "round 46".
+ */
+export function namedRowsText(word: RowWord, rows: readonly number[], names?: RowNames | null): string {
+  const sorted = [...new Set(rows)].sort((a, b) => a - b);
+  if (!names) return sorted.length ? runsListText(word, sorted) : `no ${word}s`;
+  if (!sorted.length) return `no ${word}s`;
+  const groups: { section: string; ns: number[] }[] = [];
+  const loose: number[] = [];
+  for (const row of sorted) {
+    const name = names[row];
+    if (!name) { loose.push(row); continue; }
+    const last = groups.at(-1);
+    if (last && last.section === name.section) last.ns.push(name.n); else groups.push({ section: name.section, ns: [name.n] });
+  }
+  const pieces = groups.map((group) => `${sectionPrefix(names, group.section, " ")}${runsListText(word, group.ns)}`);
+  if (loose.length) pieces.push(runsListText(word, loose));
+  return pieces.length === 1 ? pieces[0] : `${pieces.slice(0, -1).join(", ")} and ${pieces.at(-1)}`;
+}
+export function runsListText(word: RowWord, numbers: number[]): string {
+  const sorted = [...new Set(numbers)].sort((a, b) => a - b);
+  const runs: string[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+    runs.push(i === j ? `${sorted[i]}` : `${sorted[i]}–${sorted[j]}`);
+    i = j;
+  }
+  return `${plural(word, sorted.length)} ${runs.join(", ")}`;
+}
+/** One row as a label in a list or picker: "Hand · Round 15" (the same name and number the Now card shows). */
+export function namedPlaceText(word: RowWord, row: number, names?: RowNames | null): string {
+  const name = names?.[row];
+  return name ? `${sectionPrefix(names as RowNames, name.section, " · ")}${wordTitle(word)} ${name.n}` : `${wordTitle(word)} ${row}`;
+}
+/** One row, by name: "Hand round 15" (the same number Now shows). */
+export function namedRowText(word: RowWord, row: number, names?: RowNames | null): string {
+  const name = names?.[row];
+  return name ? `${sectionPrefix(names as RowNames, name.section, " ")}${word} ${name.n}` : `${word} ${row}`;
+}
+
+
 /**
  * Fix count to `to` (the row to be on): ticks the unticked rows from the current row up to
  * `to`, or unticks the rows from `to` up to the current row; nothing outside. Same as
@@ -306,19 +365,19 @@ export function sittingPlan(rows: RowState[], total: number, from: number, to: n
 }
 
 /** Rows a timed sitting also saves from other parts (the timer's part and any between): 073's rule, from the view. */
-export interface OtherPartRows { part_id: string; name: string; word: RowWord; rows: number[] }
+export interface OtherPartRows { part_id: string; name: string; word: RowWord; rows: number[]; names?: RowNames | null }
 
 /**
  * The Log sitting preview line: exactly what is saved. One part: "Saves rows 59–61, 38 min".
  * Across parts: "Saves Cuff rounds 15–31 and Hand rounds 1–3, 52 min". Then what it ticks,
  * unticks, and rows already in an earlier sitting (saved there, not here).
  */
-export function sittingSummary(word: RowWord, partName: string, plan: ReturnType<typeof sittingPlan>, other: OtherPartRows[], minutes: number | null, partway: number | null = null): string {
-  let text = savedRowsText({ word, partName, mine: plan.link, other, partway, minutes, verb: "Saves" });
-  if (plan.tick.length) text += ` · ticks ${rowsText(word, plan.tick)}`;
-  if (plan.untick.length) text += ` · unticks ${rowsText(word, plan.untick)}`;
+export function sittingSummary(word: RowWord, partName: string, plan: ReturnType<typeof sittingPlan>, other: OtherPartRows[], minutes: number | null, partway: number | null = null, names?: RowNames | null): string {
+  let text = savedRowsText({ word, partName, mine: plan.link, other, partway, minutes, verb: "Saves", names });
+  if (plan.tick.length) text += ` · ticks ${namedRowsText(word, plan.tick, names)}`;
+  if (plan.untick.length) text += ` · unticks ${namedRowsText(word, plan.untick, names)}`;
   const earlier = plan.rows.filter((r) => !plan.link.includes(r));
-  if (earlier.length) text += ` · ${rowsText(word, earlier)} already in an earlier sitting`;
+  if (earlier.length) text += ` · ${namedRowsText(word, earlier, names)} already in an earlier sitting`;
   return text;
 }
 
@@ -326,11 +385,13 @@ export function sittingSummary(word: RowWord, partName: string, plan: ReturnType
  * "Saves rows 61–62 and part of row 63, 48 min" (S3): the rows finished, the row in progress (if any),
  * other parts' rows named by part, then the minutes. Used by the preview and by the confirmation.
  */
-export function savedRowsText(args: { word: RowWord; partName: string; mine: number[]; other: OtherPartRows[]; partway: number | null; minutes: number | null; verb: "Saves" | "Saved" }): string {
-  const { word, partName, mine, other, partway, minutes, verb } = args;
-  const named = other.filter((o) => o.rows.length).map((o) => `${o.name} ${rowsText(o.word, o.rows)}`);
-  const pieces = named.length ? [...named, ...(mine.length ? [`${partName} ${rowsText(word, mine)}`] : [])] : mine.length ? [rowsText(word, mine)] : [];
-  if (partway !== null) pieces.push(named.length ? `part of ${partName} ${word} ${partway}` : `part of ${word} ${partway}`);
+export function savedRowsText(args: { word: RowWord; partName: string; mine: number[]; other: OtherPartRows[]; partway: number | null; minutes: number | null; verb: "Saves" | "Saved"; names?: RowNames | null }): string {
+  const { word, partName, mine, other, partway, minutes, verb, names } = args;
+  // Fix round 2: with the counter's names, every row is "Hand round 15" (its section and the number Now shows).
+  const rowsOf = (w: RowWord, rows: number[], n: RowNames | null | undefined) => (n ? namedRowsText(w, rows, n) : rowsText(w, rows));
+  const named = other.filter((o) => o.rows.length).map((o) => `${o.names ? `${o.name}: ` : `${o.name} `}${rowsOf(o.word, o.rows, o.names)}`);
+  const pieces = named.length ? [...named, ...(mine.length ? [`${names ? `${partName}: ` : `${partName} `}${rowsOf(word, mine, names)}`] : [])] : mine.length ? [rowsOf(word, mine, names)] : [];
+  if (partway !== null) pieces.push(names ? `part of ${namedRowText(word, partway, names)}` : named.length ? `part of ${partName} ${word} ${partway}` : `part of ${word} ${partway}`);
   const time = minutes && minutes > 0 ? minutesText(minutes) : null;
   return pieces.length ? `${verb} ${pieces.join(" and ")}${time ? `, ${time}` : ""}` : `${verb} ${time ? `${time}, ` : ""}the time only (no ${word}s)`;
 }
@@ -417,12 +478,12 @@ export function retakeLogForm(previous: LogForm, fresh: LogForm): LogForm {
 
 /** F3: the line shown once a sitting is saved, from the rows the server actually saved. */
 export function savedSittingText(result: { saved_rows?: number[]; in_progress_row?: number | null; other_rows?: { part_id: string; rows: number[] }[]; minutes?: number; status?: string },
-  word: RowWord, partName: string, parts: { id: string; name: string; row_word: string }[]): string {
+  word: RowWord, partName: string, parts: { id: string; name: string; row_word: string }[], names?: RowNames | null, namesOf?: (partId: string) => RowNames | null | undefined): string {
   const other: OtherPartRows[] = (result.other_rows ?? []).map((o) => {
     const part = parts.find((p) => p.id === o.part_id);
-    return { part_id: o.part_id, name: part?.name ?? "another part", word: part?.row_word === "round" ? "round" : "row", rows: o.rows };
+    return { part_id: o.part_id, name: part?.name ?? "another part", word: part?.row_word === "round" ? "round" : "row", rows: o.rows, names: namesOf?.(o.part_id) ?? null };
   });
-  const text = savedRowsText({ word, partName, mine: result.saved_rows ?? [], other, partway: result.in_progress_row ?? null, minutes: result.minutes ?? null, verb: "Saved" });
+  const text = savedRowsText({ word, partName, mine: result.saved_rows ?? [], other, partway: result.in_progress_row ?? null, minutes: result.minutes ?? null, verb: "Saved", names });
   return result.status === "duplicate" ? `Already saved: ${text.replace(/^Saved /, "")}.` : `${text}.`;
 }
 
@@ -435,7 +496,12 @@ export interface RipSittingFacts {
 }
 
 /** The reason a rip-back leaves a sitting out of speed (074 writes the same words). */
-export function frogReason(word: RowWord, from: number, to: number): string {
+export function frogReason(word: RowWord, from: number, to: number, names?: RowNames | null): string {
+  if (names) {
+    const rows: number[] = [];
+    for (let row = from; row <= to; row++) if (names[row]) rows.push(row);
+    if (rows.length) return `ripped back ${namedRowsText(word, rows, names)}`;
+  }
   return from === to ? `ripped back ${word} ${from}` : `ripped back ${word}s ${from}–${to}`;
 }
 
@@ -463,10 +529,10 @@ export function frogPlan(rows: RowState[], total: number, partId: string, sittin
 export type FrogPlan = ReturnType<typeof frogPlan>;
 
 /** What a partly ripped sitting keeps, in words: "keeps rows 58–60", "keeps 3 other rows". */
-export function keepsText(word: RowWord, partId: string, keeps: RipSittingFacts["links"]): string {
+export function keepsText(word: RowWord, partId: string, keeps: RipSittingFacts["links"], names?: RowNames | null): string {
   const here = keeps.filter((link) => link.part_id === partId && link.row !== null).map((link) => link.row as number);
   const elsewhere = keeps.length - here.length;
-  const pieces = [...(here.length ? [rowsText(word, here)] : []), ...(elsewhere ? [`${elsewhere} ${elsewhere === 1 ? "row" : "rows"} of other parts`] : [])];
+  const pieces = [...(here.length ? [namedRowsText(word, here, names)] : []), ...(elsewhere ? [`${elsewhere} ${elsewhere === 1 ? "row" : "rows"} of other parts`] : [])];
   return pieces.length ? `keeps ${pieces.join(" and ")}` : "keeps other work";
 }
 
@@ -482,12 +548,14 @@ export function frogBody(part: { id: string; current_row: number }, plan: FrogPl
 // ── Stale sheets (FR1) ─────────────────────────────────────────────────────────
 
 /** What a sheet captured when it opened: it sends these, never what a later refresh shows. */
-export interface SheetFacts { part_id: string; part_name: string; word: RowWord; current_row: number; total: number; timer_version: number | null; timer_part_id: string | null }
-export function sheetFactsOf(view: { active_part: { id: string; name: string; row_word: string; current_row: number; total_rows: number } | null; timer: { version: number; part_id: string | null } | null }): SheetFacts | null {
+export interface SheetFacts { part_id: string; part_name: string; word: RowWord; current_row: number; total: number; timer_version: number | null; timer_part_id: string | null; place?: string; sectioned?: boolean }
+export function sheetFactsOf(view: { active_part: { id: string; name: string; row_word: string; current_row: number; total_rows: number } | null; timer: { version: number; part_id: string | null } | null; row_numbers?: RowNames }): SheetFacts | null {
   const part = view.active_part;
   if (!part) return null;
-  return { part_id: part.id, part_name: part.name, word: part.row_word === "round" ? "round" : "row", current_row: part.current_row, total: part.total_rows,
-    timer_version: view.timer?.version ?? null, timer_part_id: view.timer?.part_id ?? null };
+  const word: RowWord = part.row_word === "round" ? "round" : "row";
+  return { part_id: part.id, part_name: part.name, word, current_row: part.current_row, total: part.total_rows,
+    timer_version: view.timer?.version ?? null, timer_part_id: view.timer?.part_id ?? null,
+    ...(view.row_numbers?.[part.current_row] ? { place: namedRowText(word, part.current_row, view.row_numbers), sectioned: !hasOneSection(view.row_numbers) } : {}) };
 }
 /**
  * The line a sheet shows when what it captured changed underneath (another screen, the chat, the 30 s
@@ -496,7 +564,9 @@ export function sheetFactsOf(view: { active_part: { id: string; name: string; ro
  */
 export function sheetChangeText(before: SheetFacts, now: SheetFacts | null, use: { timer?: boolean; total?: boolean } = {}): string | null {
   if (!now) return "This part changed on another screen. Close this and check the count.";
-  const where = now.part_id !== before.part_id ? `${now.part_name} ${now.word} ${now.current_row}` : `${now.word} ${now.current_row}`;
+  // Fix round 2: "now Hand round 15", the same name and number as Now (a part-wide number when the screen has none).
+  const named = now.place ? `${now.place}` : `${now.word} ${now.current_row}`;
+  const where = now.part_id === before.part_id || named.startsWith(now.part_name) ? named : `${now.part_name}${now.sectioned ? " · " : " "}${named}`;
   if (now.part_id !== before.part_id || now.current_row !== before.current_row) return `Your count changed on another screen (now ${where}). Check and save again.`;
   // S3 F5: every sheet watches the total and the timer too (Undo, Fix count and Ripped back move the
   // timer's start row; Change total's preview rests on the rows), unless a caller opts out.

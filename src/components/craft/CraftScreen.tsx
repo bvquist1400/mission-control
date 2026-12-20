@@ -13,7 +13,7 @@ import {
 import { useWakeLock } from "@/components/craft/useWakeLock";
 import { CraftPaceSection, CraftPaceSheet, CraftTodayBox, useCraftPace } from "@/components/craft/CraftPace";
 import {
-  UNDO_TOAST_MS, VIEW_REFRESH_MS, checkBatches, sittingRowsAddedText, clockOffsetMs, clockText, frogReason, minutesText, nextExistingRow, rowsText, savedSittingText, timerElapsedAt, toastUndo,
+  UNDO_TOAST_MS, VIEW_REFRESH_MS, checkBatches, namedRowsText, sittingRowsAddedText, clockOffsetMs, clockText, frogReason, minutesText, nextExistingRow, savedSittingText, timerElapsedAt, toastUndo,
   writeFailureText,
 } from "@/lib/craft/actions";
 import { RavelryCard, RavelryCardSheet, RavelryLine, RavelryLinkSheet, RavelrySendSheet, hereFor, ravelryCall, sendResultText, type LastSend, type SendResult } from "@/components/craft/CraftRavelry";
@@ -26,7 +26,7 @@ import "./craft.css";
 import "./craft-clay.css";
 
 type Screen = CraftView & { projects?: CraftProjectOption[]; ravelry?: RavelryState | null };
-type SheetName = "log" | "log-then-start" | "undo" | "fix" | "total" | "note" | "timer" | "new-day" | "parts" | "check-first" | "pace" | "add-rows" | "reach" | "undo-reached" | "undo-relabel" | "relabel";
+type SheetName = "log" | "log-then-start" | "undo" | "fix" | "total" | "note" | "timer" | "new-day" | "parts" | "check-first" | "pace" | "add-rows" | "reach" | "undo-reached" | "undo-relabel" | "undo-numbers" | "relabel";
 interface Failure { text: string; retry: (() => void) | null }
 type Act = (label: string, kind: Parameters<Send>[0], body: Record<string, unknown>, onOk?: (reply: SendReply) => void, onNotOk?: (reply: SendReply) => boolean, method?: "POST" | "DELETE") => Promise<SendReply>;
 
@@ -147,6 +147,8 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   }, [act]);
 
   const part = view.active_part;
+  /** A part's row numbers by row: the active part's are the view's own, the others come with it (fix round 2: sheets name sections as Now does). */
+  const namesOfPart = (partId: string) => (partId === part?.id ? view.row_numbers : view.row_numbers_by_part[partId]);
   const allFinished = !part && view.parts.length > 0;
   const word = part?.row_word ?? "row";
   const Word = word === "round" ? "Round" : "Row";
@@ -192,7 +194,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
     const link = fresh.ravelry?.available ? linkForPart(fresh.ravelry, fresh.active_part?.id ?? null) : null;
     const pct = link ? percentFor(hereFor(fresh, link) ?? { percent: null }, "keep") : null;
     const nudge = link && pct !== null ? { action: { label: `Send ${pct}% to Ravelry`, onClick: () => { setSaved(null); setRavelrySheet("send"); } } } : {};
-    confirm(savedSittingText(result, part.row_word === "round" ? "round" : "row", part.name, view.parts), nudge);
+    confirm(savedSittingText(result, part.row_word === "round" ? "round" : "row", part.name, view.parts, view.row_numbers, namesOfPart), nudge);
   }
   const ravelryLink = linkForPart(view.ravelry, part?.id ?? null);
   function onRavelrySent(result: SendResult) {
@@ -215,7 +217,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
     if (!part || !result?.from_row || !result.to_row) return;
     const w = part.row_word === "round" ? "round" : "row";
     const n = result.excluded?.length ?? 0;
-    confirm(`${frogReason(w, result.from_row, result.to_row).replace(/^ripped/, "Ripped")}. ${n ? `${n} ${n === 1 ? "sitting" : "sittings"} left out of speed.` : "No sitting left out of speed."}`);
+    confirm(`${frogReason(w, result.from_row, result.to_row, view.row_numbers).replace(/^ripped/, "Ripped")}. ${n ? `${n} ${n === 1 ? "sitting" : "sittings"} left out of speed.` : "No sitting left out of speed."}`);
   }
   const openUndo = (mode: "undo" | "rip", to?: number) => { setUndoTo(to); setUndoMode(mode); setSheet("undo"); };
 
@@ -316,7 +318,8 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
             { label: "Ripped back…", onSelect: () => openUndo("rip") },
             ...(view.counter_undo?.reached ? [{ label: "Undo Mark reached…", onSelect: () => setSheet("undo-reached") }] : []),
             { label: `Check ${word} labels…`, onSelect: () => setSheet("relabel") },
-            ...(view.counter_undo?.relabel ? [{ label: "Undo label fix…", onSelect: () => setSheet("undo-relabel") }] : []),
+            ...(view.counter_undo?.relabel.length ? [{ label: "Undo label fix…", onSelect: () => setSheet("undo-relabel") }] : []),
+            ...(view.counter_undo?.numbers.length ? [{ label: "Undo kept numbers…", onSelect: () => setSheet("undo-numbers") }] : []),
             { label: `Change total ${word}s…`, onSelect: () => openTotal(null) }, { label: "Parts…", onSelect: () => setSheet("parts") }, { label: "Add a note…", onSelect: () => setSheet("note") },
             ...ravelryMenu,
           ] : view.parts.length ? [{ label: "Parts…", onSelect: () => setSheet("parts") }, ...ravelryMenu] : ravelryMenu.length ? ravelryMenu : undefined} />
@@ -358,7 +361,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
               ) : (
                 <>
                   <div className="craft-pf-hd"><span className="craft-pf-lab">{part.quarter > 0 ? "Finish" : "Now"} · {part.row_word}</span><span className="craft-pf-num">{section?.n ?? part.current_row}</span><span className="craft-pf-of">of {section?.of ?? part.total_rows}{part.ridge !== null && <span className="craft-pf-ridge"> · ridge {part.ridge}</span>}</span></div>
-                  <p className="craft-pf-band"><strong>{section?.name || view.current_segment?.name || "No band for this row"}</strong> · {part.done_rows} of {part.row_count} {part.row_word}s ticked</p>
+                  <p className="craft-pf-band"><strong>{section?.name || view.current_segment?.name || "No band for this row"}</strong></p>
                   {part.quarter > 0 && <p className="craft-quarter">{["", "¼", "½", "¾"][part.quarter]} of this {part.row_word} done</p>}
                   <p className="craft-pf-now">{nowRow?.words || nowRow?.text || part.row_label}</p>
                   {view.reach?.check && (
@@ -474,7 +477,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
                 <ol aria-label="Ripped back history">{view.frogs.map((frog) => (
                   <li key={frog.id}>
                     <div><time dateTime={frog.created_at}>{new Date(frog.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" })}</time>
-                      <strong>{view.parts.length > 1 ? `${frog.part_name} · ` : ""}{rowsText(frog.row_word === "round" ? "round" : "row", Array.from({ length: frog.to_row - frog.from_row + 1 }, (_, i) => frog.from_row + i))}</strong></div>
+                      <strong>{view.parts.length > 1 ? `${frog.part_name} · ` : ""}{namedRowsText(frog.row_word === "round" ? "round" : "row", Array.from({ length: frog.to_row - frog.from_row + 1 }, (_, i) => frog.from_row + i), namesOfPart(frog.part_id))}</strong></div>
                     {frog.note && <p>{frog.note}</p>}
                     <p className="craft-meta">{frog.sittings_left_out ? `${frog.sittings_left_out} ${frog.sittings_left_out === 1 ? "sitting" : "sittings"} left out of speed` : "No sitting left out of speed"}</p>
                   </li>
@@ -488,8 +491,8 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
           <section><h2>Next rows</h2>{nextEntries.length ? <ol className="craft-next">{nextEntries.map((entry) => entry.kind === "row"
             ? <li key={entry.id} className="craft-next-row"><span>{entry.section && section && entry.section !== section.name ? `${entry.section} · ` : ""}{part?.row_word} {entry.n ?? entry.row}</span><p>{entry.words || entry.text}</p></li>
             : <li key={`check-${entry.check.id}`} className="craft-next-check">{checkBeforeText(entry.check)} {entry.check.text}</li>)}</ol> : <p>No unticked rows.</p>}</section>
-          <section><h2>Recent sittings</h2>{view.recent_sittings.length ? <ol className="craft-sittings">{view.recent_sittings.map((sitting) => <li key={sitting.id}><div><time dateTime={sitting.date}>{sitting.date}</time><strong>{sitting.minutes} min</strong></div><p>{sittingRowsText(sitting)}</p>{sitting.note && <p>{sitting.note}</p>}{sitting.excluded_from_stats && <p className="craft-meta">{sitting.exclude_reason ? `Left out of speed: ${sitting.exclude_reason}` : "Excluded from pace stats"}</p>}</li>)}</ol> : <p>No sittings logged yet.</p>}</section>
-          {view.notes.length > 0 && <section><h2>Notes</h2><ul className="craft-notes">{view.notes.map((note) => <li key={note.id}><small>{note.row ? `${view.parts.find((p) => p.id === note.part_id)?.row_word === "round" ? "Round" : "Row"} ${note.row}` : "Project"} · {note.created_at.slice(0, 10)}</small><p>{note.text}</p>
+          <section><h2>Recent sittings</h2>{view.recent_sittings.length > 0 && <p className="craft-meta craft-wholepiece">Whole-piece history: rows here count from the piece&apos;s first row, not from each section.</p>}{view.recent_sittings.length ? <ol className="craft-sittings">{view.recent_sittings.map((sitting) => <li key={sitting.id}><div><time dateTime={sitting.date}>{sitting.date}</time><strong>{sitting.minutes} min</strong></div><p>{sittingRowsText(sitting)}</p>{sitting.note && <p>{sitting.note}</p>}{sitting.excluded_from_stats && <p className="craft-meta">{sitting.exclude_reason ? `Left out of speed: ${sitting.exclude_reason}` : "Excluded from pace stats"}</p>}</li>)}</ol> : <p>No sittings logged yet.</p>}</section>
+          {view.notes.length > 0 && <section><h2>Notes</h2><p className="craft-meta craft-wholepiece">Whole-piece history: a note&apos;s row counts from the piece&apos;s first row, not from its section.</p><ul className="craft-notes">{view.notes.map((note) => <li key={note.id}><small>{note.row ? `${view.parts.find((p) => p.id === note.part_id)?.row_word === "round" ? "Round" : "Row"} ${note.row}` : "Project"} · {note.created_at.slice(0, 10)}</small><p>{note.text}</p>
             <button type="button" aria-label={`Delete note: ${note.text.slice(0, 40)}`} onClick={() => { void act("note", "notes", { id: note.id }, undefined, undefined, "DELETE"); }}>Delete</button></li>)}</ul></section>}
         </aside>
       </div>
@@ -505,12 +508,21 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
         onSaved={(reply, target) => { setSheet(null); confirm(sittingRowsAddedText(target.word, (reply.body?.result ?? {}) as Parameters<typeof sittingRowsAddedText>[1], target.parts > 1 ? target.name : null)); }} />}
       {part && sheet === "reach" && reachPlan && <MarkReachedSheet plan={reachPlan} send={send} onClose={() => setSheet(null)} onReached={onReached}
         nextSection={view.next_segment?.name ?? null} />}
-      {sheet === "undo-reached" && view.counter_undo?.reached && <CounterUndoSheet change={view.counter_undo.reached} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
+      {sheet === "undo-reached" && view.counter_undo?.reached && <CounterUndoSheet kind="reached" changes={[view.counter_undo.reached]} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
         onDone={() => { setSheet(null); confirm("Mark reached undone. The removed rounds are back and the step is unticked.".replace("rounds", `${word}s`)); }} />}
-      {sheet === "undo-relabel" && view.counter_undo?.relabel && <CounterUndoSheet change={view.counter_undo.relabel} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
-        onDone={() => { setSheet(null); confirm("Label fix undone. The old labels are back."); }} />}
+      {sheet === "undo-relabel" && view.counter_undo?.relabel.length > 0 && <CounterUndoSheet kind="relabel" changes={view.counter_undo.relabel} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
+        onDone={(_reply, change) => { setSheet(null); confirm(`${change.section_name ?? "That section"}: label fix undone. The old labels are back.`); }} />}
+      {sheet === "undo-numbers" && view.counter_undo?.numbers.length > 0 && <CounterUndoSheet kind="numbers" changes={view.counter_undo.numbers} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
+        onDone={(_reply, change) => { setSheet(null); confirm(`${change.section_name ?? "That section"}: back to counting in the section. No words changed.`); }} />}
       {sheet === "relabel" && <RelabelSheet projectId={projectId} word={word === "round" ? "round" : "row"} partCount={view.parts.length} send={send} onClose={() => setSheet(null)}
-        onFixed={(reply) => { setSheet(null); const n = Number((reply.body?.result as { changed?: number } | undefined)?.changed ?? 0); confirm(`${n} ${n === 1 ? "label" : "labels"} fixed. Undo label fix… is in the ⋯ menu.`); }} />}
+        onFixed={(reply) => {
+          setSheet(null);
+          const done = ((reply.body?.result as { changes?: { action: string; section_name: string; changed: number }[] } | undefined)?.changes ?? []);
+          const text = done.map((change) => change.action === "fix"
+            ? `${change.section_name}: ${change.changed} ${change.changed === 1 ? "label" : "labels"} fixed`
+            : `${change.section_name}: keeping the pattern's numbers`).join(" · ");
+          confirm(`${text || "Saved"}. Undo is in the ⋯ menu.`);
+        }} />}
       {sheet === "check-first" && <CheckFirstSheet checks={dueChecks} onClose={() => setSheet(null)} onYes={checksThenRow} onNotYet={() => { setSheet(null); rowDoneNow(); }} />}
       {sheet === "note" && <NoteSheet open onClose={() => setSheet(null)} part={part} send={send} />}
       {sheet === "timer" && <TimerFixSheet open onClose={() => setSheet(null)} view={view} send={send} />}

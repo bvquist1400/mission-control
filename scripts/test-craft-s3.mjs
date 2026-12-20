@@ -118,7 +118,7 @@ await test("Log sitting body: in_progress follows the toggle; a quarter is alway
   assert.equal(A.logSittingBody({ id: "p", current_row: 63 }, null, { ...form, quarter: 2 }, 48).in_progress, true);
   const sheets = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(sheets, /once the next update ships/);
-  assert.match(sheets, /Partway through \{word\} \{partRow\}/);
+  assert.match(sheets, /Partway through \{namedRowText\(word, partRow, names\)\}/); // fix round 2: the row is named as Now names it
 });
 // 083: lowering is retired, so a lower total is refused before any row is looked at (in progress or not).
 await test("Change total refuses to remove a row in progress in a sitting (083: every lowering is refused, lowering_retired)", () => {
@@ -282,7 +282,7 @@ await test("Screen: Recent sittings say \"part of row 63\" and a ripped-back sit
   assert.match(html, /Blanket: row 61 · Blanket: row 62 · Blanket: part of row 63/);
   assert.match(html, /Blanket: part of row 61</);
   assert.match(html, /Left out of speed: ripped back rows 55–56/);
-  assert.match(html, /<h2>Parts<\/h2>[\s\S]*<div class="craft-frogs"><h3>Ripped back<\/h3><ol aria-label="Ripped back history">[\s\S]*Blanket · rows 55–56[\s\S]*twisted stitches[\s\S]*1 sitting left out of speed/);
+  assert.match(html, /<h2>Parts<\/h2>[\s\S]*<div class="craft-frogs"><h3>Ripped back<\/h3><ol aria-label="Ripped back history">[\s\S]*Blanket · Tree 2 rows 3–4[\s\S]*twisted stitches[\s\S]*1 sitting left out of speed/);
   assert.match(html, />Ripped back…<\/button>/);
   assert.doesNotMatch(html, /Claude|Anthropic|OpenAI|ChatGPT/);
 });
@@ -293,8 +293,8 @@ await test("Log sitting sheet: the Partway through toggle is a labelled checkbox
     banked_seconds: 0, adjust_seconds: 0, start_row: 61, start_quarter: 0, version: 3, created_at: "2026-11-12T22:00:00Z", updated_at: "2026-11-12T22:00:00Z" };
   const view = buildCraftView(v);
   const html = renderToStaticMarkup(createElement(LogSittingSheet, { open: true, onClose: () => {}, view, part: view.active_part, send, onSaved: () => {} }));
-  assert.match(html, /<label class="craft-partway" data-on="true"><input type="checkbox" checked=""\/><span>Partway through row 63<\/span>/);
-  assert.match(html, /Saves rows 61–62 and part of row 63, 1 h/);
+  assert.match(html, /<label class="craft-partway" data-on="true"><input type="checkbox" checked=""\/><span>Partway through Tree 2 row 11<\/span>/);
+  assert.match(html, /Saves Tree 2 rows 9–10 and part of Tree 2 row 11, 1 h/);
   assert.match(html, /2 rows this sitting/);
 });
 await test("Undo sheet: Wrong count and Ripped back are two clearly named choices; Ripped back lists left-out and partly ripped sittings (unticked by default) and says how to put rows back", () => {
@@ -306,14 +306,14 @@ await test("Undo sheet: Wrong count and Ripped back are two clearly named choice
   assert.match(html, /aria-label="What happened"[\s\S]*>Wrong count<[\s\S]*aria-pressed="true"[^>]*>Ripped back</);
   assert.match(html, /First row pulled out/);
   assert.match(html, /Left out of speed \(every row in them ripped\)[\s\S]*Nov 12 · 48 min[\s\S]*Nov 11 · 20 min/);
-  assert.match(html, /Partly ripped: tick to leave out of speed too[\s\S]*<input type="checkbox"\/><span>Nov 9 · 35 min<\/span><small>keeps row 58<\/small>/);
+  assert.match(html, /Partly ripped: tick to leave out of speed too[\s\S]*<input type="checkbox"\/><span>Nov 9 · 35 min<\/span><small>keeps Tree 2 row 6<\/small>/);
   // FR1 (Fable f): one plain line, in the sticky foot right above Rip back (in view at 360 and 700), says rip-backs stay out of speed.
   assert.match(html, /<div class="craft-sheet-foot"><p class="craft-sheet-hint craft-rip-after">Fix count puts the rows back; the sittings stay left out of speed\.<\/p>[\s\S]*>Rip back<\/button>/);
   assert.doesNotMatch(html, /There is no un-rip/);
-  assert.match(html, /Unticks rows 61–62 and takes the part of row 63 out of its sitting\. 2 sittings left out of speed\. Row 61 next\./);
+  assert.match(html, /Unticks Tree 2 rows 9–10 and takes the part of Tree 2 row 11 out of its sitting\. 2 sittings left out of speed\. Tree 2 · Row 9 next\./);
   // The default is the last row only; that sitting (rows 61–62) is then only partly ripped.
   const one = renderToStaticMarkup(createElement(UndoRowsSheet, { open: true, onClose: () => {}, view, part: view.active_part, send, initialMode: "rip" }));
-  assert.match(one, /<span>Nov 12 · 48 min<\/span><small>keeps row 61<\/small>/);
+  assert.match(one, /<span>Nov 12 · 48 min<\/span><small>keeps Tree 2 row 9<\/small>/);
   assert.match(one, /Speed: no sitting left out\./);
   assert.match(html, />Rip back</);
   const undo = renderToStaticMarkup(createElement(UndoRowsSheet, { open: true, onClose: () => {}, view, part: view.active_part, send }));

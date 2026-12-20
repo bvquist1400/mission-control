@@ -3,7 +3,7 @@ import { etDateOf } from "@/lib/work-sessions/parse";
 import { LONG_RUN_MINUTES, SITTING_MAX_MINUTES, countFromCheckText, isCountItemText, timerElapsedAt, type OtherPartRows, type RowState, type RowWord } from "@/lib/craft/actions";
 import type { Database } from "@/types/supabase.generated";
 import type { RavelryState } from "@/lib/ravelry/types";
-import { counterWords, sectionNumbers, type ReachPlan, type SectionNo } from "@/lib/craft/counter";
+import { counterWords, sectionNumbers, type ReachPlan, type SectionNo, type SectionStart } from "@/lib/craft/counter";
 
 type Row<T extends keyof Database["public"]["Tables"]> = Database["public"]["Tables"][T]["Row"];
 export type CraftPart = Pick<Row<"craft_parts">, "id" | "name" | "sort_order" | "total_rows" | "row_word" | "quarters" | "quarter" | "quarter_row" | "ridges" | "stitch_count">
@@ -44,6 +44,8 @@ export interface CraftInput {
   plain_items?: CraftPlainItem[];
   /** 083: the titles of the tasks holding rows (a row in no segment is numbered and named by its task). */
   task_titles?: { id: string; title: string }[];
+  /** 083: each section's stored start and numbering (craft_section_starts). Absent = every section counted in the section. */
+  section_starts?: SectionStart[];
   /** 083: craft_reach_preview for the screen's part (the Mark reached cue); absent or null = not offered. */
   reach?: ReachPlan | null;
   /** 083: the project's stored changes not undone yet, newest first (⋯ → Undo Mark reached… / Undo label fix…). */
@@ -52,9 +54,11 @@ export interface CraftInput {
 
 /** 083: a stored change the ⋯ menu can undo. */
 export interface CraftCounterChange {
-  id: string; kind: "reached" | "relabel"; part_id: string | null; section_name: string | null; created_at: string;
-  /** reached: how many rows it removed, and the step it ticked. relabel: how many labels it fixed. */
+  id: string; kind: "reached" | "relabel" | "numbers"; part_id: string | null; section_name: string | null; section_key?: string | null; created_at: string;
+  /** reached: how many rows it removed, and the step it ticked. relabel: how many labels it fixed. numbers: the section's row count. */
   count: number; check_text: string | null;
+  /** numbers: the pattern numbers the section now shows. */
+  first_number?: number | null; last_number?: number | null;
 }
 
 /** S3: how far back the "Ripped back" sheet offers rows (the rows it lists, newest first). */
@@ -92,7 +96,7 @@ type NumberingSegment = Pick<CraftSegment, "id" | "part_id" | "name" | "from_row
  * gaps (S1C: an "(est.)" round deleted once a measurement lands early), so counts use the rows that
  * exist (row_count), "next rows" skip missing numbers, and a part is finished when no row is unticked.
  */
-function partProgress<P extends CraftPart>(part: P, items: ProgressItem[], segments: NumberingSegment[] = [], titles: ReadonlyMap<string, string> = new Map()) {
+function partProgress<P extends CraftPart>(part: P, items: ProgressItem[], segments: NumberingSegment[] = [], titles: ReadonlyMap<string, string> = new Map(), starts: readonly SectionStart[] = []) {
   const rows = items.filter((item) => item.craft_part_id === part.id && item.craft_row !== null && item.craft_row <= part.total_rows);
   const undone = rows.filter((item) => !item.is_done).map((item) => item.craft_row as number);
   const current_row = undone.length ? Math.min(...undone) : part.total_rows + 1;
@@ -100,7 +104,7 @@ function partProgress<P extends CraftPart>(part: P, items: ProgressItem[], segme
   const ridge = part.ridges && !finished ? Math.ceil(current_row / 2) : null;
   const row_word = part.row_word === "round" ? "round" : "row";
   // 083 (rule 4): the big number is the section's own, never the part-wide count.
-  const numbers = sectionNumbers(part, rows, segments, titles);
+  const numbers = sectionNumbers(part, rows, segments, titles, starts);
   const section: SectionNo | null = finished ? null : numbers.get(current_row) ?? null;
   return {
     ...part, row_word, current_row, finished, ridge, section,
@@ -111,8 +115,8 @@ function partProgress<P extends CraftPart>(part: P, items: ProgressItem[], segme
   };
 }
 
-function sortedProgress<P extends CraftPart>(parts: P[], items: ProgressItem[], segments: NumberingSegment[] = [], titles: ReadonlyMap<string, string> = new Map()) {
-  return [...parts].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id)).map((part) => partProgress(part, items, segments, titles));
+function sortedProgress<P extends CraftPart>(parts: P[], items: ProgressItem[], segments: NumberingSegment[] = [], titles: ReadonlyMap<string, string> = new Map(), starts: readonly SectionStart[] = []) {
+  return [...parts].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id)).map((part) => partProgress(part, items, segments, titles, starts));
 }
 /** S4 (A, pick 3): a part whose rows were all deleted but that keeps sittings, rip-backs or notes stays in the
  * database, hidden as empty; only Reset clears it. */
@@ -262,12 +266,17 @@ export function timestampMicros(text: string): number {
   return ms * 1000 + (m?.[2] ? Number(m[2].slice(0, 6).padEnd(6, "0")) : 0);
 }
 
+/** A row's number as the counter shows it (the view's row_numbers). */
+export interface RowNumber { n: number; of: number; section: string; numbering: "counted" | "pattern" }
+const rowNumbersOf = (numbers: Map<number, SectionNo>) => Object.fromEntries([...numbers.entries()].map(([row, no]) => [row, { n: no.n, of: no.of, section: no.name, numbering: no.numbering }])) as Record<number, RowNumber>;
+
 export function buildCraftView(input: CraftInput) {
   const today = etDateOf(input.server_now);
   const titles = new Map((input.task_titles ?? []).map((task) => [task.id, task.title]));
-  const allParts = sortedProgress(input.parts, input.items, input.segments, titles);
-  // 083: every part's rows numbered in their sections (craft_counter_rows' rule).
-  const numbersOf = new Map(allParts.map((part) => [part.id, sectionNumbers(part, input.items, input.segments, titles)]));
+  const starts = input.section_starts ?? [];
+  const allParts = sortedProgress(input.parts, input.items, input.segments, titles, starts);
+  // 083: every part's rows numbered in their sections (craft_counter_rows' rule, incl. each section's stored numbering).
+  const numbersOf = new Map(allParts.map((part) => [part.id, sectionNumbers(part, input.items, input.segments, titles, starts)]));
   const noNumbers = new Map<number, SectionNo>();
   const parts = withRows(allParts);
   const hidden_parts = allParts.length - parts.length;
@@ -447,11 +456,16 @@ export function buildCraftView(input: CraftInput) {
     remove_blockers: input.remove_blockers ?? null,
     hidden_parts,
     // 083: the active part's numbers by row (the toast, the button, the Mark reached cue), the cue's plan, and what Undo can reach.
-    row_numbers: active_part ? Object.fromEntries([...(numbersOf.get(active_part.id) ?? noNumbers).entries()].map(([row, no]) => [row, { n: no.n, of: no.of, section: no.name }])) as Record<number, { n: number; of: number; section: string }> : {},
+    row_numbers: active_part ? rowNumbersOf(numbersOf.get(active_part.id) ?? noNumbers) : {},
+    // Fix round 2: the OTHER parts' numbers (the active part's are row_numbers), so a sheet naming another part's rows shows the
+    // same numbers as that part's Now card. Empty for a one-part project: the reply carries its rows once.
+    row_numbers_by_part: Object.fromEntries(parts.filter((part) => part.id !== active_part?.id).map((part) => [part.id, rowNumbersOf(numbersOf.get(part.id) ?? noNumbers)])) as Record<string, Record<number, RowNumber>>,
     reach: active_part && input.reach && input.reach.part_id === active_part.id && input.reach.offered ? input.reach : null,
     counter_undo: {
       reached: (input.counter_changes ?? []).find((change) => change.kind === "reached") ?? null,
-      relabel: (input.counter_changes ?? []).find((change) => change.kind === "relabel") ?? null,
+      // Per section: each label fix and each kept numbering is undone on its own, newest first.
+      relabel: (input.counter_changes ?? []).filter((change) => change.kind === "relabel"),
+      numbers: (input.counter_changes ?? []).filter((change) => change.kind === "numbers"),
     },
   };
 }

@@ -282,9 +282,9 @@ async function craftProjectIn(client: Client, userId: string, projectId: string)
   if (craft.error) throw craft.error;
 }
 /** The stored change, the caller's and in this project (none = PGRST116 = 404). */
-async function changeIn(client: Client, userId: string, projectId: string, changeId: string, kind: "reached" | "relabel") {
-  const { data, error } = await client.from("craft_counter_changes").select("id, kind, part_id").eq("user_id", userId).eq("project_id", projectId)
-    .eq("id", changeId).eq("kind", kind).single();
+async function changeIn(client: Client, userId: string, projectId: string, changeId: string, kind: "reached" | "relabel" | "numbers" | ("relabel" | "numbers")[]) {
+  const { data, error } = await client.from("craft_counter_changes").select("id, kind, part_id, section_name").eq("user_id", userId).eq("project_id", projectId)
+    .eq("id", changeId).in("kind", Array.isArray(kind) ? kind : [kind]).single();
   if (error) throw error;
   return data;
 }
@@ -341,11 +341,12 @@ export async function writeReach(client: Client, userId: string, projectId: stri
   return bad("action must be preview, commit or undo");
 }
 
-// ── Check round labels… (083, rule 4b) ───────────────────────────────────────
+// ── Check round labels… (083, rules 4 and 4b), per section ───────────────────
 /**
- * POST /api/craft/[id]/relabel. `preview`: every label change on 'straight' pieces (nothing written); `commit`
- * (fingerprint): the digits only, refused whole (409 stale) when anything differs from the preview; `undo`
- * (change_id): the old words back from the stored change, refused when any of those rows' words changed since.
+ * POST /api/craft/[id]/relabel. `preview`: the sections whose labels differ from their counted numbers, each with its two
+ * opt-in choices (nothing written); `commit` (choices: [{ part_id, key, action: fix | keep, fingerprint }]): only the
+ * sections chosen change, refused whole (409 stale) when any chosen section differs from the preview; `undo`
+ * (change_id): one section's label fix or kept numbering, from the stored change.
  */
 export async function writeRelabel(client: Client, userId: string, projectId: string, raw: unknown) {
   const body = record(raw);
@@ -358,29 +359,36 @@ export async function writeRelabel(client: Client, userId: string, projectId: st
     return { result: data as unknown as RpcResult };
   }
   if (action === "commit") {
-    onlyKeys(body, ["action", "fingerprint"]);
-    const print = fingerprint(body.fingerprint);
+    onlyKeys(body, ["action", "choices"]);
+    const raws = body.choices;
+    if (!Array.isArray(raws) || raws.length < 1 || raws.length > 200) bad("choices must be a list of 1 to 200 section choices");
+    const choices = (raws as unknown[]).map((entry) => {
+      const choice = record(entry);
+      onlyKeys(choice, ["part_id", "key", "action", "fingerprint"]);
+      if (typeof choice.key !== "string" || !/^[st]:[0-9a-f-]{36}$/.test(choice.key)) bad("key must be a section key");
+      if (choice.action !== "fix" && choice.action !== "keep") bad("action must be fix or keep");
+      return { part_id: uuid(choice.part_id, "part_id"), key: choice.key as string, action: choice.action as "fix" | "keep", fingerprint: fingerprint(choice.fingerprint) };
+    });
     await craftProjectIn(client, userId, projectId);
-    const { data, error } = await client.rpc("craft_relabel", { p_user_id: userId, p_project_id: projectId, p_fingerprint: print });
+    const { data, error } = await client.rpc("craft_relabel", { p_user_id: userId, p_project_id: projectId, p_choices: choices });
     if (error) rpcFailure(error);
     const result = data as RpcResult;
     const fresh = await view(client, userId, projectId);
     if (result.status === "ok") return { result, view: fresh };
     if (result.status === "duplicate") return { result, view: fresh, duplicate: true };
-    if (result.status === "nothing") throw new CraftWriteError(409, "Every label already matches. Nothing was changed.", "nothing", { result, view: fresh });
-    throw new CraftWriteError(409, "Not saved: a label changed on another screen. Nothing was changed; check the new preview.", "stale", { result, view: fresh });
+    throw new CraftWriteError(409, "Not saved: a label or a section changed on another screen. Nothing was changed; check the new preview.", "stale", { result, view: fresh });
   }
   if (action === "undo") {
     onlyKeys(body, ["action", "change_id"]);
     const changeId = uuid(body.change_id, "change_id");
-    await changeIn(client, userId, projectId, changeId, "relabel");
+    const change = await changeIn(client, userId, projectId, changeId, ["relabel", "numbers"]);
     const { data, error } = await client.rpc("craft_relabel_undo", { p_user_id: userId, p_change_id: changeId });
     if (error) rpcFailure(error);
     const result = data as RpcResult;
     const fresh = await view(client, userId, projectId);
     if (result.status === "ok") return { result, view: fresh };
-    const word: RowWord = fresh.active_part?.row_word === "row" ? "row" : "round";
-    throw new CraftWriteError(409, undoRefusalText(result as Parameters<typeof undoRefusalText>[0], word, "relabel"), String(result.reason ?? "refused"), { result, view: fresh });
+    const word: RowWord = fresh.parts.find((entry) => entry.id === change.part_id)?.row_word === "row" ? "row" : "round";
+    throw new CraftWriteError(409, undoRefusalText(result as Parameters<typeof undoRefusalText>[0], word, change.kind === "numbers" ? "numbers" : "relabel"), String(result.reason ?? "refused"), { result, view: fresh });
   }
   return bad("action must be preview, commit or undo");
 }

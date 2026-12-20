@@ -356,5 +356,24 @@ await test("CraftScreen hooks watchTwoColumn once on mount", () => {
   assert.match(screen, /useEffect\(\(\) => watchTwoColumn\(window\), \[\]\);/);
 });
 
+await test("fix round 2 (Astra 3): the Duo's left header is compacted in craft-clay.css under the same two-column query, so the instruction and Mark reached sit above the pinned controls; craft.css is not touched", () => {
+  const css = readFileSync(new URL("../src/components/craft/craft-clay.css", import.meta.url), "utf8");
+  const start = css.indexOf("/* ── Duo at 705 px");
+  assert.ok(start > 0, "the Duo compaction block exists");
+  const block = css.slice(start);
+  assert.match(block, /@media \(min-width: 600px\), \(horizontal-viewport-segments: 2\) \{/, "the same query as CRAFT_TWO_COLUMN_QUERY");
+  const open = block.indexOf("@media");
+  const inner = block.slice(block.indexOf("{", open) + 1);
+  // Everything compacted is scoped to the left column / its pinned foot; nothing outside the query.
+  for (const rule of inner.split("\n").filter((line) => /^\s+\.craft-main/.test(line))) assert.match(rule, /^\s+\.craft-main \.craft-(front|foot)/, rule);
+  assert.match(inner, /\.craft-project \{ display: flex;/);
+  assert.match(inner, /\.craft-part \{ display: flex;/);
+  assert.match(inner, /\.craft-pf \{ margin-top: 8px;/);
+  assert.equal(css.slice(0, start).includes("(min-width: 600px)"), false, "no other two-column rule in the earlier Clay blocks");
+  // Independent scrolling is the Duo block's, untouched here.
+  assert.doesNotMatch(inner, /overflow|height:\s*100|position: sticky/, "scrolling and pinning stay as craft.css sets them");
+  assert.match(inner, /\.craft-pf-now \{[^}]*font-size: 24px/);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

@@ -240,7 +240,7 @@ await test("FR1 stale sheets (Astra 1, pure): a sheet opened on row 62 keeps sen
   assert.equal(A.sheetChangeText(before, t1, { timer: false }), null);
   assert.equal(A.sheetChangeText(before, t1, { timer: true }), "Your timer changed on another screen. Check and save again.");
   assert.equal(A.sheetChangeText(before, { ...before, total: 160 }, { total: true }), "Your total changed on another screen (now 160 rows). Check and save again.");
-  assert.equal(A.sheetChangeText(before, { ...before, part_id: "Border", part_name: "Border", word: "round", current_row: 1 }), "Your count changed on another screen (now Border round 1). Check and save again.");
+  assert.equal(A.sheetChangeText(before, { ...before, part_id: "Border", part_name: "Border", word: "round", current_row: 1, place: "round 1" }), "Your count changed on another screen (now Border round 1). Check and save again.");
   const src = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
   for (const sheet of ["LogSittingSheet", "UndoRowsSheet", "FixCountSheet"]) {
     assert.match(src, new RegExp(`export function ${sheet}\\([^)]*view: live, part: livePart[\\s\\S]*?useSheetSnapshot\\(live, livePart`), `${sheet} captures its view`);

@@ -32,7 +32,7 @@ export function Modal({ open, title, children }) { return open ? jsxs("div", { r
 // 083's new module loads softly, so the same file shows each test failing on f68ab25 (before the fix), not one crash.
 const K = await import("../src/lib/craft/counter.ts").catch((e) => { console.error(`(not loaded: counter.ts: ${e.message.split("\n")[0]})`); return {}; });
 const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
-const { ChangeTotalSheet, MarkReachedSheet, CounterUndoSheet, RelabelSheet } = await import("../src/components/craft/CraftSheets.tsx");
+const { ChangeTotalSheet, MarkReachedSheet, CounterUndoSheet, RelabelSheet, LogSittingSheet, UndoRowsSheet, FixCountSheet } = await import("../src/components/craft/CraftSheets.tsx");
 const send = async () => ({ ok: true, status: 200, body: null, error: null });
 
 const CHECK = "Check: hand 3 in above the thumb gap?";
@@ -174,18 +174,96 @@ await test("One numbering, whole counter screen (fix round 1): Next rows shows t
   assert.deepEqual(nextList(html).map((x) => [x.section, x.n]), [[null, 20], [null, 21], ["Top decreases", 1], ["Top decreases", 2], ["Top decreases", 3]]);
   assert.match(readFileSync(fileURLToPath(new URL("../src/components/craft/craft-clay.css", import.meta.url)), "utf8"), /\.craft-inside \.craft-next \{[^}]*list-style: none/, "the <ol> has no second, different number");
 });
-await test("Mark reached texts (Clay): toast \"Hand reached at 15 rounds\", preview lines, partway line, refusals and Undo refusals", () => {
+/** Hand kept as the pattern's numbers: labels Rnd 18–38 on the Hand's 21 rows, the stored choice 'pattern' from 18 (fix round 2, item 1). */
+function kept() {
+  const d = mitten();
+  for (const item of d.items) if (item.craft_row >= 28 && item.craft_row <= 48) item.text = item.text.replace(/Rnd \d+/, `Rnd ${item.craft_row - 10}`);
+  d.section_starts = [{ part_id: "m1", segment_id: "hand", task_id: null, start_number: 18, numbering: "pattern" }];
+  return d;
+}
+const plain = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+await test("Item 1: a kept section shows the pattern's number everywhere on the screen (Now, upcoming, Next rows, Round done, the band), read from the stored choice only", () => {
+  const v = buildCraftView(kept());
+  assert.deepEqual([v.active_part.section.name, v.active_part.section.n, v.active_part.section.of, v.active_part.row_label], ["Hand", 33, 38, "Hand · Round 33 of 38"]);
+  const html = render(v);
+  assert.deepEqual(big(html), [33, 38]);
+  assert.deepEqual([...card(html).matchAll(/<li><span>(?:[^<·]+ · )?round (\d+)<\/span>/g)].map((m) => Number(m[1])).slice(0, 3), [34, 35, 36]);
+  assert.match(html, /<small>round 33 → 34<\/small>/);
+  assert.deepEqual(nextList(html).map((x) => x.n), [33, 34, 35, 36, 37]);
+  assert.doesNotMatch(card(html), /Rnd \d+/, "no second number beside the section's");
+  assert.deepEqual([v.row_numbers[28].n, v.row_numbers[43].n, v.row_numbers[48].n, v.row_numbers[49].n], [18, 33, 38, 1], "other sections still count from 1");
+  // The stored choice decides, never the words: the same words with the choice 'counted' (or no stored row) count from 1.
+  const same = kept(); same.section_starts[0].numbering = "counted";
+  assert.deepEqual(big(render(buildCraftView(same))), [16, 21]);
+  const none = kept(); delete none.section_starts;
+  assert.deepEqual(big(render(buildCraftView(none))), [16, 21]);
+  // The default for a section with no stored choice is counted: Brent's mittens still read "Top decreases · Round 1 of 6".
+  const top = buildCraftView(mitten({ handTicked: 21 }));
+  assert.deepEqual([top.active_part.section.name, top.active_part.section.n, top.active_part.section.of], ["Top decreases", 1, 6]);
+  // A scarf chunk kept at Row 119: the piece's rows 1–10 are the chunk, labels Row 119–128.
+  const scarf = { ...mitten(), parts: [{ ...mitten().parts[0], id: "sc", name: "Scarf", total_rows: 10, row_word: "row", row_numbering: "straight" }], segments: [{ id: "chunk", part_id: "sc", task_id: "chunk", name: "Chunk", from_row: 1, to_row: 10, sort_order: 0, close_check: false }],
+    craft_project: { craft: "knit", gear: null, active_part_id: "sc" }, plain_items: [], task_titles: [{ id: "chunk", title: "Scarf · Chunk" }],
+    items: Array.from({ length: 10 }, (_, i) => ({ id: `sc${i + 1}`, craft_part_id: "sc", craft_row: i + 1, task_id: "chunk", text: `Row ${i + 119} · knit`, is_done: false, completed_at: null })),
+    section_starts: [{ part_id: "sc", segment_id: "chunk", task_id: null, start_number: 119, numbering: "pattern" }] };
+  const sv = buildCraftView(scarf);
+  assert.deepEqual(big(render(sv)), [119, 128]);
+  assert.match(plain(card(render(sv))), /row 119 of 128|Now · row 119/i);
+});
+await test("Item 2: Undo rows, Fix count, Log sitting and the toasts' words name the same section and row as Now (Hand · Round 33), never the piece's row 43", () => {
+  for (const [name, data, here, before] of [["kept", kept(), "Hand · Round 33", "Hand · Round 32"], ["counted", mitten(), "Hand · Round 16", "Hand · Round 15"]]) {
+    const v = buildCraftView(data);
+    const props = { open: true, onClose() {}, view: v, part: v.active_part, send };
+    const log = plain(renderToStaticMarkup(createElement(LogSittingSheet, props)));
+    assert.match(log, new RegExp(`Partway through ${here.replace(" · R", " r")}`), `${name}: Log sitting`);
+    assert.match(log, new RegExp(`Last full round finished 0 rounds this sitting`));
+    assert.match(log, new RegExp(`${before} .*${here}`), `${name}: Log sitting picker names the sections`);
+    const undo = plain(renderToStaticMarkup(createElement(UndoRowsSheet, props)));
+    assert.match(undo, new RegExp(`Go back to ${before}`), `${name}: Undo rows`);
+    assert.match(undo, new RegExp(`unticks ${before.replace(" · R", " r")}`), `${name}: Undo rows unticks`);
+    assert.match(undo, new RegExp(`${before} next\\.`), `${name}: Undo rows summary`);
+    const fix = plain(renderToStaticMarkup(createElement(FixCountSheet, props)));
+    assert.match(fix, new RegExp(`Now on ${here}\\.`), `${name}: Fix count`);
+    for (const html of [log, undo, fix]) assert.doesNotMatch(html, /\b(round|row) (4[0-9]|5[0-4])\b/i, `${name}: no part-wide row number (43 …) in a sheet that names sections`);
+  }
+});
+await test("Item 2: the Now card's band names the section only (no \"42 of 54 rounds ticked\"); the whole-piece history is labelled", () => {
+  const html = render(buildCraftView(mitten()));
+  assert.match(card(html), /<p class="craft-pf-band"><strong>Hand<\/strong><\/p>/);
+  assert.doesNotMatch(card(html), /of 54 rounds ticked|rounds? ticked/);
+  const finished = render(buildCraftView(mitten({ handTicked: 21 })));
+  assert.doesNotMatch(card(finished), /rounds ticked/);
+  const withHistory = render(buildCraftView({ ...mitten(), sessions: [{ id: "x", session_date: "2026-12-18", created_at: "2026-12-18T21:00:00Z", minutes: 60, note: null, exclude_from_stats: false }], session_items: [] }));
+  assert.match(withHistory, /Recent sittings<\/h2><p class="craft-meta craft-wholepiece">Whole-piece history/);
+});
+await test("Item 4: \"−\" is disabled at the minimum and enabled above it; the CSS dims it", () => {
+  const v = buildCraftView(mitten());
+  const html = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose() {}, view: v, part: v.active_part, send }));
+  assert.match(html, /<button type="button" aria-label="Total rounds: 1 less" disabled="">−<\/button>/);
+  assert.doesNotMatch(html.match(/aria-label="Total rounds: 1 more"[^>]*>/)[0], /disabled/);
+  const css = readFileSync(new URL("../src/components/craft/craft-clay.css", import.meta.url), "utf8");
+  assert.match(css, /\.craft-stepper button:disabled \{[^}]*opacity: \.\d+/);
+  assert.match(readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8"), /disabled=\{value !== null && value <= min\}/);
+});
+await test("Mark reached texts (Clay, item 5): toast \"Hand reached at 15 rounds\"; the question \"15 rounds recorded. Remove rounds 16–21?\" has no success words; refusals and Undo refusals", () => {
   assert.equal(K.reachedText(reachPlan), "Hand reached at 15 rounds");
-  assert.deepEqual(K.reachPreviewLines(reachPlan, "Top decreases"), [
-    "Hand reached at 15 rounds.",
-    "Removes rounds 16–21 of Hand (1 plain, 5 marked est.). They were never knitted. Their numbers stay free, so nothing after them moves.",
+  const lines = K.reachPreviewLines(reachPlan, "Top decreases");
+  assert.deepEqual(lines, [
+    "15 rounds recorded. Remove rounds 16–21?",
+    "Hand: they were never knitted (1 plain, 5 marked est.). Their numbers stay free, so nothing after them moves.",
     "Ticks ‘hand 3 in above the thumb gap’.",
     "Top decreases and every other section are unchanged.",
   ]);
+  assert.doesNotMatch(lines.join(" "), /reached at|Hand reached/i, "success words are the toast's only");
   const partway = { ...reachPlan, partway: true, rows: reachPlan.rows.slice(1) };
-  assert.equal(K.reachPreviewLines(partway, "Top decreases")[1], "Round 16 is partly knitted, kept: it stays your place.");
+  const pw = K.reachPreviewLines(partway, "Top decreases");
+  assert.equal(pw[0], "15 rounds recorded. Keep Round 16 in progress and remove rounds 17–21?");
+  assert.equal(pw[1], "Round 16 is partly knitted, kept: it stays your place.");
+  assert.equal(K.reachPreviewLines({ ...reachPlan, section: { ...reachPlan.section, ticked: 1 }, rows: [reachPlan.rows[5]] })[0], "1 round recorded. Remove round 21?");
   assert.equal(K.undoRefusalText({ reason: "knitted_since", count: 2, section_name: "Top decreases" }, "round", "reached"), "You've knitted 2 rounds of Top decreases since. Undo those first.");
   assert.equal(K.undoRefusalText({ reason: "already_undone" }, "round", "reached"), "Mark reached was already undone.");
+  // After a raise the refusal says the total changed, never that rounds were ticked or saved (round 2).
+  assert.equal(K.undoRefusalText({ reason: "total_changed", total: 56, was: 54 }, "round", "reached"), "The total changed since (now 56 rounds, was 54), so Mark reached can't be undone. Nothing was changed.");
+  assert.doesNotMatch(K.undoRefusalText({ reason: "changed_since" }, "round", "reached"), /ticked|saved/);
   assert.equal(K.reachRefusalText({ ...reachPlan, offered: false, reason: "stopped", stop: { id: "r46", row: 46, n: 19, text: "knit", reason: "in_sitting" } }), "Mark reached can't remove round 19 of Hand: it is in a saved sitting. Nothing was changed.");
 });
 await test("Cue (Clay): ruler icon, bold \"Measure\" with the measurement words (no \"Check:\" or \"?\"), outline \"Mark reached\" button; none without a plan", () => {
@@ -197,30 +275,62 @@ await test("Cue (Clay): ruler icon, bold \"Measure\" with the measurement words 
   assert.equal(K.measureWords("Work until cuff measures 4 in"), "Work until cuff measures 4 in");
   assert.equal(K.measureWords("Check: hand 3 in above the thumb gap?"), "hand 3 in above the thumb gap");
 });
-await test("Mark reached sheet: title \"Mark reached\", the preview lines, Cancel and Mark reached; Undo sheet and label sheet use Clay buttons", () => {
+/** A two-section plan as craft_relabel_preview returns it: Top decreases (damaged "Rnd 50–55", fix only), Hand (labels run on from 28, fix or keep), Gusset (a range row: neither). */
+const sec = (o) => ({ key: `s:${o.id}`, part_id: "m1", part_name: "Mitten 1", segment_id: o.id, task_id: o.id, first_row: 1, numbering: "counted", start_number: 1, state: "offer", has_range: false, first_label: null, last_label: null, fingerprint: `fp-${o.id}`,
+  fix: { available: true, reason: null, changes: [] }, keep: { available: false, reason: "not_in_order", start: null, last: null }, ...o });
+const topFix = [1, 2, 3, 4, 5, 6].map((n) => ({ id: `r${48 + n}`, row: 48 + n, n, before: `Rnd ${49 + n} · k2tog`, after: `Rnd ${n} · k2tog`, from_label: `Rnd ${49 + n}`, to_label: `Rnd ${n}` }));
+const handFix = [1, 2, 3].map((n) => ({ id: `h${n}`, row: 27 + n, n, before: `Rnd ${n + 17} · knit`, after: `Rnd ${n} · knit`, from_label: `Rnd ${n + 17}`, to_label: `Rnd ${n}` }));
+const relabelPlan = { status: "ok", project_id: "project", label_mismatches: [], fingerprint: "f", sections: [
+  sec({ id: "top", section_name: "Top decreases", count: 6, first_label: 50, last_label: 55, fix: { available: true, reason: null, changes: topFix } }),
+  sec({ id: "hand", section_name: "Hand", count: 21, start_number: 18, first_label: 18, last_label: 38, fix: { available: true, reason: null, changes: handFix }, keep: { available: true, reason: null, start: 18, last: 38 } }),
+  sec({ id: "gus", section_name: "Thumb gusset", count: 17, has_range: true, fix: { available: false, reason: "range", changes: [] }, keep: { available: false, reason: "range", start: null, last: null } }),
+  sec({ id: "cuff", section_name: "Cuff", count: 10, state: "kept", numbering: "pattern", start_number: 1, fix: { available: false, reason: "pattern_stored", changes: [] }, keep: { available: false, reason: "pattern_stored", start: null, last: null } }),
+] };
+await test("Sheets: Mark reached head line; Undo sheet is a per-section list with Clay buttons; label sheet per section, nothing preselected", () => {
   const html = renderToStaticMarkup(createElement(MarkReachedSheet, { plan: reachPlan, nextSection: "Top decreases", send, onClose() {}, onReached() {} }));
   assert.match(html, /aria-label="Mark reached"/);
-  assert.match(html, /<ul class="craft-reach-lines">[\s\S]*Removes rounds 16–21 of Hand[\s\S]*<\/ul>/);
+  assert.match(html, /<p class="craft-reach-head">15 rounds recorded\. Remove rounds 16–21\?<\/p>/);
   assert.match(html, />Cancel<\/button>[\s\S]*class="craft-clay-primary"[^>]*>Mark reached<\/button>/);
-  const change = { id: "c", kind: "reached", part_id: "m1", section_name: "Hand", created_at: "2026-12-19T17:00:00Z", removed_rows: [{}, {}, {}, {}, {}, {}], check_item: { text: CHECK }, relabels: [] };
-  const undo = renderToStaticMarkup(createElement(CounterUndoSheet, { change, word: "round", send, onClose() {}, onDone() {} }));
+  const change = { id: "c", kind: "reached", part_id: "m1", section_name: "Hand", section_key: null, count: 6, created_at: "2026-12-19T17:00:00Z", removed_rows: [{}, {}, {}, {}, {}, {}], check_item: { text: CHECK }, relabels: [] };
+  const undo = renderToStaticMarkup(createElement(CounterUndoSheet, { kind: "reached", changes: [change], word: "round", send, onClose() {}, onDone() {} }));
   assert.match(undo, /aria-label="Undo Mark reached"/);
   assert.match(undo, /class="craft-clay-primary"/);
-  const relabelPlan = { status: "ok", project_id: "project", fingerprint: "f", label_mismatches: [], changes: [1, 2, 3, 4, 5, 6].map((n) => ({ id: `r${48 + n}`, part_id: "m1", part_name: "Mitten 1", section_name: "Top decreases", row: 48 + n, n, before: `Rnd ${49 + n} · k2tog`, after: `Rnd ${n} · k2tog`, from_label: `Rnd ${49 + n}`, to_label: `Rnd ${n}` })) };
+  const two = renderToStaticMarkup(createElement(CounterUndoSheet, { kind: "relabel", changes: [{ ...change, id: "a", kind: "relabel", section_name: "Top decreases", count: 6 }, { ...change, id: "b", kind: "relabel", section_name: "Hand", count: 3 }], word: "round", send, onClose() {}, onDone() {} }));
+  assert.equal([...two.matchAll(/class="craft-clay-primary"/g)].length, 2, "one Undo per section");
+  assert.match(two, /<strong>Top decreases<\/strong>/);
+  assert.match(two, /<strong>Hand<\/strong>/);
   const fix = renderToStaticMarkup(createElement(RelabelSheet, { projectId: "project", word: "round", partCount: 1, send, onClose() {}, onFixed() {}, initialPlan: relabelPlan }));
   assert.match(fix, /aria-label="Check round labels"/);
-  assert.match(fix, /Top decreases: Rnd 50 → Rnd 1, Rnd 51 → Rnd 2, Rnd 52 → Rnd 3, Rnd 53 → Rnd 4, Rnd 54 → Rnd 5, Rnd 55 → Rnd 6\./);
-  assert.match(fix, />Cancel<\/button>[\s\S]*class="craft-clay-primary"[^>]*>Fix labels<\/button>/);
-  assert.doesNotMatch(html + undo + fix, /Claude|Anthropic/);
+  assert.doesNotMatch(fix, /checked=""/, "nothing is preselected");
+  assert.match(fix, /<legend>Top decreases<\/legend>/);
+  assert.match(fix, /Rnd 50 → Rnd 1, Rnd 51 → Rnd 2, Rnd 52 → Rnd 3, Rnd 53 → Rnd 4, Rnd 54 → Rnd 5, Rnd 55 → Rnd 6\./);
+  assert.match(fix, /Fix labels/);
+  assert.match(fix, /Keep the pattern&#x27;s numbers/);
+  assert.match(fix, /<legend>Hand<\/legend>/);
+  assert.match(fix, /Keeps 18–38 as this section&#x27;s round numbers \(Round 18 to Round 38\)\. No words change\./);
+  // Range section: one line why, neither choice.
+  const gus = fix.match(/<fieldset[^>]*><legend>Thumb gusset<\/legend>[\s\S]*?<\/fieldset>/)[0];
+  assert.doesNotMatch(gus, /type="checkbox"/, "a range section offers neither choice");
+  assert.match(gus, /Not offered: it has a range row/);
+  assert.match(fix, /Cuff: keeping the pattern&#x27;s numbers \(1–10\)/, "a kept section is listed read-only");
+  assert.match(fix, /<button type="submit" class="craft-clay-primary" disabled=""[^>]*>Pick a choice<\/button>/, "no choice, no button");
+  // With one pick per section the button says so; picking Keep on Hand and Fix on Top decreases are different sections.
+  const picked = renderToStaticMarkup(createElement(RelabelSheet, { projectId: "project", word: "round", partCount: 1, send, onClose() {}, onFixed() {}, initialPlan: relabelPlan, initialChoices: { "m1|s:top": "fix", "m1|s:hand": "keep" } }));
+  assert.match(picked, /Apply 2 choices/);
+  assert.equal([...picked.matchAll(/checked=""/g)].length, 2);
+  assert.doesNotMatch(html + undo + two + fix + picked, /Claude|Anthropic/);
 });
-await test("⋯ menu: \"Check round labels…\" always for a craft project; \"Undo Mark reached…\" and \"Undo label fix…\" only with a stored change", () => {
+await test("⋯ menu: \"Check round labels…\" always for a craft project; each Undo only with a stored change of its kind", () => {
   const plain = render(buildCraftView(mitten()));
   assert.match(plain, />Check round labels…</);
-  assert.doesNotMatch(plain, /Undo Mark reached…|Undo label fix…/);
-  const change = (kind) => ({ id: kind, kind, part_id: "m1", section_name: "Hand", created_at: "2026-12-19T17:00:00Z", removed_rows: [], check_item: null, relabels: [] });
-  const both = render(buildCraftView({ ...mitten(), counter_changes: [change("reached"), change("relabel")] }));
-  assert.match(both, />Undo Mark reached…</);
-  assert.match(both, />Undo label fix…</);
+  assert.doesNotMatch(plain, /Undo Mark reached…|Undo label fix…|Undo kept numbers…/);
+  const change = (kind) => ({ id: kind, kind, part_id: "m1", section_name: "Hand", section_key: "s:hand", created_at: "2026-12-19T17:00:00Z", removed_rows: [], check_item: null, relabels: [], numbers: null });
+  const all = render(buildCraftView({ ...mitten(), counter_changes: [change("reached"), change("relabel"), change("numbers")] }));
+  assert.match(all, />Undo Mark reached…</);
+  assert.match(all, />Undo label fix…</);
+  assert.match(all, />Undo kept numbers…</);
+  const some = render(buildCraftView({ ...mitten(), counter_changes: [change("relabel")] }));
+  assert.doesNotMatch(some, /Undo kept numbers…|Undo Mark reached…/);
 });
 await test("Change total is raise-only: the sheet's minimum is the total, it points to Mark reached, and the plan refuses any lowering", () => {
   const v = buildCraftView(mitten());
@@ -236,10 +346,16 @@ await test("Change total is raise-only: the sheet's minimum is the total, it poi
   assert.equal(typeof A.lowestTotalPlan, "undefined", "the lowering helper is gone");
   assert.equal(typeof A.renumberRowText, "undefined", "the renumbering helper is gone");
 });
-await test("Label check texts: every change listed per section, then \"Nothing else changes.\"; nothing to fix says so", () => {
-  const plan = { changes: [{ part_name: "Mitten 1", section_name: "Top decreases", from_label: "Rnd 50", to_label: "Rnd 1" }, { part_name: "Mitten 1", section_name: "Top decreases", from_label: "Rnd 51", to_label: "Rnd 2" }], label_mismatches: [] };
-  assert.deepEqual(K.relabelPreviewLines(plan, "round", 1), ["Top decreases: Rnd 50 → Rnd 1, Rnd 51 → Rnd 2.", "Only the number in each label changes. Nothing else changes."]);
-  assert.deepEqual(K.relabelPreviewLines({ changes: [], label_mismatches: [] }, "round", 1), ["Every round label already matches its number. Nothing to fix."]);
+await test("Label check texts (per section): fix lines one by one, keep line, reasons, kept read-only, nothing to fix", () => {
+  const [top, hand, gus] = relabelPlan.sections;
+  assert.equal(K.relabelFixLine(top, 1), "Top decreases: Rnd 50 → Rnd 1, Rnd 51 → Rnd 2, Rnd 52 → Rnd 3, Rnd 53 → Rnd 4, Rnd 54 → Rnd 5, Rnd 55 → Rnd 6.");
+  assert.equal(K.relabelFixLine(top, 2), "Mitten 1 · Top decreases: Rnd 50 → Rnd 1, Rnd 51 → Rnd 2, Rnd 52 → Rnd 3, Rnd 53 → Rnd 4, Rnd 54 → Rnd 5, Rnd 55 → Rnd 6.");
+  assert.equal(K.relabelKeepLine(hand, "round"), "Keeps 18–38 as this section's round numbers (Round 18 to Round 38). No words change.");
+  assert.match(K.relabelWhyNot("range", "round"), /^Not offered: it has a range row/);
+  assert.match(K.relabelWhyNot("not_in_order", "round"), /labels don't run on one after another/);
+  assert.equal(K.relabelWhyNot("pattern_stored", "round"), null);
+  assert.deepEqual(K.relabelPreviewLines({ ...relabelPlan, sections: [] }, "round", 1), ["Every round label already matches its number. Nothing to fix."]);
+  assert.equal(gus.keep.available, false);
 });
 await test("CSS: the Clay tokens are light-dark() in globals.css with the brief's values; craft-clay.css only reads them; craft.css is untouched", () => {
   const globals = readFileSync(new URL("../src/app/globals.css", import.meta.url), "utf8");

@@ -460,7 +460,9 @@ const nums083 = (html) => html
   .replace(/<span>(row|round) \d+<\/span>/g, "<span>$1 #</span>").replace(/<p( class="craft-pf-now")?>(Row|Round) \d+<\/p>/g, "<p$1>$2 #</p>")
   .replace(/<span>(?:[^<]* · )?(Row|Round) \d+(?: of \d+)?( · ridge \d+)?<\/span>/g, "<span>$1 #$2</span>")
   .replace(/ title="([^":]*): \d+–\d+, /g, ' title="$1: #–#, ').replace(/<(span|p)>(rows|rounds) \d+–\d+/g, "<$1>$2 #–#")
-  .replace("<strong>No band for this row</strong>", "<strong>Border</strong>");
+  .replace("<strong>No band for this row</strong>", "<strong>Border</strong>")
+  // Fix round 2 (Astra 2): the Now card's band names the section only; ca00c76's part-wide "N of M rows ticked" beside it is gone.
+  .replace(/(<p class="craft-pf-band"><strong>(?!All rows ticked)[^<]*<\/strong>) · \d+ of \d+ (?:rows|rounds) ticked/g, "$1");
 await test("Before/after: the blanket and scarf screens render byte for byte as at ca00c76, apart from the header menu and S2's screen-on chip, timer card and action bar", () => {
   const pinned = JSON.parse(readFileSync(new URL("./fixtures/craft/screen-s1a.snapshot.json", import.meta.url), "utf8"));
   const now = pinnedInputs();
@@ -473,11 +475,11 @@ await test("Before/after: the blanket and scarf screens render byte for byte as 
     assert.equal(nums083(s1), nums083(html), `${name} changed outside the S2 controls`);
   }
 });
-await test("SSR gaps: the craft screen says 21 of 24 rounds ticked, of 31, and lists 29–31 next", () => {
+await test("SSR gaps: the craft screen says round 22 of 24 (counted in the section, no part-wide ticked count beside it), and lists 29–31 next", () => {
   const html = renderScreen(gapPart());
   // 083: counted in the section (rows 22–28 are gone, so round 29 is its 22nd of 24) and the words without "Rnd N".
   assert.match(html, /<span class="craft-pf-num">22<\/span><span class="craft-pf-of">of 24<\/span>/);
-  assert.match(html, /· 21 of 24 rounds ticked/);
+  assert.doesNotMatch(html.match(/<section class="craft-pf"[\s\S]*?<\/section>/)[0], /rounds? ticked/); // fix round 2 (Astra 2): the Now card's band no longer carries the part-wide count
   assert.match(html, /<li><span>round 23<\/span><p>knit<\/p><\/li><li><span>round 24<\/span>/);
 });
 await test("SSR menu: a labelled disclosure (closed) with Remove from craft screen; the sheet says what stays", () => {

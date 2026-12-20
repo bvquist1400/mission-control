@@ -139,7 +139,8 @@ await test("SSR pattern first: current row's own text is the card's big line, wi
     assert.equal(nowText(html), "Chart row 59: ivory waffle as set; olive 3 sts per tree (trunk).");
     const c = card(html);
     assert.match(c, /<span class="craft-pf-lab">Now · row<\/span><span class="craft-pf-num">7<\/span><span class="craft-pf-of">of 19<\/span>/); // 083: Tree 2 is rows 53–71, so row 59 is its 7th of 19
-    assert.match(c, /<strong>Tree 2<\/strong> · 58 of 157 rows ticked/);
+    assert.match(c, /<p class="craft-pf-band"><strong>Tree 2<\/strong><\/p>/); // fix round 2: the band names the section only (no part-wide "58 of 157 rows ticked")
+    assert.doesNotMatch(c, /rows? ticked/);
     assert.doesNotMatch(c, /craft-quarter|data-quarter|ridge/);
 });
 await test("SSR pattern first: next three rows follow the current row (CSS shows 2 on phones, 3 from 600px)", () => {
@@ -165,7 +166,8 @@ await test("SSR pattern first: quarter shows FINISH, the ½ chip and only one ro
 await test("SSR pattern first: scarf header shows row, total and ridge", () => {
     const c = card(render(scarf));
     assert.match(c, /Now · row<\/span><span class="craft-pf-num">19<\/span><span class="craft-pf-of">of 100<span class="craft-pf-ridge"> · ridge 60<\/span><\/span>/);
-    assert.match(c, /<strong>Rows 101–200<\/strong> · 118 of 519 rows ticked/);
+    assert.match(c, /<p class="craft-pf-band"><strong>Rows 101–200<\/strong><\/p>/); // fix round 2: no part-wide "118 of 519 rows ticked" beside the section
+    assert.doesNotMatch(c, /rows? ticked/);
 });
 await test("SSR pattern first: Border counts rounds", () => {
     const data = structuredClone(blanket);
@@ -174,7 +176,8 @@ await test("SSR pattern first: Border counts rounds", () => {
     assert.match(card(html), /Now · round<\/span><span class="craft-pf-num">1<\/span><span class="craft-pf-of">of 2<\/span>/);
     assert.equal(nowText(html), "Round 1");
     assert.deepEqual(thenRows(html), [["round 2", "Round 2"]]);
-    assert.match(card(html), /<strong>Border<\/strong> · 0 of 2 rounds ticked/); // 083: the section (here the part) names the band line
+    assert.match(card(html), /<p class="craft-pf-band"><strong>Border<\/strong><\/p>/); // 083: the section (here the part) names the band line; fix round 2: without a part-wide ticked count
+    assert.doesNotMatch(card(html), /rounds? ticked/);
 });
 await test("SSR pattern first: finished active part shows Finished in the card, no rows", () => {
     const data = structuredClone(scarf);
