@@ -4,6 +4,7 @@
  * source of truth; these mirror its rules for previews and are pinned by test:craft and
  * compared with the SQL in test:craft-db.
  */
+import { craftLabelDescription } from "@/lib/craft/label";
 import { etDateOf } from "@/lib/work-sessions/parse";
 
 /** A sitting is 1 to 1,440 minutes (059's CHECK). */
@@ -196,10 +197,10 @@ export type SetTotalPlan =
 export const isEstRowText = (text: string | undefined) => text !== undefined && text.toLowerCase().includes("(est.)");
 /** A row that is only its label ("Row 456", the scarf's tape-measure ending; no text = the same). */
 export const isBareRowText = (text: string | undefined) => text === undefined || /^(Row|Rnd|Round)[ \t]+[0-9]+[ \t]*$/.test(text);
-// FR4: labels in any case ("rnd 6", "RND 6") and a leading range ("Rnd 4–6") count as the label.
-const LABEL = /^(Row|Rnd|Round)[ \t]+[0-9]+(?:[–-][0-9]+)?(?:[ \t]+\(est\.\))?[ \t]*(?:[·:–-][ \t]*)?/i;
+// FR4: labels in any case ("rnd 6", "RND 6") and a leading range ("Rnd 4–6") count as the label. Slice 1 (084): read by
+// the one label reader (label.ts), the same rule as the database (NBSP, zero-width spaces, other dashes).
 /** A row's pattern text after its label ("Rnd 24 (est.) · k1, p1 rib" → "k1, p1 rib"; "Row 519" → ""). */
-export const rowDescription = (text: string | undefined) => (text ?? "").replace(LABEL, "").trim();
+export const rowDescription = (text: string | undefined) => craftLabelDescription(text);
 /** The label word a part's rows are written with ("Rnd"), else the part's word. */
 export function rowLabelOf(rows: Pick<RowState, "text">[], word: RowWord): string {
   for (const state of rows) { const m = state.text?.match(/^(Row|Rnd|Round)[ \t]+[0-9]/i); if (m) return m[1]; }

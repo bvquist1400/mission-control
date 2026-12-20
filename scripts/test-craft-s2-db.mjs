@@ -34,6 +34,11 @@ const down075 = `${down076}\n${readFileSync(new URL("../supabase/rollbacks/075_c
 const up083 = readFileSync(new URL("../supabase/migrations/083_craft_interim.sql", import.meta.url), "utf8");
 const down083 = readFileSync(new URL("../supabase/rollbacks/083_craft_interim.down.sql", import.meta.url), "utf8");
 const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)') IS NOT NULL;") === "t";
+// Craft slice 1 (084) sits on 083: it comes off first (before any probe: it renames 074's craft_rows while applied)
+// and goes back last; its rollback keeps its facts in *_084_kept tables.
+const up084 = readFileSync(new URL("../supabase/migrations/084_craft_structure.sql", import.meta.url), "utf8");
+const down084 = readFileSync(new URL("../supabase/rollbacks/084_craft_structure.down.sql", import.meta.url), "utf8");
+const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t";
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function connection(label) {
@@ -162,6 +167,9 @@ const FUNCTIONS_073 = ["craft_timer_elapsed(integer,integer,timestamp with time 
 // S3 FR3: 074 replaces 073's 4-argument craft_set_total with a 6-argument one (text and work type for added rows; FR4: 7, with p_how), so
 // on a stack with 074 on top that is the one to check; 073's own list still holds while 074 is rolled back.
 const FUNCTIONS_073_UNDER_074 = FUNCTIONS_073.map((fn) => (fn === "craft_set_total(uuid,uuid,integer,integer)" ? "craft_set_total(uuid,uuid,integer,integer,text,text,text)" : fn));
+// 084 gives Row done / Undo / Fix count two optional arguments (a tap's key and the screen's place), so while it is
+// applied craft_rows carries 8 arguments (074's 6-argument body stays, renamed craft_rows_074).
+const functions073Now = () => FUNCTIONS_073_UNDER_074.map((fn) => (fn === "craft_rows(uuid,uuid,integer,integer,text,uuid)" && has084() ? "craft_rows(uuid,uuid,integer,integer,text,uuid,text,jsonb)" : fn));
 /** Every craft function's definition and grants, and craft_timers' columns: the schema 073's rollback must give back. */
 const schemaState = () => psql(`SELECT md5(string_agg(p.oid::regprocedure::text || ':' || md5(pg_get_functiondef(p.oid)) || ':' || coalesce(p.proacl::text, ''), ',' ORDER BY p.oid::regprocedure::text)) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'craft_%';
 SELECT string_agg(column_name || ':' || data_type, ',' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'craft_timers';`);
@@ -173,7 +181,7 @@ try {
 
   // ── The migration ──────────────────────────────────────────────────────────
   await test("073 applies on 001..072: nine functions, SECURITY INVOKER, EXECUTE for authenticated and service_role only; craft_timers.paused_at added", () => {
-    for (const fn of FUNCTIONS_073_UNDER_074) {
+    for (const fn of functions073Now()) {
       assert.equal(psql(`SELECT to_regprocedure('${fn}') IS NOT NULL;`), "t", fn);
       assert.equal(psql(`SELECT prosecdef FROM pg_proc WHERE oid = '${fn}'::regprocedure;`), "f", `${fn} must be SECURITY INVOKER`);
       for (const [role, can] of [["authenticated", "t"], ["service_role", "t"], ["anon", "f"]]) assert.equal(psql(`SELECT has_function_privilege('${role}', '${fn}', 'EXECUTE');`), can, `${fn} ${role}`);
@@ -788,7 +796,7 @@ try {
   });
 
   // ── Change total ─────────────────────────────────────────────────────────
-  await test("Change total, more: \"Row 520\"–\"Row 522\" added at the end of the last task with 30 stitches and the last row's work type; the last segment grows; the TS plan said the same", async () => {
+  await test("Change total, more (084: worded by the section, a counted 201–519 chunk gets \"Row 320\"–\"Row 322\" at craft rows 520–522) added at the end of the last task with 30 stitches and the last row's work type; the last segment grows; the TS plan said the same", async () => {
     const s = scarf(a.id), [part] = s.parts;
     const plan = setTotalPlan(rowStates(part), 519, 522);
     const r = await post(totalRoute, a, s.projectId, "total", { part_id: part, total: 522, expected_total: 519 });
@@ -796,7 +804,7 @@ try {
     assert.deepEqual(plan.add, [520, 521, 522]);
     assert.equal(r.body.result.added, 3);
     assert.equal(psql(`SELECT string_agg(text || '|' || trim_scale(unit_count)::text || '|' || work_type || '|' || craft_row || '|' || (task_id = '${s.tasks["Scarf rows 201–519"]}'), ',' ORDER BY craft_row) FROM task_checklist_items WHERE craft_part_id='${part}' AND craft_row > 519;`),
-      "Row 520|30|garter|520|true,Row 521|30|garter|521|true,Row 522|30|garter|522|true");
+      "Row 320|30|garter|520|true,Row 321|30|garter|521|true,Row 322|30|garter|522|true");
     assert.equal(psql(`SELECT to_row FROM craft_segments WHERE id='${s.tasks["Scarf rows 201–519:segment"]}';`), "522");
     assert.equal(r.body.view.active_part.total_rows, 522);
     const stale = await post(totalRoute, a, s.projectId, "total", { part_id: part, total: 530, expected_total: 519 });
@@ -932,6 +940,9 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) SELECT '${
   // ── 073's rollback ──────────────────────────────────────────────────────
   await test("073 down returns the schema to 072 exactly (every craft function's body and grants, craft_timers' columns) on a fresh 072 capture; craft rows and sittings stay; 073 re-applies", () => {
     const keep = () => psql("SELECT md5(coalesce(string_agg(to_jsonb(s)::text, ',' ORDER BY s.id), '')) FROM work_sessions s; SELECT md5(coalesce(string_agg(to_jsonb(d)::text, ',' ORDER BY d.session_id), '')) FROM craft_sitting_details d; SELECT md5(coalesce(string_agg((to_jsonb(i) - 'is_done' - 'completed_at')::text, ',' ORDER BY i.id), '')) FROM task_checklist_items i;");
+    // 084 comes off first: its rollback drops its sitting-detail columns, so the rows are compared from there.
+    const had084 = has084();
+    if (had084) psql(down084);
     const rows = keep();
     const had083 = has083();
     if (had083) psql(down083);
@@ -952,7 +963,8 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) SELECT '${
     psql(up074);
     psql(up075);
     if (had083) psql(up083);
-    for (const fn of FUNCTIONS_073_UNDER_074) assert.equal(psql(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), "t", fn);
+    if (had084) psql(up084);
+    for (const fn of functions073Now()) assert.equal(psql(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), "t", fn);
   });
 } finally {
   // Big fake projects (519-row scarves) make GoTrue's own cascade slow: remove the projects first, as the database owner.

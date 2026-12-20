@@ -4,6 +4,7 @@
  * craft_relabel_preview); this file only numbers rows the way craft_counter_rows does and words the previews.
  */
 import { rowDescription, runsListText, type RowWord } from "@/lib/craft/actions";
+import { readCraftLabel } from "@/lib/craft/label";
 export { namedRowText, namedRowsText, type RowNames } from "@/lib/craft/actions";
 
 /**
@@ -68,9 +69,10 @@ export function sectionNumbers(part: NumberPart, items: NumberItem[], segments: 
 export function counterWords(text: string, numbering: string | null | undefined): string {
   if (numbering === "label") return text;
   // A leading range ("Rnd 4–6 · knit") says how far the row goes, so it stays as written (as the label check leaves it).
-  if (/^(Row|Rnd|Round)[ \t]+[0-9]+[ \t]*[–-][ \t]*[0-9]+/i.test(text)) return text;
+  const label = readCraftLabel(text);
+  if (label?.ranged) return text;
   const words = rowDescription(text);
-  const est = /^(Row|Rnd|Round)[ \t]+[0-9]+[ \t]+\(est\.\)/i.test(text);
+  const est = label?.est ?? false;
   return `${words}${est ? `${words ? " " : ""}(est.)` : ""}`;
 }
 

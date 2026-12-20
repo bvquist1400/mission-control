@@ -5,7 +5,7 @@
  * session). Every reply carries the fresh view, so the screen never shows a count the server doesn't have.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database } from "@/types/supabase.generated";
+import type { Database, Json } from "@/types/supabase.generated";
 import { loadCraftView } from "@/lib/craft/loader";
 import { CRAFT_CHECK_IDS_MAX, CRAFT_MAX_ROWS, LOWERING_RETIRED_TEXT, addRowsRefusal, raiseWhereText, setTotalRefusalText, type RowWord } from "@/lib/craft/actions";
 import { reachRefusalText, undoRefusalText, type ReachPlan } from "@/lib/craft/counter";
@@ -500,4 +500,37 @@ export async function writeSittingRows(client: Client, userId: string, projectId
     rpcFailure(error);
   }
   return { result: data as RpcResult, view: await view(client, userId, projectId) };
+}
+
+// ── A section's structure (084, rule 12): craft_section for assistants ───────
+/**
+ * POST /api/craft/[id]/section (the craft_section MCP tool). `read` (segment_id): the section's word, flat / side,
+ * fixed or measured, measurement, estimate, repeat lines and shaping, with what the counter shows now and a
+ * fingerprint; `preview` (segment_id, changes): before and after, nothing written; `commit` (segment_id, changes,
+ * fingerprint): writes it, refused whole (409 stale) if the section changed since the preview. A section that still
+ * lists rounds not knitted becomes measured only through Convert this project…; a measured one goes back to listed
+ * rounds only through Switch back (both keep every round knitted).
+ */
+export async function writeSection(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  const action = body.action;
+  if (action !== "read" && action !== "preview" && action !== "commit") return bad("action must be read, preview or commit");
+  onlyKeys(body, action === "read" ? ["action", "segment_id"] : action === "preview" ? ["action", "segment_id", "changes"] : ["action", "segment_id", "changes", "fingerprint"]);
+  const segmentId = uuid(body.segment_id, "segment_id");
+  const { data: seg, error: segError } = await client.from("craft_segments").select("id, part_id").eq("id", segmentId).eq("user_id", userId).maybeSingle();
+  if (segError) rpcFailure(segError);
+  if (!seg) throw new CraftWriteError(404, "Craft section not found", "not_found");
+  await partIn(client, userId, projectId, seg.part_id);
+  const changes = action === "read" ? null : body.changes;
+  if (action !== "read" && (!changes || typeof changes !== "object" || Array.isArray(changes))) return bad("changes must be an object");
+  const print = action === "commit" ? fingerprint(body.fingerprint) : null;
+  const { data, error } = await client.rpc("craft_section_structure", {
+    p_user_id: userId, p_segment_id: segmentId, p_action: action, p_changes: changes as Json, p_fingerprint: print as string,
+  });
+  if (error) rpcFailure(error);
+  const result = data as RpcResult;
+  if (result.status === "ok") return { result };
+  if (result.status === "invalid") throw new CraftWriteError(400, ((result.errors as string[]) ?? []).join("; ") || "Invalid change", "invalid", { result });
+  if (result.status === "stale") throw new CraftWriteError(409, "Not saved: the section changed since the preview. Nothing was changed; preview again.", "stale", { result });
+  throw new CraftWriteError(409, String(result.message ?? "Not saved."), String(result.reason ?? "refused"), { result });
 }

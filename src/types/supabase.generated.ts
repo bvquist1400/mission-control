@@ -408,11 +408,85 @@ export type Database = {
           },
         ]
       }
+      craft_conversions: {
+        Row: {
+          change_id: string | null
+          check_item: Json | null
+          created_at: string
+          first_row: number | null
+          id: string
+          moved_notes: Json
+          numbering_set: Json
+          old_estimate: number
+          part_id: string
+          prefix_segment_id: string | null
+          project_id: string
+          removed_rows: Json
+          section_name: string | null
+          segment_id: string
+          switch_back_change_id: string | null
+          switched_back_at: string | null
+          user_id: string
+          words: string | null
+        }
+        Insert: {
+          change_id?: string | null
+          check_item?: Json | null
+          created_at?: string
+          first_row?: number | null
+          id?: string
+          moved_notes?: Json
+          numbering_set?: Json
+          old_estimate?: number
+          part_id: string
+          prefix_segment_id?: string | null
+          project_id: string
+          removed_rows?: Json
+          section_name?: string | null
+          segment_id: string
+          switch_back_change_id?: string | null
+          switched_back_at?: string | null
+          user_id: string
+          words?: string | null
+        }
+        Update: {
+          change_id?: string | null
+          check_item?: Json | null
+          created_at?: string
+          first_row?: number | null
+          id?: string
+          moved_notes?: Json
+          numbering_set?: Json
+          old_estimate?: number
+          part_id?: string
+          prefix_segment_id?: string | null
+          project_id?: string
+          removed_rows?: Json
+          section_name?: string | null
+          segment_id?: string
+          switch_back_change_id?: string | null
+          switched_back_at?: string | null
+          user_id?: string
+          words?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "craft_conversions_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       craft_counter_changes: {
         Row: {
           after_fingerprint: string
           check_item: Json | null
+          client_key: string | null
+          correction: boolean
           created_at: string
+          details: Json | null
           id: string
           kind: string
           numbers: Json | null
@@ -422,10 +496,12 @@ export type Database = {
           project_id: string
           relabels: Json | null
           removed_rows: Json | null
+          screen_position: Json | null
           section_key: string | null
           section_name: string | null
           segment_id: string | null
           task_id: string | null
+          ticked_ids: string[] | null
           undone_at: string | null
           user_id: string
         }
@@ -433,7 +509,10 @@ export type Database = {
         Insert: {
           after_fingerprint: string
           check_item?: Json | null
+          client_key?: string | null
+          correction?: boolean
           created_at?: string
+          details?: Json | null
           id?: string
           kind: string
           numbers?: Json | null
@@ -443,17 +522,22 @@ export type Database = {
           project_id: string
           relabels?: Json | null
           removed_rows?: Json | null
+          screen_position?: Json | null
           section_key?: string | null
           section_name?: string | null
           segment_id?: string | null
           task_id?: string | null
+          ticked_ids?: string[] | null
           undone_at?: string | null
           user_id: string
         }
         Update: {
           after_fingerprint?: string
           check_item?: Json | null
+          client_key?: string | null
+          correction?: boolean
           created_at?: string
+          details?: Json | null
           id?: string
           kind?: string
           numbers?: Json | null
@@ -463,10 +547,12 @@ export type Database = {
           project_id?: string
           relabels?: Json | null
           removed_rows?: Json | null
+          screen_position?: Json | null
           section_key?: string | null
           section_name?: string | null
           segment_id?: string | null
           task_id?: string | null
+          ticked_ids?: string[] | null
           undone_at?: string | null
           user_id?: string
         }
@@ -818,29 +904,35 @@ export type Database = {
       craft_projects: {
         Row: {
           active_part_id: string | null
+          break_minutes: number | null
           craft: string
           created_at: string
           gear: string | null
           project_id: string
+          row_gauge: number | null
           updated_at: string
           user_id: string
         }
         ComputedFields: never
         Insert: {
           active_part_id?: string | null
+          break_minutes?: number | null
           craft: string
           created_at?: string
           gear?: string | null
           project_id: string
+          row_gauge?: number | null
           updated_at?: string
           user_id: string
         }
         Update: {
           active_part_id?: string | null
+          break_minutes?: number | null
           craft?: string
           created_at?: string
           gear?: string | null
           project_id?: string
+          row_gauge?: number | null
           updated_at?: string
           user_id?: string
         }
@@ -857,6 +949,47 @@ export type Database = {
             columns: ["project_id"]
             isOneToOne: true
             referencedRelation: "projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      craft_repeat_lines: {
+        Row: {
+          created_at: string
+          id: string
+          line: number
+          segment_id: string
+          stitch_change: number
+          stitch_type: string | null
+          user_id: string
+          words: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          line: number
+          segment_id: string
+          stitch_change?: number
+          stitch_type?: string | null
+          user_id: string
+          words: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          line?: number
+          segment_id?: string
+          stitch_change?: number
+          stitch_type?: string | null
+          user_id?: string
+          words?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "craft_repeat_lines_segment_id_fkey"
+            columns: ["segment_id"]
+            isOneToOne: false
+            referencedRelation: "craft_segments"
             referencedColumns: ["id"]
           },
         ]
@@ -919,11 +1052,24 @@ export type Database = {
         Row: {
           close_check: boolean
           created_at: string
+          estimate_repeats: number | null
+          flat: boolean
           from_row: number
           id: string
+          kind: string
+          match_segment_id: string | null
+          measure_amount: number | null
+          measure_text: string | null
+          measure_unit: string | null
           name: string
           part_id: string
+          reached_at: string | null
+          reached_count: number | null
+          repeat_rows: number
+          row_word: string | null
           sort_order: number
+          start_side: string | null
+          start_stitches: number | null
           task_id: string | null
           to_row: number
           updated_at: string
@@ -933,11 +1079,24 @@ export type Database = {
         Insert: {
           close_check?: boolean
           created_at?: string
+          estimate_repeats?: number | null
+          flat: boolean
           from_row: number
           id?: string
+          kind?: string
+          match_segment_id?: string | null
+          measure_amount?: number | null
+          measure_text?: string | null
+          measure_unit?: string | null
           name: string
           part_id: string
+          reached_at?: string | null
+          reached_count?: number | null
+          repeat_rows?: number
+          row_word?: string | null
           sort_order?: number
+          start_side?: string | null
+          start_stitches?: number | null
           task_id?: string | null
           to_row: number
           updated_at?: string
@@ -946,17 +1105,37 @@ export type Database = {
         Update: {
           close_check?: boolean
           created_at?: string
+          estimate_repeats?: number | null
+          flat?: boolean
           from_row?: number
           id?: string
+          kind?: string
+          match_segment_id?: string | null
+          measure_amount?: number | null
+          measure_text?: string | null
+          measure_unit?: string | null
           name?: string
           part_id?: string
+          reached_at?: string | null
+          reached_count?: number | null
+          repeat_rows?: number
+          row_word?: string | null
           sort_order?: number
+          start_side?: string | null
+          start_stitches?: number | null
           task_id?: string | null
           to_row?: number
           updated_at?: string
           user_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "craft_segments_match_segment_id_fkey"
+            columns: ["match_segment_id"]
+            isOneToOne: false
+            referencedRelation: "craft_segments"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "craft_segments_part_id_fkey"
             columns: ["part_id"]
@@ -973,10 +1152,59 @@ export type Database = {
           },
         ]
       }
+      craft_shaping_steps: {
+        Row: {
+          created_at: string
+          every_rows: number
+          first_at: number | null
+          id: string
+          segment_id: string
+          step: number
+          stitch_change: number
+          times: number
+          user_id: string
+          words: string | null
+        }
+        Insert: {
+          created_at?: string
+          every_rows: number
+          first_at?: number | null
+          id?: string
+          segment_id: string
+          step: number
+          stitch_change?: number
+          times: number
+          user_id: string
+          words?: string | null
+        }
+        Update: {
+          created_at?: string
+          every_rows?: number
+          first_at?: number | null
+          id?: string
+          segment_id?: string
+          step?: number
+          stitch_change?: number
+          times?: number
+          user_id?: string
+          words?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "craft_shaping_steps_segment_id_fkey"
+            columns: ["segment_id"]
+            isOneToOne: false
+            referencedRelation: "craft_segments"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       craft_sitting_details: {
         Row: {
           adjust_minutes: number
           created_at: string
+          cut_minutes: number | null
+          ended_by: string | null
           from_quarter: number
           from_row: number
           in_progress_row: number | null
@@ -991,6 +1219,8 @@ export type Database = {
         Insert: {
           adjust_minutes?: number
           created_at?: string
+          cut_minutes?: number | null
+          ended_by?: string | null
           from_quarter?: number
           from_row: number
           in_progress_row?: number | null
@@ -1004,6 +1234,8 @@ export type Database = {
         Update: {
           adjust_minutes?: number
           created_at?: string
+          cut_minutes?: number | null
+          ended_by?: string | null
           from_quarter?: number
           from_row?: number
           in_progress_row?: number | null
@@ -4309,6 +4541,14 @@ export type Database = {
         Args: { p_reason?: string; p_task_id: string; p_user_id: string }
         Returns: Json
       }
+      craft_add_back: {
+        Args: { p_session_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_add_back_undo: {
+        Args: { p_change_id: string; p_user_id: string }
+        Returns: Json
+      }
       craft_add_sitting_rows: {
         Args: {
           p_expected_row: number
@@ -4329,8 +4569,40 @@ export type Database = {
         Args: { p_segment_id: string; p_user_id: string }
         Returns: Json
       }
+      craft_break_minutes: {
+        Args: {
+          p_part_id: string
+          p_project_id: string
+          p_row: number
+          p_user_id: string
+        }
+        Returns: number
+      }
       craft_check: {
         Args: { p_item_ids: string[]; p_project_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_convert: {
+        Args: { p_choices: Json; p_project_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_convert_plan: {
+        Args: { p_first?: Json; p_project_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_convert_preview: {
+        Args: { p_first?: Json; p_project_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_count: {
+        Args: {
+          p_client_key: string
+          p_mode: string
+          p_part_id: string
+          p_position: Json
+          p_target: number
+          p_user_id: string
+        }
         Returns: Json
       }
       craft_counter_label: {
@@ -4379,6 +4651,38 @@ export type Database = {
         }
         Returns: Json
       }
+      craft_insert_row: {
+        Args: {
+          p_craft_row: number
+          p_done: boolean
+          p_part_id: string
+          p_segment_id: string
+          p_text: string
+          p_units: number
+          p_user_id: string
+          p_work_type: string
+        }
+        Returns: string
+      }
+      craft_log_change: {
+        Args: {
+          p_client_key?: string
+          p_details: Json
+          p_fingerprint?: string
+          p_is_change: boolean
+          p_kind: string
+          p_part_id: string
+          p_position?: Json
+          p_project_id: string
+          p_section_key: string
+          p_section_name: string
+          p_segment_id: string
+          p_task_id: string
+          p_ticked?: string[]
+          p_user_id: string
+        }
+        Returns: string
+      }
       craft_log_sitting: {
         Args: {
           p_date: string
@@ -4397,6 +4701,48 @@ export type Database = {
           p_user_id: string
         }
         Returns: Json
+      }
+      craft_make_room: {
+        Args: {
+          p_need: number
+          p_part_id: string
+          p_segment_id: string
+          p_user_id: string
+        }
+        Returns: number
+      }
+      craft_mark_reached: {
+        Args: {
+          p_confirm?: boolean
+          p_part_id: string
+          p_segment_id: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
+      craft_match: {
+        Args: {
+          p_match_segment_id: string
+          p_segment_id: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
+      craft_measure_step: {
+        Args: { p_segment_id: string; p_user_id: string }
+        Returns: string
+      }
+      craft_new_row_text: {
+        Args: {
+          p_craft_row: number
+          p_est?: boolean
+          p_part_id: string
+          p_pos: number
+          p_section_key: string
+          p_user_id: string
+          p_words: string
+        }
+        Returns: string
       }
       craft_part_keeps: { Args: { p_part_id: string }; Returns: boolean }
       craft_part_lock: {
@@ -4435,6 +4781,22 @@ export type Database = {
       }
       craft_plan_core: {
         Args: { p_project_id: string; p_reset: boolean; p_user_id: string }
+        Returns: Json
+      }
+      craft_position: {
+        Args: { p_part_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_raise_undo: {
+        Args: { p_change_id: string; p_fingerprint: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_raise_undo_plan: {
+        Args: { p_change_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_raise_undo_preview: {
+        Args: { p_change_id: string; p_user_id: string }
         Returns: Json
       }
       craft_reach: {
@@ -4524,7 +4886,21 @@ export type Database = {
         Args: { p_project_id: string; p_user_id: string }
         Returns: string
       }
+      craft_row_words: { Args: { p_text: string }; Returns: string }
       craft_rows: {
+        Args: {
+          p_client_key?: string
+          p_expected_row: number
+          p_mode: string
+          p_part_id: string
+          p_position?: Json
+          p_segment_id?: string
+          p_to_row: number
+          p_user_id: string
+        }
+        Returns: Json
+      }
+      craft_rows_074: {
         Args: {
           p_expected_row: number
           p_mode: string
@@ -4558,6 +4934,71 @@ export type Database = {
       craft_screen_part: {
         Args: { p_project_id: string; p_user_id: string }
         Returns: string
+      }
+      craft_section_facts: {
+        Args: { p_done?: number; p_segment_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_section_side: {
+        Args: {
+          p_row_in_section: number
+          p_segment_id: string
+          p_user_id: string
+        }
+        Returns: string
+      }
+      craft_section_structure: {
+        Args: {
+          p_action: string
+          p_changes?: Json
+          p_fingerprint?: string
+          p_segment_id: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
+      craft_sections: {
+        Args: { p_part_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_segment_at: {
+        Args: { p_part_id: string; p_row: number; p_user_id: string }
+        Returns: {
+          close_check: boolean
+          created_at: string
+          estimate_repeats: number | null
+          flat: boolean
+          from_row: number
+          id: string
+          kind: string
+          match_segment_id: string | null
+          measure_amount: number | null
+          measure_text: string | null
+          measure_unit: string | null
+          name: string
+          part_id: string
+          reached_at: string | null
+          reached_count: number | null
+          repeat_rows: number
+          row_word: string | null
+          sort_order: number
+          start_side: string | null
+          start_stitches: number | null
+          task_id: string | null
+          to_row: number
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "craft_segments"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      craft_set_break: {
+        Args: { p_minutes: number; p_project_id: string; p_user_id: string }
+        Returns: Json
       }
       craft_set_total: {
         Args: {
@@ -4610,9 +5051,39 @@ export type Database = {
         }
         Returns: Json
       }
+      craft_shaping_rounds: {
+        Args: { p_segment_id: string; p_user_id: string }
+        Returns: {
+          change: number
+          n: number
+          round: number
+          step: number
+          words: string
+        }[]
+      }
       craft_sitting_rows: {
         Args: { p_part_id: string; p_session_id: string; p_user_id: string }
         Returns: Json
+      }
+      craft_switch_back: {
+        Args: { p_fingerprint: string; p_project_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_switch_back_plan: {
+        Args: { p_project_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_switch_back_preview: {
+        Args: { p_project_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_switch_back_undo: {
+        Args: { p_change_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_tick_is_correction: {
+        Args: { p_item_id: string; p_user_id: string }
+        Returns: boolean
       }
       craft_timer: {
         Args: {
@@ -4626,6 +5097,10 @@ export type Database = {
         }
         Returns: Json
       }
+      craft_timer_cut: {
+        Args: { p_cur: number; p_part_id: string; p_user_id: string }
+        Returns: Json
+      }
       craft_timer_elapsed: {
         Args: {
           p_adjust: number
@@ -4637,6 +5112,14 @@ export type Database = {
       }
       craft_timer_state: {
         Args: { p_now: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_unmatch: {
+        Args: { p_segment_id: string; p_user_id: string }
+        Returns: Json
+      }
+      craft_unreach: {
+        Args: { p_change_id: string; p_user_id: string }
         Returns: Json
       }
       delete_task_checked: {

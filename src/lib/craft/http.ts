@@ -5,7 +5,7 @@ import { withCorsHeaders } from "@/lib/cors";
 import { CraftNotFoundError, loadCraftView } from "@/lib/craft/loader";
 import { CraftSetupRefusal, createCraftSetup, loadCraftResetPreview, loadCraftSetupPreview, removeCraftProject, resetCraftProject } from "@/lib/craft/setup-service";
 import { GearRefusal, commitCraftGear, previewCraftGear, readCraftGear } from "@/lib/craft/gear-service";
-import { CraftWriteError, deleteNote, writeCheck, writeFrog, writeNote, writePart, writeReach, writeRelabel, writeRows, writeSitting, writeSittingRows, writeTimer, writeTotal } from "@/lib/craft/write-service";
+import { CraftWriteError, deleteNote, writeCheck, writeFrog, writeNote, writePart, writeReach, writeRelabel, writeRows, writeSection, writeSitting, writeSittingRows, writeTimer, writeTotal } from "@/lib/craft/write-service";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const jsonFor = (request: NextRequest) => (body: unknown, status: number) => withCorsHeaders(NextResponse.json(body, {
@@ -54,8 +54,8 @@ export async function craftSetupRoute(request: NextRequest, action: SetupAction,
   }
 }
 
-export type CraftWriteKind = "row" | "timer" | "sittings" | "total" | "note" | "note_delete" | "frog" | "check" | "part" | "sitting_rows" | "reach" | "relabel";
-const WRITERS = { row: writeRows, timer: writeTimer, sittings: writeSitting, total: writeTotal, note: writeNote, note_delete: deleteNote, frog: writeFrog, check: writeCheck, part: writePart, sitting_rows: writeSittingRows, reach: writeReach, relabel: writeRelabel } as const;
+export type CraftWriteKind = "row" | "timer" | "sittings" | "total" | "note" | "note_delete" | "frog" | "check" | "part" | "sitting_rows" | "reach" | "relabel" | "section";
+const WRITERS = { row: writeRows, timer: writeTimer, sittings: writeSitting, total: writeTotal, note: writeNote, note_delete: deleteNote, frog: writeFrog, check: writeCheck, part: writePart, sitting_rows: writeSittingRows, reach: writeReach, relabel: writeRelabel, section: writeSection } as const;
 
 /**
  * S2 writes: POST /api/craft/[id]/row | timer | sittings | total | notes, DELETE /api/craft/[id]/notes; S3: POST /api/craft/[id]/frog; S3 FR3:

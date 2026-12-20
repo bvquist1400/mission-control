@@ -1121,7 +1121,7 @@ function createMcpServer(): McpServer {
 
   mcp.tool(
     'update_task_checklist',
-    'Edit a task\'s checklist in place: mark rows done/undone, change a row\'s text or sort position, set its units for pace tracking (unit_count, e.g. 195 stitches, and work_type, e.g. "colorwork-dc"; null clears), add rows (at the end, at the start, or after a given row, moving the rows after them down) and delete rows. A row linked to the craft screen keeps its link when its text or position changes, so ticks and sittings stay; prefer this to deleting and recreating tasks. Added rows join the craft screen at its next Reset (craft_reset). Deleting a craft row also tidies its part (a part left with no rows goes, unless it has sittings, rip-backs or notes). Order: items (edits), then add, then delete; every edit is validated before any is written. If some rows fail, the reply lists them and is marked as an error. To record time spent, use log_work_session instead (it can tick the rows too).',
+    'Edit a task\'s checklist in place: mark rows done/undone, change a row\'s text or sort position, set its units for pace tracking (unit_count, e.g. 195 stitches, and work_type, e.g. "colorwork-dc"; null clears), add rows (at the end, at the start, or after a given row, moving the rows after them down) and delete rows. A row linked to the craft screen keeps its link when its text or position changes, so ticks and sittings stay; prefer this to deleting and recreating tasks. Added rows join the craft screen at its next Reset (craft_reset). A measured section (repeat until a measurement; see craft_section) takes no guessed "(est.)" rows: adding one, or typing "(est.)" into one of its rows, is refused. Deleting a craft row also tidies its part (a part left with no rows goes, unless it has sittings, rip-backs or notes). Order: items (edits), then add, then delete; every edit is validated before any is written. If some rows fail, the reply lists them and is marked as an error. To record time spent, use log_work_session instead (it can tick the rows too).',
     {
       task_id: z.string().describe('Task UUID'),
       items: z.array(z.object({
@@ -1197,7 +1197,7 @@ function createMcpServer(): McpServer {
         name: part.name, row_word: part.row_word, total_rows: part.total_rows, row_count: part.row_count, done_count: part.done_count,
         current_row: part.current_row, stitch_count: part.stitch_count, numbering: part.numbering, gap_notes: part.gap_notes,
         stitches: part.stitches,
-        segments: Array.isArray(part.segments) ? (part.segments as Record<string, unknown>[]).map(({ task_id, name, from_row, to_row }) => ({ task_id, name, from_row, to_row })) : [],
+        segments: Array.isArray(part.segments) ? (part.segments as Record<string, unknown>[]).map(({ task_id, name, from_row, to_row, row_word }) => ({ task_id, name, from_row, to_row, row_word })) : [],
       })),
       plain_steps: Array.isArray(plan.plain_items) ? plan.plain_items.length : 0,
       near_misses: plan.near_misses,
@@ -1222,7 +1222,7 @@ function createMcpServer(): McpServer {
 
   mcp.tool(
     'craft_setup',
-    'Put a knitting/crochet project on the craft screen, the same two steps as the app: action "preview" shows what Create would make (one part per section, rows counted as the pattern numbers them or straight through when labels restart, cast-on and checks as plain steps, the stitch counts it would fill on rows that have none, and any STOP that blocks it) with a fingerprint; action "commit" creates it with that fingerprint, refused if anything changed since the preview. Names (one per part, in order) and craft (knit/crochet/other) default to the preview\'s. Nothing is written by preview.',
+    'Put a knitting/crochet project on the craft screen, the same two steps as the app: action "preview" shows what Create would make (one part per section, the sections of each part with their own word (Row or Round; a sock with Rnd / Row / Rnd tasks is one part), rows counted as the pattern numbers them or straight through when labels restart, cast-on and checks as plain steps, the stitch counts it would fill on rows that have none, and any STOP that blocks it) with a fingerprint; action "commit" creates it with that fingerprint, refused if anything changed since the preview. Names (one per part, in order) and craft (knit/crochet/other) default to the preview\'s. Nothing is written by preview.',
     {
       project_id: z.string().describe('Project UUID'),
       action: z.enum(['preview', 'commit']).describe('preview first, then commit with its fingerprint'),
@@ -1244,7 +1244,7 @@ function createMcpServer(): McpServer {
 
   mcp.tool(
     'craft_reset',
-    'Reset a project\'s craft screen: unlink its parts and set it up again from the checklists with today\'s rules, in one transaction, the same two steps as the app\'s "Reset craft screen". Ticks stay on the rows; sittings, notes, rip-backs, instructions and the timer move to the same rows (by row first, then by task + row number). action "preview" shows the new parts, the stitch counts it would fill, what moves and everything that can\'t be matched to a row (and what happens to it), with a fingerprint; action "commit" resets with that fingerprint, refused if anything changed. Refused for projects with quarter rows, ridge counts or band checks. Names default to the preview\'s.',
+    'Reset a project\'s craft screen: unlink its parts and set it up again from the checklists with today\'s rules, in one transaction, the same two steps as the app\'s "Reset craft screen". Ticks stay on the rows; sittings, notes, rip-backs, instructions and the timer move to the same rows (by row first, then by task + row number). action "preview" shows the new parts (each with its sections and their own word, Row or Round), the stitch counts it would fill, what moves and everything that can\'t be matched to a row (and what happens to it), with a fingerprint; action "commit" resets with that fingerprint, refused if anything changed. Refused for projects with quarter rows, ridge counts or band checks. Names default to the preview\'s.',
     {
       project_id: z.string().describe('Project UUID'),
       action: z.enum(['preview', 'commit']).describe('preview first, then commit with its fingerprint'),
@@ -1283,6 +1283,59 @@ function createMcpServer(): McpServer {
     yarn: gearYarnSchema.optional().describe('kind yarn_add: the row; kind yarn_edit: only the fields that change'),
   });
   const craftJson = async (res: Response) => (await res.json().catch(() => ({ error: `HTTP ${res.status}` }))) as Record<string, unknown>;
+
+  // ── CRAFT SECTION STRUCTURE (084): read, then preview → commit with the preview's fingerprint ─────────
+  const sectionLineSchema = z.object({
+    words: z.string().describe('What this line of the repeat says, e.g. "k1, p1 to end"'),
+    stitch_type: z.string().nullable().optional().describe('Stitch type for pace, e.g. "seed" (lowercase, dashes)'),
+    stitch_change: z.number().int().optional().describe('Stitches gained (+) or lost (−) on this line (default 0)'),
+  });
+  const sectionStepSchema = z.object({
+    every_rows: z.number().int().positive().describe('Shape every N rounds/rows, e.g. 8'),
+    times: z.number().int().positive().describe('How many times, e.g. 6'),
+    first_at: z.number().int().positive().nullable().optional().describe('The first shaping round of this step, counted from the end of the step before (default: every_rows)'),
+    words: z.string().nullable().optional().describe('What the shaping round says, e.g. "dec 1 each side"'),
+    stitch_change: z.number().int().optional().describe('Stitches per shaping round, e.g. -2'),
+  });
+  const sectionChangesSchema = z.object({
+    row_word: z.enum(['row', 'round']).optional().describe('This section\'s word'),
+    flat: z.boolean().optional().describe('Worked flat (right side / wrong side alternate) or in the round'),
+    start_side: z.enum(['rs', 'ws']).nullable().optional().describe('Flat: the side of the section\'s first row (null = carried from the section before)'),
+    kind: z.enum(['fixed', 'measured']).optional().describe('fixed = a set number of listed rows; measured = repeat until a measurement (Mark reached ends it)'),
+    measure_text: z.string().nullable().optional().describe('Measured: the measurement in the pattern\'s words, e.g. "hand 3 in above the thumb gap"'),
+    measure_amount: z.number().positive().nullable().optional().describe('Measured: the amount, e.g. 3'),
+    measure_unit: z.enum(['in', 'cm']).nullable().optional().describe('Measured: in or cm'),
+    estimate_repeats: z.number().int().min(0).nullable().optional().describe('Measured: about how many repeats (a guide only, never a finish line)'),
+    repeat_rows: z.number().int().positive().optional().describe('Rows in one repeat (set from lines when lines are given)'),
+    start_stitches: z.number().int().positive().nullable().optional().describe('Stitches at the start of the section'),
+    lines: z.array(sectionLineSchema).optional().describe('The repeat\'s lines in order (replaces them all; [] clears)'),
+    steps: z.array(sectionStepSchema).optional().describe('The shaping schedule in order (replaces it; [] clears)'),
+  });
+
+  mcp.tool(
+    'craft_section',
+    'Read or change (set, fix, update, edit) one section of a knitting/crochet project on the craft screen: its word (Row or Round), flat or in the round (and the first row\'s side), fixed (a set number of listed rows) or measured (repeat until a measurement: the measurement, an estimate of repeats, the repeat\'s lines), and its shaping schedule (every N rounds, how many times, stitches per shaping). action "read" shows the section and what the counter shows now (rows done, repeats, the line in the repeat, the side, stitches now, the next shaping) with a fingerprint; action "preview" with changes shows before and after (nothing is written); show that to the user, then action "commit" with the SAME changes and the preview\'s fingerprint. Commit is refused if the section changed since. A section that still lists rounds not knitted becomes measured only through the app\'s Convert this project… preview, and a measured section goes back to listed rounds only through Switch back; both keep every round knitted. Never records knitting or changes a row\'s words.',
+    {
+      project_id: z.string().describe('Project UUID'),
+      segment_id: z.string().describe('Section UUID (from the craft screen)'),
+      action: z.enum(['read', 'preview', 'commit']).describe('read, or preview first, then commit with its fingerprint'),
+      changes: sectionChangesSchema.optional().describe('preview / commit: only the fields that change (send the same changes to commit)'),
+      fingerprint: z.string().optional().describe('The preview\'s fingerprint (required for commit)'),
+    },
+    async ({ project_id, segment_id, action, changes, fingerprint }) => {
+      if (action !== 'read' && !changes) return { ...toMcpResponse({ error: 'changes are required for preview and commit' }), isError: true };
+      if (action === 'commit' && !fingerprint) return { ...toMcpResponse({ error: 'fingerprint is required for commit; run preview first' }), isError: true };
+      const clean = changes ? Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined)) : undefined;
+      const res = await fetch(`https://mission-control-orpin-chi.vercel.app/api/craft/${encodeURIComponent(project_id)}/section`, {
+        method: 'POST',
+        headers: { 'X-Mission-Control-Key': process.env.MISSION_CONTROL_API_KEY!, 'Content-Type': 'application/json' },
+        body: JSON.stringify(action === 'read' ? { action, segment_id } : action === 'preview' ? { action, segment_id, changes: clean } : { action, segment_id, changes: clean, fingerprint }),
+      });
+      const data = await craftJson(res);
+      return { ...toMcpResponse(data), ...(res.ok ? {} : { isError: true }) };
+    }
+  );
+
 
   mcp.tool(
     'get_craft_gear',

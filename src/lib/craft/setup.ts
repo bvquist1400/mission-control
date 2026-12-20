@@ -22,7 +22,8 @@ export interface SetupSnapshot {
 }
 
 export interface PlannedRow { item_id: string; row: number; is_done: boolean; text: string }
-export interface PlannedSegment { task_id: string; name: string; from_row: number; to_row: number; sort_order: number; row_count: number }
+/** Slice 1 (084): the word is the section's (a sock's Rnd / Row / Rnd sections are one piece). */
+export interface PlannedSegment { task_id: string; name: string; from_row: number; to_row: number; sort_order: number; row_count: number; row_word: RowWord }
 export interface PlannedPart {
   name: string;
   row_word: RowWord;
@@ -276,11 +277,8 @@ export function planCraftSetup(snapshot: SetupSnapshot, options: { reset?: boole
   for (const group of groups) {
     const byLabel = [...group.entries].sort((a, b) => a.lo - b.lo || taskCreatedOrder(a.task, b.task));
     const ordered = group.entries.every((entry) => entry.distinct) && numbersRunOn(byLabel) ? byLabel : group.entries;
-    const runs: TaskEntry[][] = [];
-    for (const entry of ordered) {
-      const run = runs.at(-1);
-      if (run && run[0].word === entry.word) run.push(entry); else runs.push([entry]);
-    }
+    // Slice 1 (084): one piece per section group, whatever the word; the word moves to each section.
+    const runs: TaskEntry[][] = ordered.length ? [ordered] : [];
     const base = group.section_id === null ? "Body" : partNameFromSection(sectionName.get(group.section_id));
     runs.forEach((run, k) => {
       const numbering = numbersRunOn(run) ? "labels" as const : "straight" as const;
@@ -291,7 +289,7 @@ export function planCraftSetup(snapshot: SetupSnapshot, options: { reset?: boole
         const taskRows = entry.rows.map((row) => ({ item_id: row.item.id, row: numbering === "labels" ? row.row : ++position, is_done: row.item.is_done, text: row.item.text }));
         rows.push(...taskRows);
         const numbersHere = taskRows.map((row) => row.row);
-        segments.push({ task_id: entry.task.id, name: clipName(entry.task.title), from_row: Math.min(...numbersHere), to_row: Math.max(...numbersHere), sort_order: segments.length, row_count: taskRows.length });
+        segments.push({ task_id: entry.task.id, name: clipName(entry.task.title), from_row: Math.min(...numbersHere), to_row: Math.max(...numbersHere), sort_order: segments.length, row_count: taskRows.length, row_word: entry.word });
       }
       rows.sort((a, b) => a.row - b.row);
       parts.push({
@@ -425,7 +423,7 @@ export interface CraftSetupPayload {
   /** S4 (H): the stitch-count step's writes (075 re-checks them: empty counts only, task sums). */
   units: StitchFill[];
   parts: { name: string; row_word: RowWord; total_rows: number; stitch_count: number | null; sort_order: number;
-    segments: { task_id: string; name: string; from_row: number; to_row: number; sort_order: number }[];
+    segments: { task_id: string; name: string; from_row: number; to_row: number; sort_order: number; row_word: RowWord }[];
     rows: { item_id: string; row: number }[] }[];
 }
 export function craftSetupPayload(plan: CraftSetupPlan, craft: CraftKind, names: string[]): CraftSetupPayload {
@@ -435,7 +433,7 @@ export function craftSetupPayload(plan: CraftSetupPlan, craft: CraftKind, names:
     units: plan.stitch_fills,
     parts: plan.parts.map((part, index) => ({
       name: names[index] ?? part.name, row_word: part.row_word, total_rows: part.total_rows, stitch_count: part.stitch_count, sort_order: part.sort_order,
-      segments: part.segments.map(({ task_id, name, from_row, to_row, sort_order }) => ({ task_id, name, from_row, to_row, sort_order })),
+      segments: part.segments.map(({ task_id, name, from_row, to_row, sort_order, row_word }) => ({ task_id, name, from_row, to_row, sort_order, row_word })),
       rows: part.rows.map(({ item_id, row }) => ({ item_id, row })),
     })),
   };

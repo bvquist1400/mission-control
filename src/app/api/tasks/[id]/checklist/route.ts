@@ -11,6 +11,10 @@ const CHECKLIST_ITEM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 // the reply says "busy" in plain words; the database text stays in the server log.
 const isBusy = (error: { code?: string } | null | undefined) => error?.code === '55P03' || error?.code === '40P01';
 const PATCH_BUSY = 'This project is busy, try again in a moment.';
+// Craft slice 1 (084): a measured section keeps one repeat and ends at Mark reached, so the database refuses guessed
+// "(est.)" rows on it (CRAFT_EST_MEASURED). The reply says so in plain words, never the database text.
+const isEstMeasured = (error: { code?: string; message?: string } | null | undefined) => error?.code === '22023' && /CRAFT_EST_MEASURED/.test(error?.message ?? '');
+const EST_MEASURED = 'This section is measured: it keeps one repeat and ends when you mark it reached, so it takes no guessed “(est.)” rows. Nothing was saved.';
 
 // GET /api/tasks/[id]/checklist - Get checklist items for a task
 export async function GET(
@@ -75,6 +79,7 @@ export async function POST(
         if (insertError.code === 'P0002') {
           return NextResponse.json({ error: /item/.test(insertError.message ?? '') ? 'after_item_id is not on this task' : 'Task not found' }, { status: 404 });
         }
+        if (isEstMeasured(insertError)) return NextResponse.json({ error: EST_MEASURED, reason: 'measured' }, { status: 400 });
         if (insertError.code === '22023') return NextResponse.json({ error: 'Some rows are not valid; nothing was added' }, { status: 400 });
         if (isBusy(insertError)) return NextResponse.json({ error: 'The task was busy and nothing was added. Try again.', reason: 'busy' }, { status: 409 });
         throw insertError;
@@ -133,6 +138,7 @@ export async function POST(
       .single();
 
     if (error) {
+      if (isEstMeasured(error)) return NextResponse.json({ error: EST_MEASURED, reason: 'measured' }, { status: 400 });
       throw error;
     }
 
@@ -223,7 +229,7 @@ export async function PATCH(
     }
 
     const results: Array<Record<string, unknown>> = [];
-    const failed: Array<{ id: string; error: string; reason?: 'busy' }> = [];
+    const failed: Array<{ id: string; error: string; reason?: 'busy' | 'measured' }> = [];
 
     for (const { id: itemId, updates } of planned) {
       const { data, error } = await supabase
@@ -238,7 +244,8 @@ export async function PATCH(
       if (error) {
         console.error('Checklist item update failed:', itemId, error);
         // S4 FR4: never pass database text through (075's numbering flip on a busy part is 55P03).
-        failed.push(isBusy(error) ? { id: itemId, error: PATCH_BUSY, reason: 'busy' } : { id: itemId, error: 'update failed' });
+        failed.push(isBusy(error) ? { id: itemId, error: PATCH_BUSY, reason: 'busy' }
+          : isEstMeasured(error) ? { id: itemId, error: EST_MEASURED, reason: 'measured' } : { id: itemId, error: 'update failed' });
       } else if (!data) {
         failed.push({ id: itemId, error: 'not found on this task' });
       } else {
@@ -252,6 +259,9 @@ export async function PATCH(
 
     if (results.length === 0 && failed.some((entry) => entry.reason === 'busy')) {
       return NextResponse.json({ error: PATCH_BUSY, reason: 'busy', updated: results, failed }, { status: 409 });
+    }
+    if (results.length === 0 && failed.every((entry) => entry.reason === 'measured')) {
+      return NextResponse.json({ error: EST_MEASURED, reason: 'measured', updated: results, failed }, { status: 400 });
     }
     const status = results.length > 0 ? 207 : failed.every((entry) => entry.error === 'not found on this task') ? 404 : 500;
     return NextResponse.json({ updated: results, failed }, { status });

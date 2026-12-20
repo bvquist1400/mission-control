@@ -170,14 +170,15 @@ await test("C: labels that restart inside a section (by creation) → straight t
   const overlap = plan(small([{ key: "x", title: "A", items: ["Row 1", "Row 5"] }, { key: "y", title: "B", items: ["Row 3", "Row 8"] }]));
   assert.deepEqual([overlap.parts[0].numbering, overlap.parts[0].total_rows], ["straight", 4], "overlapping numbers are not a run");
 });
-await test("C: a part never crosses a section or a change of word; D: names are the section's without its number, else “Body”, never a task title", () => {
+await test("C: a part never crosses a section, and (slice 1) a change of word stays in the part as the section's own word; D: names are the section's without its number, else “Body”, never a task title", () => {
   const p = plan(small([
     { key: "a", section: "a", title: "Brim: rows 1–2", items: ["Row 1", "Row 2"] },
     { key: "b", section: "a", title: "Crown", items: ["Rnd 3", "Rnd 4"] },
     { key: "c", section: "b", title: "Ear flap", items: ["Row 1"] },
     { key: "d", section: null, title: "Loose task", items: ["Row 1"] },
   ], [{ key: "a", name: "1. Hat" }, { key: "b", name: "2) Ear flaps" }]));
-  assert.deepEqual(p.parts.map((x) => [x.name, x.row_word, x.total_rows]), [["Hat", "row", 2], ["Hat 2", "round", 4], ["Ear flaps", "row", 1], ["Body", "row", 1]]);
+  assert.deepEqual(p.parts.map((x) => [x.name, x.row_word, x.total_rows]), [["Hat", "row", 4], ["Ear flaps", "row", 1], ["Body", "row", 1]]);
+  assert.deepEqual(p.parts[0].segments.map((x) => [x.name, x.row_word, x.from_row, x.to_row]), [["Brim: rows 1–2", "row", 1, 2], ["Crown", "round", 3, 4]]);
   assert.equal(setup.partNameFromSection("12. Sleeves"), "Sleeves");
   // FR1 N3: only a leading list number "N. " / "N) " goes; years, decimals and anything else stay.
   assert.equal(setup.partNameFromSection("2026 plan"), "2026 plan");

@@ -417,6 +417,240 @@
     }
   },
   {
+    "name": "craft_section",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "description": "Project UUID"
+        },
+        "segment_id": {
+          "type": "string",
+          "description": "Section UUID (from the craft screen)"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "preview",
+            "commit"
+          ],
+          "description": "read, or preview first, then commit with its fingerprint"
+        },
+        "changes": {
+          "description": "preview / commit: only the fields that change (send the same changes to commit)",
+          "type": "object",
+          "properties": {
+            "row_word": {
+              "description": "This section's word",
+              "type": "string",
+              "enum": [
+                "row",
+                "round"
+              ]
+            },
+            "flat": {
+              "description": "Worked flat (right side / wrong side alternate) or in the round",
+              "type": "boolean"
+            },
+            "start_side": {
+              "description": "Flat: the side of the section's first row (null = carried from the section before)",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "rs",
+                    "ws"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "description": "fixed = a set number of listed rows; measured = repeat until a measurement (Mark reached ends it)",
+              "type": "string",
+              "enum": [
+                "fixed",
+                "measured"
+              ]
+            },
+            "measure_text": {
+              "description": "Measured: the measurement in the pattern's words, e.g. \"hand 3 in above the thumb gap\"",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "measure_amount": {
+              "description": "Measured: the amount, e.g. 3",
+              "anyOf": [
+                {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "measure_unit": {
+              "description": "Measured: in or cm",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "in",
+                    "cm"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "estimate_repeats": {
+              "description": "Measured: about how many repeats (a guide only, never a finish line)",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "repeat_rows": {
+              "description": "Rows in one repeat (set from lines when lines are given)",
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "start_stitches": {
+              "description": "Stitches at the start of the section",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lines": {
+              "description": "The repeat's lines in order (replaces them all; [] clears)",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "words": {
+                    "type": "string",
+                    "description": "What this line of the repeat says, e.g. \"k1, p1 to end\""
+                  },
+                  "stitch_type": {
+                    "description": "Stitch type for pace, e.g. \"seed\" (lowercase, dashes)",
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "stitch_change": {
+                    "description": "Stitches gained (+) or lost (−) on this line (default 0)",
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "words"
+                ]
+              }
+            },
+            "steps": {
+              "description": "The shaping schedule in order (replaces it; [] clears)",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "every_rows": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Shape every N rounds/rows, e.g. 8"
+                  },
+                  "times": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "How many times, e.g. 6"
+                  },
+                  "first_at": {
+                    "description": "The first shaping round of this step, counted from the end of the step before (default: every_rows)",
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "words": {
+                    "description": "What the shaping round says, e.g. \"dec 1 each side\"",
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "stitch_change": {
+                    "description": "Stitches per shaping round, e.g. -2",
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "every_rows",
+                  "times"
+                ]
+              }
+            }
+          }
+        },
+        "fingerprint": {
+          "description": "The preview's fingerprint (required for commit)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_id",
+        "segment_id",
+        "action"
+      ]
+    }
+  },
+  {
     "name": "craft_setup",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

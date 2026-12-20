@@ -22,7 +22,17 @@ if (!url || !anon || !key || container !== "supabase_db_mc-pace" || !["127.0.0.1
 const root = new URL("../", import.meta.url);
 const admin = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 const psql = (sql) => execFileSync("docker", ["exec", "-i", container, "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"], { input: sql, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
-const psqlFile = (path) => psql(readFileSync(new URL(path, root), "utf8"));
+const psqlRaw = (path) => psql(readFileSync(new URL(path, root), "utf8"));
+// Craft slice 1 (084) sits on 083: applying or rolling back 083 under it takes 084 off first, and 084 goes back on
+// when 083 is applied again (so every test here runs on 083 + 084 as shipped, and 083's own steps run on 083).
+const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t";
+let off084 = false;
+const psqlFile = (path) => {
+  if (!/083_craft_interim/.test(path)) return psqlRaw(path);
+  if (has084()) { psqlRaw("supabase/rollbacks/084_craft_structure.down.sql"); off084 = true; }
+  psqlRaw(path);
+  if (off084 && path.startsWith("supabase/migrations/")) { psqlRaw("supabase/migrations/084_craft_structure.sql"); off084 = false; }
+};
 let passed = 0, failed = 0;
 const only = process.env.CRAFT_INTERIM_ONLY ? new RegExp(process.env.CRAFT_INTERIM_ONLY) : null;
 async function test(name, fn) {
@@ -412,10 +422,11 @@ try {
     const stale = await post(totalRoute, a, m.projectId, "total", { part_id: m.m1, total: 50, expected_total: 48 });
     assert.deepEqual([stale.status, stale.body.reason], [409, "lowering_retired"]);
     assert.equal(snapshot(m), all, "no row changed");
-    // Raising still works exactly as 074.
+    // Raising still works; since 084 (slice 1 follow-up 1) the new rows are numbered by their section, so the
+    // counted Top decreases (1–6) gets Rnd 7 and Rnd 8, not the piece's craft_row 55 and 56.
     const up = await post(totalRoute, a, m.projectId, "total", { part_id: m.m1, total: 56, expected_total: 54, text: "k2tog to end" });
     assert.equal(up.status, 200, JSON.stringify(up.body).slice(0, 200));
-    assert.equal(rowsOf(m.m1).split(" | ").slice(-2).join(" | "), "55=Rnd 55 · k2tog to end/false | 56=Rnd 56 · k2tog to end/false");
+    assert.equal(rowsOf(m.m1).split(" | ").slice(-2).join(" | "), "55=Rnd 7 · k2tog to end/false | 56=Rnd 8 · k2tog to end/false");
   });
 
   await test("S4b no database function rewrites a row's words except 083's craft_relabel / craft_relabel_undo", async () => {
@@ -894,8 +905,10 @@ try {
     assert.equal((await post(totalRoute, a, m.projectId, "total", { part_id: m.m1, total: 56, expected_total: 54, text: "k2tog to end" })).status, 200);
     const all = snapshot(m);
     const u = await reach(a, m, { action: "undo", change_id: c.body.result.change_id });
-    assert.deepEqual([u.status, u.body.reason], [409, "total_changed"]);
-    assert.equal(u.body.error, "The total changed since (now 56 rounds, was 54), so Mark reached can't be undone. Nothing was changed.");
+    // Since 084 the raise is a stored change with its own Undo (slice 1 follow-up 2), so Undo Mark reached names it
+    // as the later change to undo first.
+    assert.deepEqual([u.status, u.body.reason], [409, "later_change"]);
+    assert.equal(u.body.error, "A later change on this piece is still in effect. Undo that first.");
     assert.doesNotMatch(u.body.error, /ticked|saved/);
     assert.equal(snapshot(m), all, "nothing changed");
     assert.equal(psql(`SELECT count(*) FROM craft_counter_changes WHERE id='${c.body.result.change_id}' AND undone_at IS NULL;`), "1");
@@ -1131,6 +1144,10 @@ try {
 
   // ── S8 ──────────────────────────────────────────────────────────────────────
   await test("S8 rollback: craft_set_total stays exactly 083's (never 074's), lowering stays refused, the new functions go, the stored changes and starts are kept; re-apply brings Undo back; rolling back twice is safe", async () => {
+    // 083's own rollback proof runs on 083: 084 (whose rollback is proven in test-craft-structure-db.mjs) is off for it.
+    const had084 = has084();
+    if (had084) { psqlRaw("supabase/rollbacks/084_craft_structure.down.sql"); await schemaReloaded(a); }
+    try {
     const m = seed(a.id);
     psqlFile("supabase/migrations/083_craft_interim.sql");
     // Fix round 2: a kept section's stored choice rides through the rollback (renamed, never dropped) and back.
@@ -1175,6 +1192,9 @@ try {
     const u = await reach(a, m, { action: "undo", change_id: c.body.result.change_id });
     assert.equal(u.status, 200, JSON.stringify(u.body).slice(0, 200));
     assert.equal(u.body.view.active_part.section.name, "Hand");
+    } finally {
+      if (had084) { psqlRaw("supabase/migrations/084_craft_structure.sql"); await schemaReloaded(a); }
+    }
   });
 } finally {
   for (const id of users) psql(`DELETE FROM craft_timers WHERE user_id='${id}'; DELETE FROM work_sessions WHERE user_id='${id}'; DELETE FROM projects WHERE user_id='${id}';`);

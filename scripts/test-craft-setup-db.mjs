@@ -38,7 +38,13 @@ const down075 = `${down076}\n${readFileSync(new URL("../supabase/rollbacks/075_c
 const up083 = readFileSync(new URL("../supabase/migrations/083_craft_interim.sql", import.meta.url), "utf8");
 const down083 = readFileSync(new URL("../supabase/rollbacks/083_craft_interim.down.sql", import.meta.url), "utf8");
 const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)') IS NOT NULL;") === "t";
+// Craft slice 1 (084) sits on 083: it comes off first (before any probe: it renames 074's craft_rows while applied)
+// and goes back last; its rollback keeps its facts in *_084_kept tables.
+const up084 = readFileSync(new URL("../supabase/migrations/084_craft_structure.sql", import.meta.url), "utf8");
+const down084 = readFileSync(new URL("../supabase/rollbacks/084_craft_structure.down.sql", import.meta.url), "utf8");
+const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t";
 let had083 = false;
+let had084 = false;
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function connection(label) {
@@ -133,7 +139,7 @@ function seedProject(owner, name, tasks, { sections = ["Main"] } = {}) {
 }
 const rowsOf = (word, from, to, done = 0, units = null, extra = "") => Array.from({ length: to - from + 1 }, (_, i) => [`${word} ${from + i}${extra}`, from + i <= done, units]);
 const projectPlan = (payload) => ({ active_part_index: payload.active_part_index, parts: payload.parts.map((p) => ({ row_word: p.row_word, total_rows: p.total_rows, stitch_count: p.stitch_count,
-  segments: p.segments.map(({ task_id, from_row, to_row }) => ({ task_id, from_row, to_row })), rows: p.rows.map(({ item_id, row }) => ({ item_id, row })) })) });
+  segments: p.segments.map(({ task_id, from_row, to_row, row_word }) => ({ task_id, from_row, to_row, row_word })), rows: p.rows.map(({ item_id, row }) => ({ item_id, row })) })) });
 async function sqlPlan(who, projectId) {
   const res = await who.client.rpc("craft_setup_plan", { p_user_id: who.id, p_project_id: projectId });
   assert.ifError(res.error);
@@ -170,6 +176,8 @@ let rights071, functions071;
 try {
   // FR1 (F5): the 071 state is captured from a FRESH 071 apply (071 down, 071 up), never from after 072's down.
   await test("072 applies on top of a fresh 071; the 071 rights are captured from that fresh apply", () => {
+    had084 = has084();
+    if (had084) psql(down084);
     had083 = has083();
     if (had083) psql(down083);
     if (has075()) psql(down075);
@@ -185,6 +193,10 @@ try {
     psql(up073);
     psql(up074);
     psql(up075);
+    // 084 moves the word to the section in the shared planner (craft_plan_core), so the tests below run on 083 + 084
+    // as shipped; they come off again only for the two 072 rollback tests at the end.
+    if (had083) psql(up083);
+    if (had084) psql(up084);
   });
   await test("072 functions: SECURITY INVOKER, EXECUTE for authenticated and service_role only (not anon, not PUBLIC)", () => {
     for (const fn of FUNCTIONS) {
@@ -251,7 +263,7 @@ try {
         .map(([title, from, to]) => ({ title: `Step ${title}`, rows: rowsOf("Row", from, to, 58, "195", ": chart row") })),
       { title: "Border", rows: [["Round 1"], ["Round 2"]] },
     ]);
-    assert.deepEqual((await parity(a, blanket.projectId, "blanket")).sql.parts.map((p) => [p.row_word, p.total_rows, p.stitch_count, p.segments.length]), [["row", 157, 195, 11], ["round", 2, null, 1]]);
+    assert.deepEqual((await parity(a, blanket.projectId, "blanket")).sql.parts.map((p) => [p.row_word, p.total_rows, p.stitch_count, p.segments.length]), [["row", 159, null, 12]]); // 084: one piece, the Border keeps its own word
     const scarf = seedProject(a.id, "Scarf shape", [0, 1, 2, 3, 4, 5].map((k) => ({ title: `Scarf rows ${k * 100 + 1}–${Math.min(519, k * 100 + 100)}`, rows: rowsOf("Row", k * 100 + 1, Math.min(519, k * 100 + 100), 118, "30") })));
     assert.equal((await parity(a, scarf.projectId, "scarf")).sql.active_part_index, 0);
     // Sections, unsectioned last, a creation-time tie broken by id, a swatch, a word change and a non-continuing number.
@@ -269,8 +281,8 @@ try {
     ], { sections: ["A", "B"] });
     const order = await parity(a, mixed.projectId, "order");
     // S4: one part per section and row word; A's numbers run on (by first number), B's restart (straight through); unsectioned last as "Body".
-    assert.deepEqual(order.plan.parts.map((p) => [p.name, p.total_rows, p.segments.length, p.numbering]), [["A", 6, 2, "labels"], ["A 2", 11, 2, "labels"], ["B", 3, 2, "straight"], ["Body", 3, 1, "labels"]]);
-    assert.deepEqual(order.plan.parts[0].segments.map((g) => g.task_id), [tieA, tieB], "by first row number, not by creation");
+    assert.deepEqual(order.plan.parts.map((p) => [p.name, p.total_rows, p.segments.length, p.numbering]), [["A", 11, 4, "labels"], ["B", 3, 2, "straight"], ["Body", 3, 1, "labels"]]); // 084: Rnd and Row tasks of one section are one piece
+    assert.deepEqual(order.plan.parts[0].segments.slice(0, 2).map((g) => g.task_id), [tieA, tieB], "by first row number, not by creation");
     const orderPv = await preview(a, mixed.projectId);
     assert.equal((await create(a, mixed.projectId, orderPv)).status, 201);
     const written = psql(`SELECT string_agg(s.name, '|' ORDER BY p.sort_order, s.sort_order) FROM craft_segments s JOIN craft_parts p ON p.id = s.part_id WHERE p.project_id='${mixed.projectId}';`);
@@ -687,6 +699,8 @@ try {
   await test("072 down returns the schema to 071 (functions and rights), keeps craft rows; 072 re-applies", () => {
     const data = () => psql(`SELECT count(*) FROM craft_parts; SELECT count(*) FROM task_checklist_items WHERE craft_part_id IS NOT NULL;`);
     const kept = data();
+    if (has084()) psql(down084);
+    if (has083()) psql(down083);
     if (has075()) psql(down075);
     psql(down074);
     psql(down073);
@@ -728,9 +742,14 @@ try {
     psql(up074);
     psql(up075);
     assert.equal(psql("SELECT has_table_privilege('service_role','craft_parts','SELECT') AND NOT has_table_privilege('service_role','craft_parts','TRUNCATE');"), "t", "the stack is left with 072 applied over a fresh 071");
+    // The two 072 rollback tests are done: 083 and 084 go back on (the stack ends as it started).
+    if (had083) psql(up083);
+    if (had084) psql(up084);
+    had083 = had084 = false;
   });
 } finally {
   if (had083) psql(up083);
+  if (had084) psql(up084);
   for (const id of users.reverse()) {
     const { error } = await admin.auth.admin.deleteUser(id);
     if (error) { failed++; console.error("cleanup failed", error.message); }

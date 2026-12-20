@@ -31,6 +31,16 @@ const down075 = `${down076}\n${readFileSync(new URL("../supabase/rollbacks/075_c
 const up083 = readFileSync(new URL("../supabase/migrations/083_craft_interim.sql", import.meta.url), "utf8");
 const down083 = readFileSync(new URL("../supabase/rollbacks/083_craft_interim.down.sql", import.meta.url), "utf8");
 const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)') IS NOT NULL;") === "t";
+// Craft slice 1 (084) sits on 083: it comes off first (before any probe: it renames 074's craft_rows while applied)
+// and goes back last; its rollback keeps its facts in *_084_kept tables.
+const up084 = readFileSync(new URL("../supabase/migrations/084_craft_structure.sql", import.meta.url), "utf8");
+const down084 = readFileSync(new URL("../supabase/rollbacks/084_craft_structure.down.sql", import.meta.url), "utf8");
+const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t";
+// The S1-era tests below take 075 off and back on; 084 patches 075's planner and setup writer, so it comes off with
+// 075 and goes back after it (083 stays on, as it did before 084).
+let off084 = false;
+const down075Under084 = () => { if (has084()) { psql(down084); off084 = true; } psql(down075); };
+const up075Under084 = () => { psql(up075); if (off084) { psql(up084); off084 = false; } };
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 function connection(label) {
   const child = spawn("docker", ["exec", "-i", container, "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"]);
@@ -173,7 +183,7 @@ try {
   // ── MUST HOLD: projects set up the old way are unchanged by 075 ──────────
   let old = {};
   await test("075 leaves projects set up the old way untouched: mittens (4 parts, sittings, notes, rip-back, timer), a blanket (quarters, band checks), a garter scarf (ridges) hash the same before and after; they keep working", async () => {
-    psql(down075); await waitForRpc(false);
+    down075Under084(); await waitForRpc(false);
     const m = seed(a, mitten());
     assert.equal(setUpOldWay(a.id, m.projectId, ["Mitten 1 · Cuff", "Mitten 1 · Hand", "Mitten 1 · Top decreases", "Mitten 1 · Thumb"]), 4);
     const parts = Object.fromEntries(psql(`SELECT name || '=' || id FROM craft_parts WHERE project_id='${m.projectId}';`).split("\n").map((l) => l.split("=")).map(([n, id]) => [n.split(" · ")[1].split(" ")[0], id]));
@@ -200,6 +210,8 @@ INSERT INTO craft_yarns (user_id, project_id, part_id, name) VALUES ('${a.id}','
     const before = [m, bl, gs].map((p) => projectState(p.projectId));
     psql(up075); await waitForRpc(true);
     assert.deepEqual([m, bl, gs].map((p) => projectState(p.projectId)), before, "every craft row, link, tick, unit and sitting is as 074 left it (075's one new column aside)");
+    // 084 goes back on only now: it adds its own columns (each section's word and flat), proven in test-craft-structure-db.mjs.
+    if (off084) { psql(up084); off084 = false; await waitForRpc(true); }
     // FR2: 075 records how each old part is numbered, from its rows: every S1C-made part reads its labels as row numbers.
     assert.equal(psql(`SELECT string_agg(DISTINCT row_numbering, ',') FROM craft_parts WHERE project_id IN ('${m.projectId}','${bl.projectId}','${gs.projectId}');`), "label");
     // And they keep working under 075: Row done on the cuff, the screens read them.
@@ -224,7 +236,7 @@ INSERT INTO craft_yarns (user_id, project_id, part_id, name) VALUES ('${a.id}','
       assert.deepEqual(sql.stops, []);
       assert.equal(sql.active_part_index, plan.active_part_index);
       assert.deepEqual(sql.parts.map(({ stitch_count: _s, ...rest }) => rest), plan.parts.map((x) => ({ row_word: x.row_word, total_rows: x.total_rows,
-        segments: x.segments.map(({ task_id, from_row, to_row }) => ({ task_id, from_row, to_row })), rows: x.rows.map(({ item_id, row }) => ({ item_id, row })) })));
+        segments: x.segments.map(({ task_id, from_row, to_row, row_word }) => ({ task_id, from_row, to_row, row_word })), rows: x.rows.map(({ item_id, row }) => ({ item_id, row })) })));
       assert.equal(psql(`SELECT craft_setup_fingerprint('${a.id}','${p.projectId}');`), craftSetupFingerprint(snap), craftSetupFingerprintText(snap).slice(0, 60));
     }
   });
@@ -385,9 +397,9 @@ INSERT INTO craft_yarns (user_id, project_id, part_id, name) VALUES ('${a.id}','
   });
   await test("Reset re-points by task + row number when the row's item was deleted and made again in the same task", async () => {
     const m = seed(a, mitten());
-    psql(down075); await waitForRpc(false);
+    down075Under084(); await waitForRpc(false);
     setUpOldWay(a.id, m.projectId, ["Mitten 1 · Cuff", "Mitten 1 · Hand", "Mitten 1 · Top decreases", "Mitten 1 · Thumb"]);
-    psql(up075); await waitForRpc(true);
+    up075Under084(); await waitForRpc(true);
     const cuff = psql(`SELECT id FROM craft_parts WHERE project_id='${m.projectId}' AND name LIKE '%Cuff';`);
     psql(`INSERT INTO craft_notes (user_id, project_id, part_id, row, text) VALUES ('${a.id}','${m.projectId}','${cuff}',30,'note on round 30');`);
     const sort = psql(`SELECT sort_order FROM task_checklist_items WHERE task_id='${m.taskIds.cuff}' AND starts_with(text, 'Rnd 30 ·');`);
@@ -401,9 +413,9 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) VALUES ('$
   await test("The live scarf's break: the old part's tasks deleted and made again (force), the part kept hidden with its sittings; Set up refuses; Reset sets up “Scarf” and lists the sittings that can't be matched", async () => {
     const p = seed(a, { project: { name: "Fake One Row Scarf (old)", tags: ["knitting"] }, sections: [{ key: "s", name: "1. Scarf" }], tasks: [
       { key: "o1", section: "s", title: "Old rows 1–50", unit_count: null, work_type: null, created: 0, items: Array.from({ length: 50 }, (_, i) => `Row ${i + 1}`) }] });
-    psql(down075); await waitForRpc(false);
+    down075Under084(); await waitForRpc(false);
     setUpOldWay(a.id, p.projectId, ["Body"]);
-    psql(up075); await waitForRpc(true);
+    up075Under084(); await waitForRpc(true);
     const bodyPart = psql(`SELECT id FROM craft_parts WHERE project_id='${p.projectId}';`);
     psql(`UPDATE task_checklist_items SET is_done = true WHERE task_id='${p.taskIds.o1}' AND craft_row <= 10;`);
     const s = psql(`SELECT (work_session_create('${a.id}', jsonb_build_object('project_id','${p.projectId}','session_date','2026-11-09','minutes',30), ARRAY(SELECT id FROM task_checklist_items WHERE task_id='${p.taskIds.o1}' AND craft_row <= 10), false))->>'session_id';`);
@@ -687,13 +699,13 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) VALUES ('$
       { key: "crown", section: "b", title: "Crown · Rnds: r", unit_count: null, work_type: null, created: 1, items: ["Rnd 1", "Rnd 2"] },
       { key: "top", section: "b", title: "Top · Rnds: r", unit_count: null, work_type: null, created: 2, items: ["Rnd 3"] }] });
     const p = seed(c, desc());
-    psql(down075); await waitForRpc(false);
+    down075Under084(); await waitForRpc(false);
     setUpOldWay(c.id, p.projectId, ["Brim", "Crown"]);
     const parts = Object.fromEntries(psql(`SELECT name || '=' || id FROM craft_parts WHERE project_id='${p.projectId}';`).split("\n").map((l) => l.split("=")));
     psql(`UPDATE task_checklist_items SET text = 'Row 7 · (renamed)' WHERE task_id='${p.taskIds.brim}' AND text = 'Row 2';`);
     const empty = randomUUID();
     psql(`INSERT INTO craft_parts (id, user_id, project_id, name, sort_order, total_rows) VALUES ('${empty}','${c.id}','${p.projectId}','Empty',2,4);`);
-    psql(up075); await waitForRpc(true);
+    up075Under084(); await waitForRpc(true);
     assert.deepEqual(psql(`SELECT name || ':' || row_numbering FROM craft_parts WHERE project_id='${p.projectId}' ORDER BY sort_order;`).split("\n"), ["Brim:straight", "Crown:label", "Empty:straight"]);
     assert.ok(parts.Brim && parts.Crown);
   });
@@ -761,6 +773,8 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) VALUES ('$
     const sigs = ["craft_setup_fingerprint(uuid,uuid)", "craft_setup_plan(uuid,uuid)", "craft_setup_project(uuid,uuid,jsonb,text)"];
     const data = () => psql("SELECT count(*) FROM craft_parts; SELECT count(*) FROM task_checklist_items WHERE unit_count IS NOT NULL; SELECT count(*) FROM craft_sitting_details;");
     const kept = data();
+    const had084 = has084();
+    if (had084) psql(down084);
     const had083 = has083();
     if (had083) psql(down083);
     psql(down075);
@@ -780,11 +794,13 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) VALUES ('$
     psql(up075);
     assert.ok(has075());
     if (had083) psql(up083);
+    if (had084) psql(up084);
     assert.equal(psql("SELECT has_function_privilege('authenticated','craft_reset_project(uuid,uuid,jsonb,text)','EXECUTE') AND NOT has_function_privilege('anon','craft_reset_project(uuid,uuid,jsonb,text)','EXECUTE');"), "t");
     await waitForRpc(true);
   });
 } finally {
   if (!has075()) { try { psql(up075); } catch (e) { failed++; console.error("restore 075 failed", e.message); } }
+  if (off084) { try { psql(up084); } catch (e) { failed++; console.error("restore 084 failed", e.message); } }
   for (const id of users) psql(`DELETE FROM craft_timers WHERE user_id='${id}'; DELETE FROM work_sessions WHERE user_id='${id}'; DELETE FROM projects WHERE user_id='${id}';`);
   for (const id of users.reverse()) {
     const { error } = await admin.auth.admin.deleteUser(id);

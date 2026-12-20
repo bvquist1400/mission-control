@@ -178,7 +178,9 @@ await test("Projects already on the craft screen: the blanket- and scarf-shaped 
   const scarf = snapOf([0, 1, 2, 3, 4, 5].map((k) => ({ title: `Scarf rows ${k * 100 + 1}–${Math.min(519, k * 100 + 100)}`, rows: Array.from({ length: Math.min(519, k * 100 + 100) - k * 100 }, (_, i) => [`Row ${k * 100 + i + 1}`, k * 100 + i < 118, 30]) })));
   // What the generic rule would make of them (they keep their S1 setup):
   const b = planCraftSetup(blanket), s = planCraftSetup(scarf);
-  assert.deepEqual(b.parts.map((p) => [p.name, p.row_word, p.total_rows, p.segments.length, p.current_row, p.stitch_count]), [["s1", "row", 157, 11, 59, 195], ["s1 2", "round", 2, 1, 1, null]]);
+  // Slice 1 (084): one part per section group whatever the word; the Border's rounds are its own section (word "round").
+  assert.deepEqual(b.parts.map((p) => [p.name, p.row_word, p.total_rows, p.segments.length, p.current_row, p.stitch_count]), [["s1", "row", 159, 12, 59, null]]);
+  assert.deepEqual(b.parts[0].segments.map((x) => x.row_word), [...Array(11).fill("row"), "round"]);
   assert.deepEqual(s.parts.map((p) => [p.total_rows, p.segments.length, p.current_row, p.stitch_count]), [[519, 6, 119, 30]]);
   assert.equal(b.default_craft, "crochet");
   for (const snap of [blanket, scarf]) {
@@ -189,15 +191,16 @@ await test("Projects already on the craft screen: the blanket- and scarf-shaped 
 });
 
 // ── Grouping and parsing rules ────────────────────────────────────────
-await test("Grouping (S4): one part per section and row word; never across a section; labels that run on keep their numbers (gaps named)", () => {
+await test("Grouping (S4, slice 1): one part per section, whatever the word (the word moves to each section); never across a section; labels that run on keep their numbers (gaps named)", () => {
   const plan = planCraftSetup(snapOf([
     { title: "A · One: r", section: "s1", rows: rnds(1, 5) },
     { title: "A · Two: r", section: "s1", rows: rnds(6, 8) },          // runs on
     { title: "A · Three: r", section: "s1", rows: rnds(10, 12) },      // still runs on, with a gap at 9
     { title: "B · Four: r", section: "s2", rows: rnds(13, 14) },       // other section: new part
-    { title: "B · Five", section: "s2", rows: [["Row 15"], ["Row 16"]] }, // other word: new part
+    { title: "B · Five", section: "s2", rows: [["Row 15"], ["Row 16"]] }, // other word: same part, its own word (084)
   ], { sections: ["s1", "s2"] }));
-  assert.deepEqual(plan.parts.map((p) => [p.name, p.segments.length, p.total_rows, p.numbering]), [["s1", 3, 12, "labels"], ["s2", 1, 14, "labels"], ["s2 2", 1, 16, "labels"]]);
+  assert.deepEqual(plan.parts.map((p) => [p.name, p.segments.length, p.total_rows, p.numbering]), [["s1", 3, 12, "labels"], ["s2", 2, 16, "labels"]]);
+  assert.deepEqual(plan.parts[1].segments.map((x) => [x.name, x.row_word]), [["B · Four: r", "round"], ["B · Five", "row"]]);
   assert.deepEqual(plan.parts[0].gaps, [[9, 9]]);
 });
 await test("Order: sections by sort order, tasks by creation then id, unsectioned last", () => {

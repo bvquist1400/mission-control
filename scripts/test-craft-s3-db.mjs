@@ -30,6 +30,11 @@ const down075 = `${down076}\n${readFileSync(new URL("../supabase/rollbacks/075_c
 const up083 = readFileSync(new URL("../supabase/migrations/083_craft_interim.sql", import.meta.url), "utf8");
 const down083 = readFileSync(new URL("../supabase/rollbacks/083_craft_interim.down.sql", import.meta.url), "utf8");
 const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)') IS NOT NULL;") === "t";
+// Craft slice 1 (084) sits on 083: it comes off first (before any probe: it renames 074's craft_rows while applied)
+// and goes back last; its rollback keeps its facts in *_084_kept tables.
+const up084 = readFileSync(new URL("../supabase/migrations/084_craft_structure.sql", import.meta.url), "utf8");
+const down084 = readFileSync(new URL("../supabase/rollbacks/084_craft_structure.down.sql", import.meta.url), "utf8");
+const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t";
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function connection(label) {
@@ -160,6 +165,9 @@ const NEW_FUNCTIONS = ["craft_sitting_rows(uuid,uuid,uuid)", "craft_frog(uuid,uu
 const REPLACED = ["work_session_create(uuid,jsonb,uuid[],boolean)", "work_session_update(uuid,uuid,jsonb,uuid[])", "craft_rows(uuid,uuid,integer,integer,text,uuid)",
   "craft_log_sitting(uuid,uuid,boolean,integer,integer,date,timestamp with time zone,timestamp with time zone,integer,integer,integer,integer,text,text)", "craft_remove_blockers(uuid,uuid)",
   "craft_timer(uuid,text,uuid,uuid,integer,integer,boolean)"];
+// 084 gives Row done / Undo / Fix count two optional arguments (a tap's key and the screen's place), so while it is
+// applied craft_rows carries 8 arguments (074's 6-argument body stays, renamed craft_rows_074).
+const replacedNow = () => REPLACED.map((fn) => (fn === "craft_rows(uuid,uuid,integer,integer,text,uuid)" && has084() ? "craft_rows(uuid,uuid,integer,integer,text,uuid,text,jsonb)" : fn));
 /** Every craft_/work_session function's body and grants, work_session_items' columns, the craft tables and their policies: what 074's rollback must give back. */
 const schemaState = () => psql(`SELECT md5(string_agg(p.oid::regprocedure::text || ':' || md5(pg_get_functiondef(p.oid)) || ':' || coalesce(p.proacl::text, ''), ',' ORDER BY p.oid::regprocedure::text)) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'craft_%' OR p.proname LIKE 'work_session%');
 SELECT string_agg(table_name || '.' || column_name || ':' || data_type || ':' || is_nullable || ':' || coalesce(column_default, ''), ',' ORDER BY table_name, ordinal_position) FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN ('work_session_items', 'craft_timers');
@@ -217,7 +225,7 @@ try {
     for (const right of ["SELECT", "INSERT", "UPDATE", "DELETE"]) assert.equal(psql(`SELECT has_table_privilege('anon', 'craft_frogs', '${right}');`), "f", `anon ${right}`);
     assert.equal(psql("SELECT count(*) FROM pg_class c, aclexplode(c.relacl) x WHERE c.oid='public.craft_frogs'::regclass AND x.grantee = 0;"), "0", "nothing for PUBLIC");
     assert.equal(psql("SELECT count(*) FROM pg_trigger WHERE tgrelid='public.craft_frogs'::regclass AND tgname='trg_craft_frogs_ownership';"), "1");
-    for (const fn of [...NEW_FUNCTIONS, ...REPLACED]) {
+    for (const fn of [...NEW_FUNCTIONS, ...replacedNow()]) {
       assert.equal(psql(`SELECT to_regprocedure('${fn}') IS NOT NULL;`), "t", fn);
       assert.equal(psql(`SELECT prosecdef FROM pg_proc WHERE oid = '${fn}'::regprocedure;`), "f", `${fn} SECURITY INVOKER`);
       for (const [role, can] of [["authenticated", "t"], ["service_role", "t"], ["anon", "f"]]) assert.equal(psql(`SELECT has_function_privilege('${role}', '${fn}', 'EXECUTE');`), can, `${fn} ${role}`);
@@ -841,6 +849,8 @@ try {
     const kept = sessions();
     const finished = psql("SELECT count(*) FROM work_session_items WHERE NOT in_progress;");
     assert.notEqual(psql("SELECT count(*) FROM work_session_items WHERE in_progress;"), "0", "there are in-progress links to drop");
+    const had084 = has084();
+    if (had084) psql(down084);
     const had083 = has083();
     if (had083) psql(down083);
     if (has075()) psql(down075);
@@ -864,7 +874,8 @@ try {
     psql(up074);
     psql(up075);
     if (had083) psql(up083);
-    for (const fn of [...NEW_FUNCTIONS, ...REPLACED]) assert.equal(psql(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), "t", fn);
+    if (had084) psql(up084);
+    for (const fn of [...NEW_FUNCTIONS, ...replacedNow()]) assert.equal(psql(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), "t", fn);
   });
 } finally {
   for (const id of users) psql(`DELETE FROM craft_timers WHERE user_id='${id}'; DELETE FROM work_sessions WHERE user_id='${id}'; DELETE FROM projects WHERE user_id='${id}';`);
