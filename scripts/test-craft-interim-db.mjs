@@ -904,10 +904,10 @@ try {
   // ── Fix round 3 ─────────────────────────────────────────────────────────────
   await test("R3-1 range rows whatever the spaces (nonbreaking / narrow nonbreaking before or after the dash, after the word, around \"to\"): the whole section gets neither choice, forced choices are refused and no row changes; the backfill reads a first-row range the same way", async () => {
     const variants = [
-      ["NBSP before the dash", "Rnd 52 –53 · k2tog"], ["NBSP after the dash", "Rnd 52– 53 · k2tog"],
-      ["narrow NBSP before the dash", "Rnd 52 –53 · k2tog"], ["narrow NBSP after the dash", "Rnd 52– 53 · k2tog"],
-      ["NBSP on both sides", "Rnd 52 – 53 · k2tog"], ["NBSP after the word", "Rnd 52–53 · k2tog"],
-      ["narrow NBSP around 'to'", "rnd 52 to 53 · k2tog"],
+      ["NBSP before the dash", "Rnd 52\u00a0–53 · k2tog"], ["NBSP after the dash", "Rnd 52–\u00a053 · k2tog"],
+      ["narrow NBSP before the dash", "Rnd 52\u202f–53 · k2tog"], ["narrow NBSP after the dash", "Rnd 52–\u202f53 · k2tog"],
+      ["NBSP on both sides", "Rnd 52\u00a0–\u00a053 · k2tog"], ["NBSP after the word", "Rnd\u00a052–53 · k2tog"],
+      ["narrow NBSP around 'to'", "rnd 52\u202fto\u202f53 · k2tog"],
     ];
     for (const [name, text] of variants) {
       const r = seed(a.id, { handTicked: 21 });
@@ -927,7 +927,7 @@ try {
     }
     // The first row of a section is where the backfill reads its start: a range there (with a nonbreaking space) is no label.
     const f = seed(a.id, { handTicked: 21 });
-    psql(`UPDATE task_checklist_items SET text = ${lit("Rnd 50 –51 · k2tog")} WHERE id='${f.items["m1:49"]}';`);
+    psql(`UPDATE task_checklist_items SET text = ${lit("Rnd 50\u00a0–51 · k2tog")} WHERE id='${f.items["m1:49"]}';`);
     psqlFile("supabase/migrations/083_craft_interim.sql");
     assert.equal(psql(`SELECT rule || '/' || start_number FROM craft_section_starts WHERE part_id='${f.m1}' AND segment_id='${f.segs.top}';`), "default_1/1");
     const ft = secOf(await relabelPlanOf(a, f), f, "top");
