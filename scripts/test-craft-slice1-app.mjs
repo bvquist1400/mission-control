@@ -111,6 +111,19 @@ await test("Open until reached (the measuring step): while the section is open i
   assert.equal(M.isMeasureStepText("Change to 4 mm needles"), false);
 });
 
+await test("Open until reached (Pace, shared time): with a measured section still open, the shared finish date reads 'At least' too; unchanged otherwise", async () => {
+  const shared = await import("../src/lib/craft/shared.ts");
+  const time = { counted: 2, today: "2026-12-01", projects: [{ project_id: "p", needed: 5, state: "fits", finish: "2026-12-22", due: "2026-12-30" }] };
+  const facts = [{ key: "finish", label: "Finish", strong: "At least Fri, Dec 18", small: "Open until it measures." }];
+  const open = shared.finishFactWithShared(facts, time, "p", true)[0];
+  assert.equal(open.strong, "At least Fri, Dec 18 at this project's pace");
+  assert.match(open.small, /At least Tue, Dec 22 with time shared\.$/);
+  const listed = shared.finishFactWithShared([{ ...facts[0], strong: "About Fri, Dec 18", small: "" }], time, "p")[0];
+  assert.match(listed.small, /^About Tue, Dec 22 with time shared\.$/);
+  const src = readFileSync(new URL("../src/components/craft/CraftPace.tsx", import.meta.url), "utf8");
+  assert.match(src, /finishFactWithShared\(sheet\.facts, shared, projectId, Boolean\(estimate\.until_measures\?\.length\)\)/);
+});
+
 await test("Open until reached (Ravelry): the open section's round still to come keeps the % under 100 and Finished off; reached, it is 100", () => {
   const open = ravelryProgress(buildCraftView(hat()));
   assert.equal(open.all_finished, false);

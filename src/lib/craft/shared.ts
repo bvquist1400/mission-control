@@ -444,18 +444,20 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
 /**
  * Pace fixes 5: the This project tab's Finish fact when the project shares time with another: its own date stays
  * ("About Fri, Dec 18 at this project's pace") and the shared date is added ("About Tue, Dec 22 with time shared").
- * Facts come back unchanged when the project isn't shared (alone, or no shared time read yet).
+ * Facts come back unchanged when the project isn't shared (alone, or no shared time read yet). `untilMeasures`
+ * (084): the project has a measured section still open, so the shared date reads "At least" too.
  */
-export function finishFactWithShared(facts: EstimateFact[], shared: SharedTime | "failed" | null, projectId: string): EstimateFact[] {
+export function finishFactWithShared(facts: EstimateFact[], shared: SharedTime | "failed" | null, projectId: string, untilMeasures = false): EstimateFact[] {
   if (!shared || shared === "failed" || shared.counted < 2) return facts;
   const line = shared.projects.find((project) => project.project_id === projectId);
   if (!line || line.needed === null || line.state === "no_time") return facts;
   const wd = (date: string) => `${weekdayDate(date)}${date.slice(0, 4) === shared.today.slice(0, 4) ? "" : `, ${date.slice(0, 4)}`}`;
-  const withShared = line.finish === null ? (line.state === "short" ? "No date with time shared (it doesn't finish within the plan)." : "No date with time shared (too far out to work out).") : `About ${wd(line.finish)} with time shared`
+  const withShared = line.finish === null ? (line.state === "short" ? "No date with time shared (it doesn't finish within the plan)." : "No date with time shared (too far out to work out).") : `${untilMeasures ? "At least" : "About"} ${wd(line.finish)} with time shared`
     + `${line.state === "short" ? ` (${plural(daysBetween(line.due, line.finish), "day")} late)` : line.state === "tight" && line.finish === line.due ? " (the due date)" : ""}.`;
   return facts.map((fact) => {
     if (fact.key !== "finish") return fact;
-    const own = /^About /.test(fact.strong) ? `${fact.strong} at this project's pace` : fact.strong;
+    // 084 (rule 8b): a measured section still open makes every finish date "at least".
+    const own = /^(About|At least) /.test(fact.strong) ? `${fact.strong} at this project's pace` : fact.strong;
     return { ...fact, strong: own, small: `${fact.small} ${withShared}`.trim() };
   });
 }
