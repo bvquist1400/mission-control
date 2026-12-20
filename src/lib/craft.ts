@@ -4,7 +4,7 @@ import { LONG_RUN_MINUTES, SITTING_MAX_MINUTES, countFromCheckText, isCountItemT
 import type { Database } from "@/types/supabase.generated";
 import type { RavelryState } from "@/lib/ravelry/types";
 import { counterWords, sectionNumbers, type ReachPlan, type SectionNo, type SectionStart } from "@/lib/craft/counter";
-import { measuredProgressText, openPlace, openSectionsOf, type CraftPosition, type CraftSections, type MeasuredSegment, type SectionFacts } from "@/lib/craft/measured";
+import { measuredProgressText, openMeasureSteps, openPlace, openSectionsOf, type CraftPosition, type CraftSections, type MeasuredSegment, type SectionFacts } from "@/lib/craft/measured";
 
 type Row<T extends keyof Database["public"]["Tables"]> = Database["public"]["Tables"][T]["Row"];
 export type CraftPart = Pick<Row<"craft_parts">, "id" | "name" | "sort_order" | "total_rows" | "row_word" | "quarters" | "quarter" | "quarter_row" | "ridges" | "stitch_count">
@@ -373,7 +373,9 @@ export function buildCraftView(input: CraftInput) {
   // screen's part is sent once, as row_states (`partRowsOf` reads either).
   const part_rows: Record<string, RowState[]> = Object.fromEntries(parts.filter((part) => part.id !== active_part?.id).map((part) => [part.id, rowStatesOf(part.id)]));
   const rowsOfPart = (partId: string) => (partId === active_part?.id ? row_states : part_rows[partId] ?? []);
-  const checks = placeChecks(parts, input.items, input.plain_items ?? [], input.segments)
+  // 084 (rule 8b): an open measured section's measuring step is its Mark reached cue, never a step to tick by hand.
+  const measureSteps = openMeasureSteps(input.items, input.plain_items ?? [], input.segments as MeasuredSegment[]);
+  const checks = placeChecks(parts, input.items, (input.plain_items ?? []).filter((item) => !measureSteps.has(item.id)), input.segments)
     .map((check) => ({ ...check, n: numbersOf.get(check.part_id)?.get(check.row)?.n ?? check.row }));
   // FR4 (Fable 3): only a check at the current row is a card that Row done asks about; older ones passed unticked (Fix
   // count, "Not yet") are the quiet "N earlier steps not ticked" list; a step after the project's last row shows once

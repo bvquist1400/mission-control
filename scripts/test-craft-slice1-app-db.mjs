@@ -202,6 +202,7 @@ await test("S1B 5 the sleeve: the shaping lines on the screen, and Mark reached 
   const words = text(screen(c.body.view));
   assert.match(words, /Next decrease on round 32 \(in 5\) · Decrease 4 of 10 · 54 stitches/);
   assert.match(words, /Repeats completed 27/);
+  assert.doesNotMatch(words, /After the last round|Check: sleeve/, "the measuring step is not a card");
   age(p.projectId);
   const c70 = await post(rowRoute, a, p.projectId, "row", { part_id: p.part, mode: "correct", client_key: tapKey(), position: c.body.view.place, to_row: 70 });
   assert.equal(c70.status, 200);
@@ -318,6 +319,9 @@ await test("S1B 9 open until reached: a hat whose measured body is knitted past 
   assert.equal(v.parts[0].finished, false, "Parts");
   assert.equal(v.projects.find((x) => x.id === h.projectId).progress, "Body · repeats completed 6", "the project list");
   assert.match(text(screen(v)), /past the estimate/);
+  // The measuring step is the Mark reached cue only: no "After the last round" card with a Done that would tick it by hand.
+  assert.doesNotMatch(text(screen(v)), /After the last round|Check: body 6 in/);
+  assert.equal(v.after_last_checks.length, 0);
   const rv = ravelryProgress(v);
   assert.equal(rv.all_finished, false, "Finished is not offered");
   assert.ok(rv.percent !== null && rv.percent < 100, `Ravelry ${rv.percent}`);

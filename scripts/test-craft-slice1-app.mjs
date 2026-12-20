@@ -91,6 +91,26 @@ await test("Open until reached (view): a measured section with every saved round
   assert.equal(done.parts[0].finished, true);
 });
 
+await test("Open until reached (the measuring step): while the section is open its step is the Mark reached cue, never a card to tick by hand (no 'After the last round', no Check: in Next rows); a note step on the same task still shows", () => {
+  const input = hat();
+  input.plain_items = [{ id: "check", task_id: "hand", text: "Check: hand 3 in above the thumb gap?", is_done: false, sort_order: 100 },
+    { id: "note", task_id: "hand", text: "Thumb: put 13 sts on waste yarn", is_done: false, sort_order: 101 }];
+  const v = buildCraftView(input);
+  assert.deepEqual(v.checks.map((check) => check.id), ["note"], JSON.stringify(v.checks));
+  assert.equal([...v.after_last_checks, ...v.due_checks, ...v.earlier_checks, ...v.upcoming_checks].some((check) => check.id === "check"), false);
+  const html = text(render(v));
+  assert.doesNotMatch(html, /Check: hand 3 in/);
+  assert.match(html, /Measure 3 in Above the thumb gap/);
+  // A listed (pre-084) section keeps its step as before.
+  const listed = hat();
+  listed.segments = listed.segments.map((segment) => (segment.id === "hand" ? { ...segment, kind: "fixed", estimate_repeats: null } : segment));
+  listed.plain_items = input.plain_items;
+  assert.deepEqual(buildCraftView(listed).checks.map((check) => check.id).sort(), ["check", "note"]);
+  assert.equal(M.isMeasureStepText("Check: hand 3 in above the thumb gap?"), true);
+  assert.equal(M.isMeasureStepText("Thumb: put 13 sts on waste yarn"), false);
+  assert.equal(M.isMeasureStepText("Change to 4 mm needles"), false);
+});
+
 await test("Open until reached (Ravelry): the open section's round still to come keeps the % under 100 and Finished off; reached, it is 100", () => {
   const open = ravelryProgress(buildCraftView(hat()));
   assert.equal(open.all_finished, false);

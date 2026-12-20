@@ -158,3 +158,44 @@ export function counterRefusalText(reply: { reason?: string; message?: string; c
     default: return reply?.message ?? `${undo}. Nothing was changed.`;
   }
 }
+
+/** 083's craft_reach_measure in TypeScript: is this step a measuring step ("Check: hand 3 in above the thumb gap?")? */
+export function isMeasureStepText(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const t = text;
+  const has = (re: RegExp) => re.test(t);
+  return has(/[0-9½¼¾⅓⅔⅛⅜⅝⅞]([.,/0-9½¼¾⅓⅔⅛⅜⅝⅞]|[ \t]+[0-9]+\/[0-9]+)*[ \t]*(inches|inch|cm|mm|["”″]|in(?=[ \t]*($|[.,;:!?)]|[ \t](from|above|below|long|tall|high|past|beyond|less|shorter|longer|then|and|or|before|after|down|more|total|with|at)($|[^A-Za-z0-9_]))))(?![A-Za-z])/i)
+    && (has(/(^|[^A-Za-z0-9_])(measures?|until|long|above|from|length)($|[^A-Za-z0-9_])/i) || has(/^\s*check:/i))
+    && !has(/(^|[^A-Za-z0-9_])(needles?|hooks?|circulars?|cables?|dpns?|markers?)($|[^A-Za-z0-9_])/i)
+    && !has(/(^|[^A-Za-z0-9_])double[- ]?pointed/i)
+    && !has(/(^|[^A-Za-z0-9_])(us|size)[ \t]*[0-9]/i)
+    && !has(/(^|[^A-Za-z0-9_])(yarn|colou?r)[ \t]+change($|[^A-Za-z0-9_])/i)
+    && !has(/(^|[^A-Za-z0-9_])(change|switch|join)[a-z]*[ \t]+(to[ \t]+)?(a[ \t]+|the[ \t]+)?(new[ \t]+)?(yarn|colou?r)/i)
+    && !has(/(^|[^A-Za-z0-9_])(gauge|swatch|tension)($|[^A-Za-z0-9_])/i)
+    && !has(/(^|[^A-Za-z0-9_])in[ \t]+pattern($|[^A-Za-z0-9_])/i)
+    && !has(/[0-9][ \t]*(sts?|stitch(es)?|loops?|rnds?|rounds?|rows?|repeats?)($|[^A-Za-z0-9_])/i)
+    && !has(/(^|[^A-Za-z0-9_])block(s|ed|ing)?($|[^A-Za-z0-9_])/i)
+    && !has(/((^|[^0-9])\/|(^|[^A-Za-z0-9_])per)[ \t]*[0-9]*[ \t]*(inches|inch|in|cm|mm)(?![A-Za-z])/i)
+    && !has(/(^|[^A-Za-z0-9_])from[ \t]+(here|this[ \t]+point|now|this[ \t]+row|this[ \t]+round)($|[^A-Za-z0-9_])/i);
+}
+
+type StepRow = { id: string; task_id?: string | null; craft_part_id: string | null; craft_row: number | null; sort_order?: number | null };
+type StepItem = { id: string; task_id: string; text: string; sort_order?: number | null };
+/**
+ * 084 (rule 8b): the measuring step of each OPEN measured section (craft_measure_step's rule: the first plain item on the
+ * section's task after its last row that is a measuring step). While the section is open that step is the Mark reached
+ * cue, never a "Check:" card or a step to tick by hand (ticking it would not reach the section).
+ */
+export function openMeasureSteps(rows: StepRow[], plain: StepItem[], segments: MeasuredSegment[]): Set<string> {
+  const out = new Set<string>();
+  const key = (a: { sort_order?: number | null; id: string }, b: { sort_order?: number | null; id: string }) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id.localeCompare(b.id);
+  for (const segment of segments.filter(isOpen)) {
+    if (!segment.task_id) continue;
+    const last = rows.filter((row) => row.task_id === segment.task_id && row.craft_part_id === segment.part_id && row.craft_row !== null
+      && row.craft_row >= segment.from_row && row.craft_row <= segment.to_row).sort((a, b) => (b.craft_row as number) - (a.craft_row as number))[0];
+    const step = plain.filter((item) => item.task_id === segment.task_id && (!last || key(item, { id: last.id, sort_order: last.sort_order }) > 0) && isMeasureStepText(item.text))
+      .sort(key)[0];
+    if (step) out.add(step.id);
+  }
+  return out;
+}
