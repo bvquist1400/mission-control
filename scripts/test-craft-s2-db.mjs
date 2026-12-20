@@ -707,7 +707,7 @@ try {
     const body = A.logSittingBody(opened.active_part, opened.timer, { from: 58, to: 61, quarter: 0, note: "", key: `craft-${randomUUID()}`, minutesTouched: true }, 30);
     assert.equal((await rpc(a, "craft_rows", { p_user_id: a.id, p_part_id: part, p_expected_row: 62, p_to_row: null, p_mode: "done" })).data.status, "ok");
     const refreshed = await getView(a, s.projectId);
-    assert.equal(A.sheetChangeText(A.sheetFactsOf(opened), A.sheetFactsOf(refreshed), { timer: true }), "Your count changed on another screen (now row 63). Check and save again.");
+    assert.equal(A.sheetChangeText(A.sheetFactsOf(opened), A.sheetFactsOf(refreshed), { timer: true }), "Your count changed on another screen (now Tree 2 row 11). Check and save again.");
     const r = await post(sittingsRoute, a, s.projectId, "sittings", body);
     assert.deepEqual([r.status, r.body.reason, r.body.result.current_row], [409, "stale", 63]);
     assert.equal(doneRows(part).split(",").includes("62"), true);

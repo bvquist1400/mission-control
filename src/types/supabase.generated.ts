@@ -415,12 +415,14 @@ export type Database = {
           created_at: string
           id: string
           kind: string
+          numbers: Json | null
           part_id: string | null
           part_ids: string[]
           preview_fingerprint: string
           project_id: string
           relabels: Json | null
           removed_rows: Json | null
+          section_key: string | null
           section_name: string | null
           segment_id: string | null
           task_id: string | null
@@ -434,12 +436,14 @@ export type Database = {
           created_at?: string
           id?: string
           kind: string
+          numbers?: Json | null
           part_id?: string | null
           part_ids?: string[]
           preview_fingerprint: string
           project_id: string
           relabels?: Json | null
           removed_rows?: Json | null
+          section_key?: string | null
           section_name?: string | null
           segment_id?: string | null
           task_id?: string | null
@@ -452,12 +456,14 @@ export type Database = {
           created_at?: string
           id?: string
           kind?: string
+          numbers?: Json | null
           part_id?: string | null
           part_ids?: string[]
           preview_fingerprint?: string
           project_id?: string
           relabels?: Json | null
           removed_rows?: Json | null
+          section_key?: string | null
           section_name?: string | null
           segment_id?: string | null
           task_id?: string | null
@@ -860,6 +866,7 @@ export type Database = {
           first_item_id: string | null
           first_row: number | null
           id: string
+          numbering: string
           part_id: string
           project_id: string
           recorded_at: string
@@ -874,6 +881,7 @@ export type Database = {
           first_item_id?: string | null
           first_row?: number | null
           id?: string
+          numbering?: string
           part_id: string
           project_id: string
           recorded_at?: string
@@ -887,6 +895,7 @@ export type Database = {
           first_item_id?: string | null
           first_row?: number | null
           id?: string
+          numbering?: string
           part_id?: string
           project_id?: string
           recorded_at?: string
@@ -4327,15 +4336,19 @@ export type Database = {
       craft_counter_rows: {
         Args: { p_part_id: string; p_user_id: string }
         Returns: {
+          count_n: number
           craft_row: number
           is_done: boolean
           item_id: string
           n: number
+          numbering: string
           of_n: number
+          pos: number
           section_key: string
           section_name: string
           segment_id: string
           sort_order: number
+          start_number: number
           task_id: string
           text: string
         }[]
@@ -4438,7 +4451,7 @@ export type Database = {
       }
       craft_reach_words: { Args: { p_text: string }; Returns: string }
       craft_relabel: {
-        Args: { p_fingerprint: string; p_project_id: string; p_user_id: string }
+        Args: { p_choices: Json; p_project_id: string; p_user_id: string }
         Returns: Json
       }
       craft_relabel_lock: {
@@ -4456,6 +4469,10 @@ export type Database = {
       craft_relabel_undo: {
         Args: { p_change_id: string; p_user_id: string }
         Returns: Json
+      }
+      craft_relabel_verify: {
+        Args: { p_choices: Json; p_plan: Json }
+        Returns: boolean
       }
       craft_remove_blockers: {
         Args: { p_project_id: string; p_user_id: string }
