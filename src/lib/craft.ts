@@ -4,11 +4,14 @@ import { LONG_RUN_MINUTES, SITTING_MAX_MINUTES, countFromCheckText, isCountItemT
 import type { Database } from "@/types/supabase.generated";
 import type { RavelryState } from "@/lib/ravelry/types";
 import { counterWords, sectionNumbers, type ReachPlan, type SectionNo, type SectionStart } from "@/lib/craft/counter";
+import { measuredProgressText, openPlace, openSectionsOf, type CraftPosition, type CraftSections, type MeasuredSegment, type SectionFacts } from "@/lib/craft/measured";
 
 type Row<T extends keyof Database["public"]["Tables"]> = Database["public"]["Tables"][T]["Row"];
 export type CraftPart = Pick<Row<"craft_parts">, "id" | "name" | "sort_order" | "total_rows" | "row_word" | "quarters" | "quarter" | "quarter_row" | "ridges" | "stitch_count">
   & Partial<Pick<Row<"craft_parts">, "created_at" | "row_numbering">>;
-export type CraftSegment = Pick<Row<"craft_segments">, "id" | "part_id" | "task_id" | "name" | "from_row" | "to_row" | "sort_order" | "close_check">;
+export type CraftSegment = Pick<Row<"craft_segments">, "id" | "part_id" | "task_id" | "name" | "from_row" | "to_row" | "sort_order" | "close_check">
+  /** 084: fixed or measured, reached, the estimate and the repeat's rows. Absent (before 084, old fixtures) = fixed. */
+  & Partial<Pick<Row<"craft_segments">, "kind" | "reached_at" | "reached_count" | "estimate_repeats" | "repeat_rows" | "measure_text" | "flat" | "row_word">>;
 export type CraftItem = Pick<Row<"task_checklist_items">, "id" | "craft_part_id" | "craft_row" | "text" | "is_done" | "completed_at">
   & Partial<Pick<Row<"task_checklist_items">, "unit_count" | "work_type" | "task_id" | "sort_order" | "created_at">>;
 /** S3 FR3: a plain checklist item (no craft row) on a task that holds rows of the project's parts. */
@@ -50,11 +53,16 @@ export interface CraftInput {
   reach?: ReachPlan | null;
   /** 083: the project's stored changes not undone yet, newest first (⋯ → Undo Mark reached… / Undo label fix…). */
   counter_changes?: CraftCounterChange[];
+  /** 084: craft_sections for the screen's part (each section's facts and the server's place); absent or null = before 084. */
+  sections?: CraftSections | null;
+  /** 084: the project's open measured sections on other pieces too (Switch back to listed rounds… is offered while any is). */
+  conversions_open?: number;
 }
 
 /** 083: a stored change the ⋯ menu can undo. */
 export interface CraftCounterChange {
-  id: string; kind: "reached" | "relabel" | "numbers"; part_id: string | null; section_name: string | null; section_key?: string | null; created_at: string;
+  /** 084 adds mark_reached (Mark reached on a measured section), raise (Change total… adding rows) and switch_back. */
+  id: string; kind: "reached" | "relabel" | "numbers" | "mark_reached" | "raise" | "switch_back"; part_id: string | null; section_name: string | null; section_key?: string | null; created_at: string;
   /** reached: how many rows it removed, and the step it ticked. relabel: how many labels it fixed. numbers: the section's row count. */
   count: number; check_text: string | null;
   /** numbers: the pattern numbers the section now shows. */
@@ -89,29 +97,57 @@ export interface CraftTimerView {
 }
 
 type ProgressItem = Pick<CraftItem, "craft_part_id" | "craft_row" | "is_done"> & Partial<Pick<CraftItem, "task_id">>;
-type NumberingSegment = Pick<CraftSegment, "id" | "part_id" | "name" | "from_row" | "to_row" | "sort_order">;
+type NumberingSegment = Pick<CraftSegment, "id" | "part_id" | "name" | "from_row" | "to_row" | "sort_order"> & Partial<Pick<CraftSegment, "task_id" | "kind" | "reached_at" | "reached_count" | "estimate_repeats" | "repeat_rows">>;
 
 /**
  * One part's progress from its ticks: the lowest unticked row is the current row. Row numbers may have
  * gaps (S1C: an "(est.)" round deleted once a measurement lands early), so counts use the rows that
  * exist (row_count), "next rows" skip missing numbers, and a part is finished when no row is unticked.
+ * 084 (rule 8b): craft_current_row's rule for measured sections (`openPlace`): a reached section's rows are never
+ * current, and an open one with no unticked row is current at its next free number, so the piece is never finished
+ * while a measured section is open. There the place reads "Hand · Repeats completed 15", never "of".
  */
 function partProgress<P extends CraftPart>(part: P, items: ProgressItem[], segments: NumberingSegment[] = [], titles: ReadonlyMap<string, string> = new Map(), starts: readonly SectionStart[] = []) {
   const rows = items.filter((item) => item.craft_part_id === part.id && item.craft_row !== null && item.craft_row <= part.total_rows);
-  const undone = rows.filter((item) => !item.is_done).map((item) => item.craft_row as number);
-  const current_row = undone.length ? Math.min(...undone) : part.total_rows + 1;
-  const finished = current_row > part.total_rows;
+  const place = openPlace(part, items, segments as MeasuredSegment[]);
+  const current_row = place.current_row;
+  const finished = place.finished;
   const ridge = part.ridges && !finished ? Math.ceil(current_row / 2) : null;
   const row_word = part.row_word === "round" ? "round" : "row";
   // 083 (rule 4): the big number is the section's own, never the part-wide count.
   const numbers = sectionNumbers(part, rows, segments, titles, starts);
-  const section: SectionNo | null = finished ? null : numbers.get(current_row) ?? null;
+  const seg = place.segment as NumberingSegment | null;
+  let section: SectionNo | null = finished ? null : numbers.get(current_row) ?? null;
+  if (!finished && !section && place.virtual && seg) {
+    // 084: an open measured section's next free number has no row yet: it is the section's next one.
+    const count = [...numbers.values()].filter((no) => no.segment_id === seg.id).reduce((max, no) => Math.max(max, no.count), 0);
+    section = { n: count + 1, of: count + 1, key: `s:${seg.id}`, name: seg.name, segment_id: seg.id, task_id: null, numbering: "counted", pos: count + 1, count };
+  }
+  const measuredNow = !finished && seg?.kind === "measured" && !seg.reached_at ? seg : null;
+  const repeatRows = Math.max(1, measuredNow?.repeat_rows ?? 1);
+  const doneHere = section ? section.pos - 1 : 0;
+  const measure = measuredNow ? {
+    segment_id: measuredNow.id, name: measuredNow.name, done: doneHere, repeats: Math.floor(doneHere / repeatRows), row_in_repeat: (doneHere % repeatRows) + 1, repeat_rows: repeatRows,
+    estimate: measuredNow.estimate_repeats ?? null, past_estimate: measuredNow.estimate_repeats !== null && measuredNow.estimate_repeats !== undefined && Math.floor(doneHere / repeatRows) >= measuredNow.estimate_repeats,
+  } : null;
+  const open_sections = openSectionsOf(part, items, segments as MeasuredSegment[]);
+  const place_text = measure
+    ? `${measure.name ? `${measure.name} · ` : ""}Repeats completed ${measure.repeats}${measure.repeat_rows > 1 ? ` · ${row_word === "round" ? "Round" : "Row"} ${measure.row_in_repeat} of ${measure.repeat_rows}` : ""}`
+    : `${section?.name ? `${section.name} · ` : ""}${row_word === "round" ? "Round" : "Row"} ${section?.n ?? current_row}${section ? ` of ${section.of}` : ""}`;
   return {
     ...part, row_word, current_row, finished, ridge, section,
-    row_label: finished ? "Finished" : `${section?.name ? `${section.name} · ` : ""}${row_word === "round" ? "Round" : "Row"} ${section?.n ?? current_row}${section ? ` of ${section.of}` : ""}${ridge === null ? "" : ` · ridge ${ridge}`}`,
+    row_label: finished ? "Finished" : `${place_text}${ridge === null ? "" : ` · ridge ${ridge}`}`,
     quarter: !finished && part.quarters && part.quarter_row === current_row ? part.quarter : 0,
     done_rows: rows.filter((item) => item.is_done).length,
     row_count: rows.length,
+    /** 084: the place is an open measured section's next free number (no row there yet). */
+    virtual: place.virtual,
+    /** 084: the current section is an open measured one: repeats completed, the row in the repeat, past the estimate. */
+    measure,
+    /** 084 (rule 8b): the piece's open measured sections, with the rows still counted as left (at least one each). */
+    open_sections,
+    /** 084: the place to send with a counter tap, as craft_position reads it (the section's key and its rows done). */
+    place: section ? { section_key: section.key, done: doneHere } : null,
   };
 }
 
@@ -286,17 +322,22 @@ export function buildCraftView(input: CraftInput) {
     .map((segment) => {
       // 083: the band's numbers as the counter shows them (its own rows, in its own count).
       const own = [...(numbersOf.get(active_part.id) ?? noNumbers).entries()].filter(([, no]) => no.segment_id === segment.id).map(([, no]) => no.n);
+      // 084: a reached measured section is done; an open one is current while the place is in it.
+      const reached = segment.kind === "measured" && Boolean(segment.reached_at);
       return {
         ...segment,
         from_n: own.length ? Math.min(...own) : null, to_n: own.length ? Math.max(...own) : null,
-        state: segment.to_row < active_part.current_row ? "done" as const
+        state: reached || segment.to_row < active_part.current_row ? "done" as const
           : segment.from_row <= active_part.current_row ? "current" as const : "upcoming" as const,
       };
     }) : [];
   const current_segment = segments.find((segment) => segment.state === "current") ?? null;
   const next_segment = segments.find((segment) => segment.state === "upcoming") ?? null;
+  // 084: a reached measured section's rows are never next (craft_current_row leaves them out too).
+  const reachedRanges = active_part ? input.segments.filter((segment) => segment.part_id === active_part.id && segment.kind === "measured" && segment.reached_at) : [];
   const next_rows = active_part ? input.items.filter((item) => item.craft_part_id === active_part.id && !item.is_done
-    && item.craft_row !== null && item.craft_row <= active_part.total_rows)
+    && item.craft_row !== null && item.craft_row <= active_part.total_rows
+    && !reachedRanges.some((segment) => (item.craft_row as number) >= segment.from_row && (item.craft_row as number) <= segment.to_row))
     .sort((a, b) => (a.craft_row as number) - (b.craft_row as number)).slice(0, 5)
     .map((item) => {
       // 083: each row with its section number and its words without a second number ('straight' pieces).
@@ -385,7 +426,9 @@ export function buildCraftView(input: CraftInput) {
   } : null;
   // S2 band close (073's craft_band_check): close_check bands whose rows are all ticked and whose task isn't Done.
   const taskById = new Map((input.band_tasks ?? []).map((task) => [task.id, task]));
+  // 084 (rule 8b): an open measured section is never closed by Baseline (its task never auto-completes).
   const pending_checks = active_part ? segments.filter((segment) => segment.close_check && segment.task_id && taskById.get(segment.task_id)
+    && !(segment.kind === "measured" && !segment.reached_at)
     && taskById.get(segment.task_id)?.status !== "Done").flatMap((segment) => {
     const bandRows = row_states.filter((state) => state.row >= segment.from_row && state.row <= segment.to_row);
     if (!bandRows.length || bandRows.some((state) => !state.done)) return [];
@@ -461,8 +504,19 @@ export function buildCraftView(input: CraftInput) {
     // same numbers as that part's Now card. Empty for a one-part project: the reply carries its rows once.
     row_numbers_by_part: Object.fromEntries(parts.filter((part) => part.id !== active_part?.id).map((part) => [part.id, rowNumbersOf(numbersOf.get(part.id) ?? noNumbers)])) as Record<string, Record<number, RowNumber>>,
     reach: active_part && input.reach && input.reach.part_id === active_part.id && input.reach.offered ? input.reach : null,
+    // 084: the screen part's sections as the database reads them (line in the repeat, shaping, stitches, measurement), the
+    // facts of the current one, and the place a counter tap sends (the server's own when it was read).
+    structure: active_part && input.sections && input.sections.part_id === active_part.id ? input.sections : null,
+    current_facts: currentFactsOf(active_part, input.sections ?? null),
+    place: placeOf(active_part, input.sections ?? null),
+    /** 084: Switch back to listed rounds… is offered while any section of the project is open and was converted. */
+    conversions_open: input.conversions_open ?? 0,
     counter_undo: {
       reached: (input.counter_changes ?? []).find((change) => change.kind === "reached") ?? null,
+      // 084: the newest Mark reached on a measured section, raise (Change total… adding rows) and Switch back, each undone on its own.
+      mark_reached: (input.counter_changes ?? []).find((change) => change.kind === "mark_reached") ?? null,
+      raise: (input.counter_changes ?? []).find((change) => change.kind === "raise") ?? null,
+      switch_back: (input.counter_changes ?? []).find((change) => change.kind === "switch_back") ?? null,
       // Per section: each label fix and each kept numbering is undone on its own, newest first.
       relabel: (input.counter_changes ?? []).filter((change) => change.kind === "relabel"),
       numbers: (input.counter_changes ?? []).filter((change) => change.kind === "numbers"),
@@ -470,6 +524,24 @@ export function buildCraftView(input: CraftInput) {
   };
 }
 export type CraftView = ReturnType<typeof buildCraftView>;
+
+type ActivePart = ReturnType<typeof partProgress<CraftPart>> | null;
+/** 084: the current section's facts from craft_sections (only when they are the screen part's and the place matches). */
+function currentFactsOf(part: ActivePart, sections: CraftSections | null): SectionFacts | null {
+  if (!part || part.finished || !sections || sections.part_id !== part.id) return null;
+  const key = sections.position?.section_key ?? part.place?.section_key;
+  return sections.sections.find((facts) => facts.section_key === key) ?? null;
+}
+/**
+ * 084: the place a counter tap sends ({ section_key, done } exactly as the screen shows it): the server's position when
+ * craft_sections was read for this part, else the same rule here (craft_counter_rows' section and rows done before it).
+ */
+function placeOf(part: ActivePart, sections: CraftSections | null): { section_key: string; done: number } | null {
+  if (!part || part.finished) return null;
+  const pos: CraftPosition | undefined = sections && sections.part_id === part.id ? sections.position : undefined;
+  if (pos && !pos.finished && pos.section_key && typeof pos.done === "number" && pos.current_row === part.current_row) return { section_key: pos.section_key, done: pos.done };
+  return part.place;
+}
 
 /**
  * The count to confirm when a band closes, as 073's craft_band_check reads it: the band task's first plain item
@@ -504,7 +576,9 @@ export function buildCraftProjectList(input: CraftProjectListInput): CraftProjec
     if (name === undefined) return [];
     const parts = sortedProgress(input.parts.filter((part) => part.project_id === craft.project_id), input.items, input.segments ?? []);
     const active = pickActivePart(parts, craft.active_part_id);
-    const progress = active ? (active.finished ? "done" : `${active.row_word} ${active.section?.n ?? active.current_row}${active.section ? ` of ${active.section.of}` : ""}`) : parts.length ? "done" : null;
+    // 084 (rule 8b): a piece on an open measured section reads its repeats, never "done" or "of".
+    const progress = active ? (active.finished ? "done" : active.measure ? measuredProgressText(active.measure.name, active.measure.repeats)
+      : `${active.row_word} ${active.section?.n ?? active.current_row}${active.section ? ` of ${active.section.of}` : ""}`) : parts.length ? "done" : null;
     return [{ id: craft.project_id, name, craft: craft.craft, progress }];
   }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }

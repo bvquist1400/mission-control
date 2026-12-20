@@ -15,7 +15,7 @@ import type { CraftEstimate } from "@/lib/craft/estimate";
 import { RIP_CHOICES, checkBeforeText, earlierStepsText, partRowsOf, trailingStepsOf } from "@/lib/craft";
 import {
   CRAFT_MAX_ROWS, SITTING_MAX_MINUTES, clockText, fixCountPlan, frogBody, frogPlan, keepsText, logSittingBody, logSittingDefaults, minutesText,
-  newIdempotencyKey, partwayDefault, partwayRow, quarterText, retakeLogForm, rowFromRidgesDone, setTotalPlan, setTotalRefusalText, sheetChangeText,
+  newIdempotencyKey, partwayDefault, partwayRow, quarterText, retakeLogForm, setTotalPlan, setTotalRefusalText, sheetChangeText,
   sheetFactsOf, sittingCountText, sittingPlan, sittingSummary, timerMinutes, undoChoices, wordTitle, type LogForm, type RowWord, type SheetFacts,
   addRowsBody, addRowsDefaultPart, addRowsDefaults, addRowsPlan, addRowsRefusal, addRowsSummary, addRowsTarget, sittingChoiceText, type SittingChoice,
   raiseDefaults, raiseSummary, rowLabelOf, namedPlaceText, namedRowText, namedRowsText, type OtherPartRows, type RowNames,
@@ -24,8 +24,10 @@ import {
   measureWords, reachPreviewLines, relabelCommitOutcome, relabelFixPairs, relabelKeepLine, relabelWhyNot, undoRefusalText,
   type ReachPlan, type RelabelAction, type RelabelChoice, type RelabelPlan, type RelabelSection,
 } from "@/lib/craft/counter";
+import { counterRefusalText, fixCountSectionText } from "@/lib/craft/measured";
 
-export type Send = (kind: "row" | "timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows" | "reach" | "relabel", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
+export type Send = (kind: "row" | "timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows" | "reach" | "relabel"
+  | "reached" | "convert" | "switch-back" | "raise-undo", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
 export interface SendReply { ok: boolean; status: number | null; body: Record<string, unknown> | null; error: string | null }
 type Part = NonNullable<CraftView["active_part"]>;
 
@@ -371,47 +373,50 @@ function shortDate(date: string): string {
 }
 
 // ── Fix count ───────────────────────────────────────────────────────────────
+/**
+ * 084 (rule 4): Fix count changes only the section on the screen: its count goes up or down ("Hand: 20 → 35 repeats.
+ * Other sections keep their numbering."). Down unticks the section's last rows; up ticks its next ones (a measured
+ * section saves new rows as needed, a fixed one stops at its end). Sent as a correction with the tap's one-time key and
+ * the place the sheet showed, so a sitting never takes those rows and a stale screen is refused.
+ */
 export function FixCountSheet({ open, onClose, view: live, part: livePart, send }: { open: boolean; onClose: () => void; view: CraftView; part: Part; send: Send }) {
   const { snap, changed, notice, retake } = useSheetSnapshot(live, livePart);
   const { view, part } = snap;
   const word = part.row_word as RowWord;
-  const [byRidges, setByRidges] = useState(false);
-  const [value, setValue] = useState<number | null>(part.current_row);
+  const place = view.place;
+  const facts = view.current_facts;
+  const section = part.section;
+  const measured = Boolean(part.measure);
+  const repeatRows = part.measure?.repeat_rows ?? 1;
+  const from = place?.done ?? 0;
+  // A fixed section stops at its end; a measured one keeps going.
+  const max = measured ? 2000 : Math.max(section?.count ?? facts?.rows ?? from, from);
+  const [value, setValue] = useState<number | null>(from);
+  const [key, setKey] = useState(() => newIdempotencyKey());
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const names: RowNames = view.row_numbers;
-  const to = value === null ? null : byRidges ? rowFromRidgesDone(value) : value;
-  const valid = to !== null && to >= 1 && to <= part.total_rows + 1;
-  const plan = valid ? fixCountPlan(view.row_states, part.total_rows, to) : null;
+  const name = section?.name || facts?.name || part.name;
+  const here = measured ? part.row_label : namedPlaceText(word, part.current_row, names);
+  const unitLabel = measured && repeatRows <= 1 ? "Repeats completed" : `${word === "round" ? "Rounds" : "Rows"} done`;
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (retake()) { setByRidges(false); setValue(livePart.current_row); setState({ busy: false, error: null }); return; }
-    if (!plan || (!plan.tick.length && !plan.untick.length)) return;
+    if (retake()) { setValue(livePart.place?.done ?? 0); setKey(newIdempotencyKey()); setState({ busy: false, error: null }); return; }
+    if (!place || value === null || value === from) return;
     setState({ busy: true, error: null });
-    const reply = await send("row", { part_id: part.id, mode: "fix", expected_row: part.current_row, to_row: to });
-    if (!reply.ok) { setState({ busy: false, error: reply.error }); return; }
+    const reply = await send("row", { part_id: part.id, mode: "correct", client_key: key, position: place, to_row: value });
+    if (!reply.ok) { setState({ busy: false, error: reply.error }); setKey(newIdempotencyKey()); return; }
     onClose();
   }
   return (
     <Sheet open={open} onClose={onClose} title="Fix count">
-      <form onSubmit={submit}>
-        <p className="craft-sheet-sub">A counting fix: nothing was ripped out, so speed is untouched. Now on {namedPlaceText(word, part.current_row, names)}.</p>
-        {part.ridges && (
-          <div className="craft-toggle" role="group" aria-label="Count by">
-            <Button type="button" variant="toggle" size="sm" active={!byRidges} onClick={() => { setByRidges(false); setValue(part.current_row); }}>Row to work next</Button>
-            <Button type="button" variant="toggle" size="sm" active={byRidges} onClick={() => { setByRidges(true); setValue(Math.floor((part.current_row - 1) / 2)); }}>Ridges done</Button>
-          </div>
-        )}
-        {byRidges
-          ? <Stepper id="craft-fix-row" label="Ridges done" min={0} max={Math.floor(part.total_rows / 2)} value={value} onChange={setValue}
-            hint={to !== null ? `= ${namedPlaceText(word, to, names)} next` : undefined} />
-          : <RowPicker id="craft-fix-row" label={`${word === "round" ? "Round" : "Row"} to work next`} word={word} names={names} value={value} onChange={setValue}
-            options={[...rowsBetween(view, 1, part.total_rows), part.total_rows + 1]} special={{ [part.total_rows + 1]: `All done (every ${word} ticked)` }} />}
+      <form onSubmit={submit} className="craft-fix-section">
+        <p className="craft-sheet-sub">A counting fix: nothing was ripped out, so speed is untouched. Now on {here}.</p>
+        <p className="craft-clay-note">Only <strong>{name}</strong> changes. Other sections keep their numbering.</p>
+        <Stepper id="craft-fix-row" label={`${unitLabel} in ${name}`} min={0} max={max} value={value} onChange={setValue}
+          hint={measured ? undefined : `${max} ${max === 1 ? word : `${word}s`} in this section`} />
         <Foot changed={notice} error={state.error}
-          summary={!plan ? `Pick a ${word} from 1 to ${part.total_rows + 1}.`
-            : plan.tick.length ? `Ticks ${namedRowsText(word, plan.tick, names)}. ${nextSentence(word, plan.next, part.total_rows, names)}`
-            : plan.untick.length ? `Unticks ${namedRowsText(word, plan.untick, names)}. ${nextSentence(word, plan.next, part.total_rows, names)}`
-            : "Nothing to change."}
-          busy={state.busy} onCancel={onClose} saveLabel={changed ? CHANGED_LABEL : "Save count"} disabled={!changed && (!plan || (!plan.tick.length && !plan.untick.length))} />
+          summary={!place ? `This ${word} can't be fixed here.` : value === null ? "Type a number." : fixCountSectionText(name, measured ? "measured" : "fixed", word, from, value, repeatRows)}
+          busy={state.busy} onCancel={onClose} saveLabel={changed ? CHANGED_LABEL : "Save count"} disabled={!changed && (!place || value === null || value === from)} />
       </form>
     </Sheet>
   );
@@ -455,7 +460,9 @@ export function BandCloseSheet({ check, onClose, part, send }: { check: BandChec
  * deliberate "Same as round N"; the work type starts on the last non-(est.) row's; with a step right after the last row
  * it asks whether the new rows go before or after it.
  */
-export function ChangeTotalSheet({ open, onClose, view: live, part: livePart, send, initial }: { open: boolean; onClose: () => void; view: CraftView; part: CraftView["parts"][number]; send: Send;
+export function ChangeTotalSheet({ open, onClose, view: live, part: livePart, send, initial, onSaved }: { open: boolean; onClose: () => void; view: CraftView; part: CraftView["parts"][number]; send: Send;
+  /** 084 (follow-up 2): the saved raise, for its Undo toast (the sheet closes either way). */
+  onSaved?: (reply: SendReply) => void;
   /** A starting state (screenshots and tests): total, text, work type, where raised rows go. */
   initial?: { total?: number; text?: string; type?: string; place?: "after_row" | "after_steps" } }) {
   const [snap, setSnap] = useState(() => ({ view: live, part: livePart }));
@@ -490,7 +497,7 @@ export function ChangeTotalSheet({ open, onClose, view: live, part: livePart, se
     const reply = await send("total", { part_id: part.id, total: value, expected_total: part.total_rows,
       text: typed || null, work_type: type || null, ...(steps.length && place ? { how: place } : {}) });
     if (!reply.ok) { setState({ busy: false, error: reply.error }); return; }
-    onClose();
+    if (onSaved) onSaved(reply); else onClose();
   }
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -595,18 +602,27 @@ export function CounterUndoSheet({ kind, changes, word, send, onClose, onDone, i
   initialError?: string;
 }) {
   const [state, setState] = useState<{ busy: string | null; errors: Record<string, string> }>({ busy: null, errors: initialError && changes[0] ? { [changes[0].id]: initialError } : {} });
-  const title = kind === "reached" ? "Undo Mark reached" : kind === "relabel" ? "Undo label fix" : "Undo kept numbers";
+  const title = kind === "reached" || kind === "mark_reached" ? "Undo Mark reached" : kind === "relabel" ? "Undo label fix" : kind === "switch_back" ? "Undo Switch back" : "Undo kept numbers";
   async function undo(change: CraftCounterChange) {
     setState({ busy: change.id, errors: {} });
-    const reply = await send(kind === "reached" ? "reach" : "relabel", { action: "undo", change_id: change.id });
+    // 084: Mark reached on a measured section and Switch back have their own routes.
+    const route = change.kind === "mark_reached" ? "reached" : change.kind === "switch_back" ? "switch-back" : change.kind === "reached" ? "reach" : "relabel";
+    const reply = await send(route, { action: "undo", change_id: change.id });
     if (!reply.ok) {
       const body = reply.body as { reason?: string; result?: Parameters<typeof undoRefusalText>[0] } | null;
-      setState({ busy: null, errors: { [change.id]: reply.error ?? (body?.result ? undoRefusalText(body.result, word, kind) : "Can't be undone. Nothing was changed.") } });
+      const refusal = change.kind === "mark_reached" || change.kind === "switch_back"
+        ? counterRefusalText(body?.result as never, word, change.kind === "mark_reached" ? "reached" : "switch_back")
+        : body?.result ? undoRefusalText(body.result, word, change.kind === "reached" ? "reached" : change.kind === "relabel" ? "relabel" : "numbers") : "Can't be undone. Nothing was changed.";
+      setState({ busy: null, errors: { [change.id]: reply.error ?? refusal } });
       return;
     }
     onDone(reply, change);
   }
-  const what = (change: CraftCounterChange) => kind === "reached"
+  const what = (change: CraftCounterChange) => change.kind === "mark_reached"
+    ? `Opens ${change.section_name ?? "the section"} again at the same count${change.check_text ? ` and unticks ‘${measureWords(change.check_text)}’` : ""}. Nothing you knitted changes.`
+    : change.kind === "switch_back"
+      ? `Takes the ${change.count} listed ${change.count === 1 ? word : `${word}s`} out again, while none of them is ticked, edited or in a sitting.`
+    : kind === "reached"
     ? `Puts back the ${change.count} ${change.count === 1 ? word : `${word}s`} Mark reached removed${change.check_text ? ` and unticks ‘${measureWords(change.check_text)}’` : ""}.`
     : kind === "relabel"
       ? `Puts back the old words of the ${change.count} ${change.count === 1 ? "label" : "labels"} the label fix changed.`
@@ -1041,5 +1057,256 @@ export function AddRowsForm({ view: live, part: livePart, send, sittings, sittin
         busy={state.busy} onCancel={onClose} saveLabel={changed ? CHANGED_LABEL : `Add ${word}s`}
         disabled={!changed && (!sitting || !plan || Boolean(refusal) || !plan.add.length)} />
     </form>
+  );
+}
+
+// ── 084: Mark reached with shaping left ─────────────────────────────────────
+/**
+ * Mark reached on a measured section with shaping still to come asks first, in the server's words ("One decrease
+ * remaining. Your sleeve has 42 stitches. The pattern finishes with 40."). Continue knitting closes it and changes
+ * nothing (no second call); Finish anyway marks it reached.
+ */
+export function ReachConfirmSheet({ message, sectionName, onContinue, onFinish }: {
+  message: string; sectionName: string; onContinue: () => void; onFinish: () => Promise<string | null>;
+}) {
+  const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
+  async function finish(event: FormEvent) {
+    event.preventDefault();
+    setState({ busy: true, error: null });
+    const error = await onFinish();
+    if (error) setState({ busy: false, error });
+  }
+  return (
+    <Sheet open title="Mark reached?" onClose={onContinue}>
+      <form onSubmit={finish} className="craft-reach-sheet craft-reach-confirm">
+        <p className="craft-reach-head">{sectionName}</p>
+        <p className="craft-reach-ask">{message}</p>
+        <ErrorLine text={state.error} />
+        <div className="craft-sheet-actions">
+          <Button type="button" variant="secondary" size="lg" onClick={onContinue} disabled={state.busy}>Continue knitting</Button>
+          <button type="submit" className="craft-clay-primary" disabled={state.busy} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : "Finish anyway"}</button>
+        </div>
+      </form>
+    </Sheet>
+  );
+}
+
+// ── 084: Convert this project… (rule 2) ─────────────────────────────────────
+export interface ConvertSection {
+  key: string; part_id: string; part_name: string; segment_id: string | null; name: string; row_word: string; offered: boolean; reason: string | null;
+  first_row: number | null; last_row: number | null; section_first_row: number | null; suggested_first_row: number | null; knitted: number; estimate: number | null;
+  removed: { n: number; row: number; text: string; est: boolean }[]; rows?: { n: number; row: number; done: boolean }[]; summary: string | null; fingerprint: string | null;
+  stop?: { n?: number; text?: string; reason?: string } | null; check?: { text: string } | null;
+}
+export interface ConvertPlan { offered: boolean; sections: ConvertSection[] }
+const convertWhyNot = (section: ConvertSection) => {
+  const word = section.row_word === "round" ? "round" : "row";
+  switch (section.reason) {
+    case "no_stretch": case "no_check": return `No measuring step after its ${word}s, so there's nothing to measure to.`;
+    case "words": return `${section.stop?.n ? `${word === "round" ? "Round" : "Row"} ${section.stop.n}` : `A ${word}`} has different words, so the stretch stops there.`;
+    case "in_sitting": return `${section.stop?.n ? `${word === "round" ? "Round" : "Row"} ${section.stop.n}` : `A ${word}`} is in a saved sitting, so it stays listed.`;
+    case "measured": case "already_measured": return "Already measured.";
+    case "no_rows": return `No ${word}s left to convert.`;
+    default: return "Can't be converted.";
+  }
+};
+/**
+ * Convert this project…: each section whose last stretch of same-worded rounds runs up to a measuring step can become a
+ * measured repeat. The preview lists exactly what happens per section (knitted rounds become repeats completed, which
+ * listed rounds are no longer listed, the step that becomes the measurement); nothing is preselected. "Start a round
+ * earlier / later" moves the stretch's first round and re-reads the preview. Convert sends only the chosen sections, each
+ * with its fingerprint; a section changed since is refused whole.
+ */
+export function ConvertSheet({ send, onClose, onConverted, initialPlan }: {
+  send: Send; onClose: () => void; onConverted: (reply: SendReply) => void; initialPlan?: ConvertPlan;
+}) {
+  const [plan, setPlan] = useState<ConvertPlan | null>(initialPlan ?? null);
+  const [first, setFirst] = useState<Record<string, number>>({});
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const [state, setState] = useState<{ busy: boolean; error: string | null; notice: string | null }>({ busy: !initialPlan, error: null, notice: null });
+  const preview = (nextFirst: Record<string, number>) => send("convert", { action: "preview", ...(Object.keys(nextFirst).length ? { first: nextFirst } : {}) });
+  const took = (reply: SendReply, nextFirst: Record<string, number>, notice: string | null) => {
+    const fresh = reply.body?.result as ConvertPlan | undefined;
+    if (!reply.ok || !fresh) { setState({ busy: false, error: reply.error ?? "Not loaded. Try again.", notice }); return; }
+    setPlan(fresh); setFirst(nextFirst); setState({ busy: false, error: null, notice });
+  };
+  const load = async (nextFirst: Record<string, number>, notice: string | null = null) => {
+    setState({ busy: true, error: null, notice });
+    took(await preview(nextFirst), nextFirst, notice);
+  };
+  const loaded = useRef(Boolean(initialPlan));
+  useEffect(() => {
+    if (loaded.current) return;
+    loaded.current = true;
+    void (async () => { const reply = await preview({}); took(reply, {}, null); })();
+  });
+  const sections = plan?.sections ?? [];
+  const offered = sections.filter((section) => section.offered);
+  const chosen = offered.filter((section) => picked[section.key]);
+  const parts = new Set(sections.map((section) => section.part_id)).size;
+  async function commit(event: FormEvent) {
+    event.preventDefault();
+    if (!chosen.length) return;
+    setState({ busy: true, error: null, notice: null });
+    const reply = await send("convert", { action: "commit", choices: chosen.map((section) => ({ part_id: section.part_id, key: section.key, fingerprint: section.fingerprint,
+      ...(first[section.key] !== undefined ? { first_row: first[section.key] } : {}) })) });
+    if (reply.ok) { onConverted(reply); return; }
+    const fresh = (reply.body?.result as { plan?: ConvertPlan } | undefined)?.plan;
+    if (fresh) { setPlan(fresh); setPicked({}); }
+    setState({ busy: false, error: reply.error, notice: null });
+  }
+  const move = (section: ConvertSection, by: number) => {
+    if (section.first_row === null) return;
+    void load({ ...first, [section.key]: section.first_row + by }, null);
+  };
+  return (
+    <Sheet open title="Convert this project" onClose={onClose}>
+      <form onSubmit={commit} className="craft-convert">
+        <p className="craft-sheet-sub">A stretch of the same round up to a measuring step can become “knit until it measures”: the counter shows repeats completed, and you tap Mark reached when it measures. Nothing you knitted changes.</p>
+        {state.notice && <p className="craft-clay-refusal" role="status">{state.notice}</p>}
+        {plan && !offered.length && <p className="craft-clay-note">Nothing here can be converted: no stretch runs up to a measuring step.</p>}
+        {sections.map((section) => {
+          const word = section.row_word === "round" ? "round" : "row";
+          const on = Boolean(picked[section.key]);
+          const canEarlier = section.offered && section.first_row !== null && section.section_first_row !== null && section.first_row > section.section_first_row;
+          const canLater = section.offered && section.first_row !== null && section.last_row !== null && section.first_row < section.last_row;
+          return (
+            <fieldset key={section.key} className="craft-relabel-sec craft-convert-sec">
+              <legend>{parts > 1 ? `${section.part_name} · ` : ""}{section.name}</legend>
+              {section.offered ? (
+                <>
+                  <label data-on={on || undefined}>
+                    <input type="checkbox" checked={on} onChange={(e) => setPicked({ ...picked, [section.key]: e.target.checked })} disabled={state.busy} />
+                    <span>Convert {section.name}</span>
+                    <small>{section.summary}</small>
+                  </label>
+                  {section.removed.length > 0 && <p className="craft-convert-rows">No longer listed: {section.removed.map((row) => `${word === "round" ? "Rnd" : "Row"} ${row.n}${row.est ? " (est.)" : ""}`).join(", ")}</p>}
+                  {(canEarlier || canLater) && (
+                    <div className="craft-convert-move" role="group" aria-label={`Where ${section.name}'s stretch starts`}>
+                      <button type="button" disabled={state.busy || !canEarlier} onClick={() => move(section, -1)}>Start a {word} earlier</button>
+                      <button type="button" disabled={state.busy || !canLater} onClick={() => move(section, 1)}>Start a {word} later</button>
+                    </div>
+                  )}
+                </>
+              ) : <p className="craft-relabel-why">{convertWhyNot(section)}</p>}
+            </fieldset>
+          );
+        })}
+        <ErrorLine text={state.error} />
+        <div className="craft-sheet-actions">
+          <Button type="button" variant="secondary" size="lg" onClick={onClose} disabled={state.busy && Boolean(plan)}>Cancel</Button>
+          <button type="submit" className="craft-clay-primary" disabled={state.busy || !chosen.length} aria-busy={state.busy || undefined}>
+            {state.busy && plan ? "Saving…" : chosen.length > 1 ? `Convert ${chosen.length} sections` : "Convert"}
+          </button>
+        </div>
+      </form>
+    </Sheet>
+  );
+}
+
+// ── 084: Switch back to listed rounds… ──────────────────────────────────────
+export interface SwitchBackPlan {
+  offered: boolean; reason: string | null; fingerprint: string | null;
+  sections: { conversion_id: string; part_id: string; part_name: string; segment_id: string; name: string; knitted: number; old_estimate: number | null; add: { n: number; text: string }[]; summary: string }[];
+  completed: { name: string; part_name: string; reached_count: number | null }[];
+}
+/**
+ * Switch back: each open converted section is listed again as rounds after the last knitted one (up to its old estimate,
+ * marked est.), with its measuring step after them. Every knitted round, tick and sitting stays. A section already
+ * reached is completed and stays as it is. Refused whole when anything changed since the preview.
+ */
+export function SwitchBackSheet({ send, onClose, onSwitched, initialPlan }: { send: Send; onClose: () => void; onSwitched: (reply: SendReply) => void; initialPlan?: SwitchBackPlan }) {
+  const [plan, setPlan] = useState<SwitchBackPlan | null>(initialPlan ?? null);
+  const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: !initialPlan, error: null });
+  const loaded = useRef(Boolean(initialPlan));
+  useEffect(() => {
+    if (loaded.current) return;
+    loaded.current = true;
+    void (async () => {
+      const reply = await send("switch-back", { action: "preview" });
+      const fresh = reply.body?.result as SwitchBackPlan | undefined;
+      if (!reply.ok || !fresh) { setState({ busy: false, error: reply.error ?? "Not loaded. Try again." }); return; }
+      setPlan(fresh); setState({ busy: false, error: null });
+    })();
+  });
+  async function commit(event: FormEvent) {
+    event.preventDefault();
+    if (!plan?.offered || !plan.fingerprint) return;
+    setState({ busy: true, error: null });
+    const reply = await send("switch-back", { action: "commit", fingerprint: plan.fingerprint });
+    if (reply.ok) { onSwitched(reply); return; }
+    const fresh = (reply.body?.result as { plan?: SwitchBackPlan } | undefined)?.plan;
+    if (fresh) setPlan(fresh);
+    setState({ busy: false, error: reply.error });
+  }
+  const why = !plan ? null : plan.reason === "all_completed" ? "Every converted section is completed (Mark reached), so there's nothing to switch back. They stay as they are."
+    : plan.reason === "nothing_converted" ? "Nothing in this project was converted." : null;
+  return (
+    <Sheet open title="Switch back to listed rounds" onClose={onClose}>
+      <form onSubmit={commit} className="craft-reach-sheet craft-switch">
+        {plan?.offered && <p className="craft-reach-head">Every round you knitted stays, with its ticks and sittings.</p>}
+        {plan?.offered && <ul className="craft-reach-lines">{plan.sections.map((section) => <li key={section.conversion_id}>{section.summary}</li>)}</ul>}
+        {plan && plan.completed.length > 0 && plan.offered && <p className="craft-clay-note">{plan.completed.map((entry) => `${entry.name}${entry.reached_count !== null ? ` (reached at ${entry.reached_count})` : ""}`).join(", ")} {plan.completed.length === 1 ? "is" : "are"} completed and {plan.completed.length === 1 ? "stays" : "stay"} as {plan.completed.length === 1 ? "it is" : "they are"}.</p>}
+        {why && <p className="craft-clay-note">{why}</p>}
+        <ErrorLine text={state.error} />
+        <div className="craft-sheet-actions">
+          <Button type="button" variant="secondary" size="lg" onClick={onClose} disabled={state.busy && Boolean(plan)}>{plan?.offered ? "Cancel" : "Close"}</Button>
+          {plan?.offered && <button type="submit" className="craft-clay-primary" disabled={state.busy} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : "Switch back"}</button>}
+        </div>
+      </form>
+    </Sheet>
+  );
+}
+
+// ── 084 (follow-up 2): Undo of the most recent raise ────────────────────────
+export interface RaiseUndoPlan { offered: boolean; reason: string | null; rows: { id: string; row: number; text: string }[]; total: number; previous_total: number; fingerprint: string }
+/**
+ * The raise's Undo, with its preview: exactly the rows that raise added go (named by their words), and the total goes back,
+ * only while none of them is ticked, sat or edited. Refused, naming why, otherwise; a second screen's old preview is stale.
+ */
+export function RaiseUndoSheet({ changeId, partName, word, send, onClose, onDone, initialPlan }: {
+  changeId: string; partName: string; word: RowWord; send: Send; onClose: () => void; onDone: (reply: SendReply, plan: RaiseUndoPlan) => void; initialPlan?: RaiseUndoPlan;
+}) {
+  const [plan, setPlan] = useState<RaiseUndoPlan | null>(initialPlan ?? null);
+  const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: !initialPlan, error: null });
+  const took = (reply: SendReply) => {
+    const fresh = reply.body?.result as RaiseUndoPlan | undefined;
+    if (!reply.ok || !fresh) { setState({ busy: false, error: reply.error ?? "Not loaded. Try again." }); return; }
+    setPlan(fresh); setState({ busy: false, error: null });
+  };
+  const load = async () => took(await send("raise-undo", { action: "preview", change_id: changeId }));
+  const loaded = useRef(Boolean(initialPlan));
+  useEffect(() => {
+    if (loaded.current) return;
+    loaded.current = true;
+    void (async () => { const reply = await send("raise-undo", { action: "preview", change_id: changeId }); took(reply); })();
+  });
+  async function commit(event: FormEvent) {
+    event.preventDefault();
+    if (!plan?.offered) return;
+    setState({ busy: true, error: null });
+    const reply = await send("raise-undo", { action: "commit", change_id: changeId, fingerprint: plan.fingerprint });
+    if (reply.ok) { onDone(reply, plan); return; }
+    setState({ busy: false, error: reply.error });
+    void load();
+  }
+  const n = plan?.rows.length ?? 0;
+  const many = (count: number) => (count === 1 ? word : `${word}s`);
+  return (
+    <Sheet open title={`Undo added ${word}s`} onClose={onClose}>
+      <form onSubmit={commit} className="craft-reach-sheet craft-raise-undo">
+        {plan && <p className="craft-reach-head">Remove the {n} {many(n)} just added to {partName}?</p>}
+        {plan && <ul className="craft-reach-lines">
+          {plan.rows.map((row) => <li key={row.id}>{row.text}</li>)}
+          <li>The total goes back to {plan.previous_total} {many(plan.previous_total)}. Nothing else changes.</li>
+        </ul>}
+        {plan && !plan.offered && <p className="craft-clay-refusal" role="alert">{counterRefusalText({ reason: plan.reason ?? undefined }, word, "raise")}</p>}
+        <ErrorLine text={state.error} />
+        <div className="craft-sheet-actions">
+          <Button type="button" variant="secondary" size="lg" onClick={onClose} disabled={state.busy && Boolean(plan)}>{plan?.offered ? "Cancel" : "Close"}</Button>
+          {plan?.offered && <button type="submit" className="craft-clay-primary" disabled={state.busy} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : `Remove ${n} ${many(n)}`}</button>}
+        </div>
+      </form>
+    </Sheet>
   );
 }

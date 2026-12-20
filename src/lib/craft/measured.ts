@@ -1,0 +1,160 @@
+/**
+ * Craft slice 1 (084): measured sections on the screen, in plain words. Pure and browser-safe.
+ *
+ * - The database decides the place (craft_position / craft_sections); `openPlace` is its current-row rule in TypeScript
+ *   for every reader that has only rows and sections (the project list, Parts, Pace, Ravelry): a row of a REACHED measured
+ *   section is never current, and an OPEN measured section with no unticked row is current at its next free number (no
+ *   row there yet), so a piece with an open measured section is never finished (rule 8b).
+ * - The words are Clay's (rule 11): "Repeats completed", "Row 2 of 2", "Next decrease on round 32 (in 5)", "Mark reached".
+ */
+import type { RowWord } from "@/lib/craft/actions";
+
+/** craft_position (084): the piece's place. `virtual` = an open measured section's next free number (no row yet). */
+export interface CraftPosition {
+  part_id: string; current_row: number; finished: boolean;
+  virtual?: boolean; item_id?: string | null; section_key?: string; segment_id?: string | null; kind?: "fixed" | "measured";
+  done?: number; repeat_rows?: number; repeats?: number; row_in_repeat?: number;
+}
+export interface SectionLine { line: number; of: number; words: string | null; stitch_type: string | null; stitch_change: number }
+export interface SectionShaping {
+  done: number; total: number; remaining: number; current: boolean; next_round: number | null; next_in: number | null; next_number: number | null;
+  next_words: string | null; next_change: number | null; final_stitches: number | null;
+}
+/** One section as craft_sections (084) reads it. */
+export interface SectionFacts {
+  section_key: string; segment_id: string | null; task_id: string | null; name: string; kind: "fixed" | "measured"; row_word: string | null;
+  flat: boolean; side: "rs" | "ws" | null; rows: number; done: number; repeats: number; repeat_rows: number; row_in_repeat: number;
+  line: SectionLine | null; stitches: number | null; start_stitches: number | null; shaping: SectionShaping | null;
+  measure: { text: string | null; amount: number | null; unit: string | null; estimate: number | null; so_far: number | null } | null;
+  reached_at: string | null; reached_count: number | null; open: boolean; past_estimate: boolean;
+  match: { name?: string; part_name?: string; reached_count?: number | null } | null;
+  current: boolean; sort_order: number; from_row: number; to_row: number; numbering: string;
+}
+export interface CraftSections { part_id: string; position: CraftPosition; open: boolean; sections: SectionFacts[] }
+
+/** The section fields 084 adds; absent (an old fixture, a database before 084) = a fixed section. */
+export interface MeasuredSegment {
+  id: string; part_id: string; from_row: number; to_row: number;
+  kind?: string | null; reached_at?: string | null; reached_count?: number | null; estimate_repeats?: number | null; repeat_rows?: number | null;
+  name?: string; task_id?: string | null;
+}
+type PlaceItem = { craft_part_id: string | null; craft_row: number | null; is_done: boolean };
+
+const isMeasured = (segment: MeasuredSegment) => segment.kind === "measured";
+const isOpen = (segment: MeasuredSegment) => isMeasured(segment) && !segment.reached_at;
+
+/**
+ * craft_current_row (084) in TypeScript: the lowest unticked row up to the total, leaving out rows of a reached measured
+ * section; an open measured section with no unticked row is current at its next free number (its last row + 1, or its
+ * first number when it has none); else total + 1. `virtual` = no row holds that number yet.
+ */
+export function openPlace(part: { id: string; total_rows: number }, items: PlaceItem[], segments: MeasuredSegment[]) {
+  const own = segments.filter((segment) => segment.part_id === part.id);
+  const reached = own.filter((segment) => isMeasured(segment) && segment.reached_at);
+  const rows = items.filter((item) => item.craft_part_id === part.id && item.craft_row !== null);
+  const inRange = (row: number, segment: MeasuredSegment) => row >= segment.from_row && row <= segment.to_row;
+  let current = part.total_rows + 1;
+  for (const item of rows) {
+    const row = item.craft_row as number;
+    if (!item.is_done && row <= part.total_rows && !reached.some((segment) => inRange(row, segment)) && row < current) current = row;
+  }
+  for (const segment of own.filter(isOpen)) {
+    const mine = rows.filter((item) => inRange(item.craft_row as number, segment));
+    if (mine.some((item) => !item.is_done)) continue;
+    const next = (mine.length ? Math.max(...mine.map((item) => item.craft_row as number)) : segment.from_row - 1) + 1;
+    if (next < current) current = next;
+  }
+  const finished = current > part.total_rows;
+  const virtual = !finished && !rows.some((item) => item.craft_row === current);
+  const segment = finished ? null : own.filter((entry) => inRange(current, entry))[0] ?? null;
+  return { current_row: current, finished, virtual, segment };
+}
+
+/**
+ * The open measured sections of a piece (rule 8b): rows saved, rows done, and the rows still counted as left. Past the
+ * estimate (or with none) at least one more is always counted ("until it measures"); a reached section counts none.
+ */
+export function openSectionsOf(part: { id: string; total_rows: number }, items: PlaceItem[], segments: MeasuredSegment[]) {
+  return segments.filter((segment) => segment.part_id === part.id && isOpen(segment)).map((segment) => {
+    const mine = items.filter((item) => item.craft_part_id === part.id && item.craft_row !== null && item.craft_row >= segment.from_row && item.craft_row <= segment.to_row);
+    const done = mine.filter((item) => item.is_done).length;
+    const repeatRows = Math.max(1, segment.repeat_rows ?? 1);
+    const estimate = segment.estimate_repeats ? segment.estimate_repeats * repeatRows : null;
+    // Rows saved but not ticked yet are left too (they are counted as rows by every reader already).
+    const open = mine.length - done;
+    const left = Math.max((estimate ?? 0) - done, open, 1);
+    return { segment_id: segment.id, name: segment.name ?? "", task_id: segment.task_id ?? null, from_row: segment.from_row, to_row: segment.to_row, done, rows: mine.length, estimate, past_estimate: estimate !== null && done >= estimate,
+      /** Rows still counted, not saved as rows yet (what Pace, the forecast and Ravelry add). */
+      unsaved: Math.max(left - open, 0), left };
+  });
+}
+
+const many = (word: RowWord, n: number) => (n === 1 ? word : `${word}s`);
+const Word = (word: RowWord) => (word === "round" ? "Round" : "Row");
+
+/** "Row 2 of 2" (a repeat of more than one row), else null: the line in the repeat shows only when it has one. */
+export function lineInRepeatText(facts: Pick<SectionFacts, "row_word" | "repeat_rows"> & { line: SectionLine | null }, word: RowWord): string | null {
+  if (!facts.line || facts.repeat_rows <= 1) return null;
+  return `${Word(word)} ${facts.line.line} of ${facts.line.of}`;
+}
+/** "Right side" / "Wrong side" for a flat section's row, else null. */
+export const sideText = (side: string | null | undefined) => (side === "rs" ? "Right side" : side === "ws" ? "Wrong side" : null);
+
+/**
+ * The next-shaping line, only when the section has shaping: "Next decrease on round 32 (in 5) · Decrease 4 of 10 ·
+ * 54 stitches"; on the shaping round itself "Decrease round · Decrease 4 of 10 · 56 stitches"; once the schedule is done
+ * "Shaping done · 40 stitches".
+ */
+export function shapingText(facts: Pick<SectionFacts, "shaping" | "stitches">, word: RowWord): string | null {
+  const s = facts.shaping;
+  if (!s || s.total <= 0) return null;
+  const sts = facts.stitches !== null && facts.stitches !== undefined ? ` · ${facts.stitches} stitches` : "";
+  if (s.remaining <= 0 || s.next_round === null) return `Shaping done${sts}`;
+  const kind = (s.next_change ?? 0) > 0 ? "increase" : "decrease";
+  const Kind = kind === "increase" ? "Increase" : "Decrease";
+  const count = s.next_number !== null ? ` · ${Kind} ${s.next_number} of ${s.total}` : "";
+  if (s.current || s.next_in === 0) return `${Kind} ${word}${count}${sts}`;
+  return `Next ${kind} on ${word} ${s.next_round}${s.next_in !== null ? ` (in ${s.next_in})` : ""}${count}${sts}`;
+}
+
+/** "Repeats completed" eyebrow + number on the Now card; "past the estimate" when it is (never "finished"). */
+export const repeatsLabel = "Repeats completed";
+export const pastEstimateText = "past the estimate";
+
+/** The project list's progress for a piece on an open measured section: "Hand · repeats completed 15". */
+export const measuredProgressText = (name: string, repeats: number) => `${name ? `${name} · ` : ""}repeats completed ${repeats}`;
+
+/**
+ * Fix count, section only (rule 4): "Hand: 20 → 35 repeats. Other sections keep their numbering." A fixed section counts
+ * rounds and stops at its end ("Cuff: 3 → 5 rounds").
+ */
+export function fixCountSectionText(name: string, kind: "fixed" | "measured", word: RowWord, from: number, to: number, repeatRows = 1): string {
+  const unit = kind === "measured" && repeatRows <= 1 ? (to === 1 ? "repeat" : "repeats") : many(word, to);
+  if (from === to) return `${name || "This section"} stays at ${to} ${unit}. Nothing to change.`;
+  return `${name || "This section"}: ${from} → ${to} ${unit}. Other sections keep their numbering.`;
+}
+
+/** Mark reached's success words ("Hand reached at 20 repeats"), from the server, else built the same way. */
+export const reachedRepeatsText = (name: string, count: number) => `${name || "This section"} reached at ${count} ${count === 1 ? "repeat" : "repeats"}`;
+
+/** craft_unreach / craft_switch_back_undo / craft_raise_undo refusals in plain words; nothing was changed in every case. */
+export function counterRefusalText(reply: { reason?: string; message?: string; count?: number; section_name?: string } | null | undefined, word: RowWord, what: "reached" | "switch_back" | "raise" | "convert"): string {
+  const name = what === "reached" ? "Mark reached" : what === "switch_back" ? "Switch back" : what === "raise" ? "Adding those rows" : "Convert";
+  const undo = what === "convert" ? "Convert" : `${name} can't be undone`;
+  switch (reply?.reason) {
+    case "knitted_since": return reply.message ?? `You've knitted ${reply.count ?? 0} ${many(word, reply.count ?? 0)}${reply.section_name ? ` of ${reply.section_name}` : ""} since. Undo those first.`;
+    case "later_change": return `A later change on this piece is still in effect. Undo that first. Nothing was changed.`;
+    case "already_undone": return `${name} was already undone.`;
+    case "check_changed": return "The measuring step was changed, unticked or deleted since, so Mark reached can't be undone. Nothing was changed.";
+    case "rows_touched": return `A ${word} listed by Switch back was ticked, edited or saved in a sitting since, so it can't be undone. Nothing was changed.`;
+    case "rows_gone": return `A ${word} it added was deleted since, so it can't be undone. Nothing was changed.`;
+    case "ticked": return `A ${word} it added is ticked now, so it can't be undone. Untick it first. Nothing was changed.`;
+    case "sat": return `A ${word} it added is in a saved sitting, so it can't be undone. Nothing was changed.`;
+    case "edited": return `A ${word} it added was edited since, so it can't be undone. Nothing was changed.`;
+    case "changed_since": return `This piece changed since, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}. Nothing was changed.`;
+    case "piece_gone": return `This piece was deleted since, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}.`;
+    case "already_reached": return "This section was already marked reached. Nothing was changed.";
+    case "not_measured": return "This section isn't measured, so it has no Mark reached. Nothing was changed.";
+    default: return reply?.message ?? `${undo}. Nothing was changed.`;
+  }
+}

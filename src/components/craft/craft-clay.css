@@ -97,3 +97,24 @@
 .craft-choices label { flex-wrap: wrap; row-gap: 0; padding-top: 6px; padding-bottom: 6px; }
 .craft-choices label > span { white-space: nowrap; }
 .craft-choices label > small { margin-left: auto; text-align: right; }
+
+/* ── Craft slice 1 (084): measured sections, Convert, Switch back, the raise's Undo, Fix count by section ───────────────
+ * Clay's design (mock-craft-v3-clay: counter.png, reached.png, flat.png) on the new and changed pieces only. */
+/* The Now card of a measured section: "Repeats completed" in Clay's label style, the count in Clay's accent, no "of". */
+.craft-pf-measured .craft-pf-lab { color: var(--clay-accent); letter-spacing: .1em; }
+.craft-pf-measured .craft-pf-num { color: var(--clay-accent); }
+.craft-pf-measured .craft-pf-past { color: var(--clay-soft); font-size: 14px; }
+/* The line in the repeat ("Row 2 of 2 · Wrong side") and the next shaping: quiet lines under the band and the words. */
+.craft-pf-line { margin-top: 6px; color: var(--clay-accent); font-family: var(--font-plex-mono); font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+.craft-pf-shaping { margin-top: 8px; padding: 8px 12px; background: var(--clay-paper); color: var(--clay-accent); border-radius: 10px; font-size: 14px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+/* Mark reached with shaping left: the server's question, then Continue knitting · Finish anyway. */
+.craft-reach-ask { margin: 0 0 14px; padding: 12px 14px; background: var(--clay-active); color: var(--clay-accent); border-radius: 12px; font-size: 16px; line-height: 1.45; }
+/* Convert this project…: one Clay card per section, its preview under the choice, the stretch's start moved a round at a time. */
+.craft-convert-sec label > small { color: var(--clay-accent); }
+.craft-convert-rows { margin: 0; padding: 0 10px; color: var(--clay-soft); font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.craft-convert-move { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 10px; }
+.craft-convert-move button { min-height: 44px; padding: 0 14px; border: 1px solid var(--clay-outline); border-radius: 9px; background: var(--clay-base); color: var(--clay-accent); font-size: 14px; font-weight: 600; cursor: pointer; }
+.craft-convert-move button:disabled { opacity: .45; cursor: default; }
+.craft-convert-move button:focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
+/* Fix count: only this section changes. */
+.craft-fix-section .craft-clay-note strong { font-weight: 650; }

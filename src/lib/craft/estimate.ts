@@ -87,6 +87,8 @@ export interface CraftEstimate {
    * task's rows (ties: the part first in pattern order), so Add rows opens on the part the sitting most likely was.
    */
   sitting_parts: Record<string, string>;
+  /** 084 (rule 8b): set by the Pace service when a measured section is open: "Hand: at least 1 more round, until it measures". */
+  until_measures?: string[];
   /**
    * `chip` (pace fixes 2): the Today box's own chip, about today's target only: "Done today" or "N to go". The project's
    * On track / Behind chip (`chip`) belongs to the Pace header on This project. Null when there is no target today.

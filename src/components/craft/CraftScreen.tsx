@@ -6,14 +6,14 @@ import { Button, buttonClasses } from "@/components/ui/Button";
 import { CraftProjectSwitcher } from "@/components/craft/CraftProjectSwitcher";
 import { CraftScreenMenu, hiddenPartsText } from "@/components/craft/CraftScreenMenu";
 import {
-  AddRowsSheet, BandCloseSheet, ChangeTotalSheet, CheckFirstSheet, CounterUndoSheet, EarlierSteps, FixCountSheet, LogSittingSheet, MarkReachedSheet, NewDaySheet, NoteSheet, PartsList, PartsSheet,
-  RelabelSheet, TimerConflictSheet, TimerFixSheet, UndoRowsSheet,
+  AddRowsSheet, BandCloseSheet, ChangeTotalSheet, CheckFirstSheet, ConvertSheet, CounterUndoSheet, EarlierSteps, FixCountSheet, LogSittingSheet, MarkReachedSheet, NewDaySheet, NoteSheet, PartsList, PartsSheet,
+  RaiseUndoSheet, ReachConfirmSheet, RelabelSheet, SwitchBackSheet, TimerConflictSheet, TimerFixSheet, UndoRowsSheet,
   type BandCheck, type OtherTimer, type Send, type SendReply,
 } from "@/components/craft/CraftSheets";
 import { useWakeLock } from "@/components/craft/useWakeLock";
 import { CraftPaceSection, CraftPaceSheet, CraftTodayBox, useCraftPace } from "@/components/craft/CraftPace";
 import {
-  UNDO_TOAST_MS, VIEW_REFRESH_MS, checkBatches, namedRowsText, sittingRowsAddedText, clockOffsetMs, clockText, frogReason, minutesText, nextExistingRow, savedSittingText, timerElapsedAt, toastUndo,
+  UNDO_TOAST_MS, VIEW_REFRESH_MS, checkBatches, namedRowsText, sittingRowsAddedText, clockOffsetMs, clockText, frogReason, minutesText, newIdempotencyKey, nextExistingRow, savedSittingText, timerElapsedAt, toastUndo,
   writeFailureText,
 } from "@/lib/craft/actions";
 import { RavelryCard, RavelryCardSheet, RavelryLine, RavelryLinkSheet, RavelrySendSheet, hereFor, ravelryCall, sendResultText, type LastSend, type SendResult } from "@/components/craft/CraftRavelry";
@@ -21,12 +21,14 @@ import { linkForPart, type RavelryState } from "@/lib/ravelry/types";
 import { GearSheet, type GearFocus } from "@/components/craft/CraftGear";
 import { percentFor } from "@/lib/ravelry/progress";
 import { watchFootWhenTwoColumn, watchTwoColumn } from "@/lib/craft/layout";
-import { measureWords, reachRefusalText, reachedText, type ReachPlan } from "@/lib/craft/counter";
+import { measureRest, measureTarget, measureWords, reachRefusalText, reachedText, type ReachPlan } from "@/lib/craft/counter";
+import { lineInRepeatText, pastEstimateText, reachedRepeatsText, repeatsLabel, shapingText, sideText, type CraftPosition } from "@/lib/craft/measured";
 import "./craft.css";
 import "./craft-clay.css";
 
 type Screen = CraftView & { projects?: CraftProjectOption[]; ravelry?: RavelryState | null };
-type SheetName = "log" | "log-then-start" | "undo" | "fix" | "total" | "note" | "timer" | "new-day" | "parts" | "check-first" | "pace" | "add-rows" | "reach" | "undo-reached" | "undo-relabel" | "undo-numbers" | "relabel";
+type SheetName = "log" | "log-then-start" | "undo" | "fix" | "total" | "note" | "timer" | "new-day" | "parts" | "check-first" | "pace" | "add-rows" | "reach" | "undo-reached" | "undo-relabel" | "undo-numbers" | "relabel"
+  | "convert" | "switch-back" | "undo-switch" | "undo-raise";
 interface Failure { text: string; retry: (() => void) | null }
 type Act = (label: string, kind: Parameters<Send>[0], body: Record<string, unknown>, onOk?: (reply: SendReply) => void, onNotOk?: (reply: SendReply) => boolean, method?: "POST" | "DELETE") => Promise<SendReply>;
 
@@ -44,9 +46,14 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   const [tick, setTick] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const [toast, setToast] = useState<{ row: number; n: number; partId: string; word: string; undo: ReturnType<typeof toastUndo>; id: number } | null>(null);
-  // 083: Mark reached's toast ("Hand reached at 15 rounds" · Undo) and the preview it showed.
-  const [reachToast, setReachToast] = useState<{ text: string; changeId: string; id: number } | null>(null);
+  const [toast, setToast] = useState<{ row: number; n: number; partId: string; word: string; undo: ToastUndo; id: number } | null>(null);
+  // 083: Mark reached's toast ("Hand reached at 15 rounds" · Undo) and the preview it showed. 084: the same toast for Mark
+  // reached on a measured section ("Hand reached at 20 repeats" · Undo), a raise ("2 rounds added" · Undo…) and Switch back.
+  const [reachToast, setReachToast] = useState<{ text: string; changeId: string; id: number; kind?: "reach" | "reached" | "raise" | "switch-back"; partName?: string; more?: string[] } | null>(null);
+  // 084: Mark reached with shaping left asks first ("One decrease remaining. …").
+  const [reachAsk, setReachAsk] = useState<{ partId: string; segmentId: string; name: string; message: string } | null>(null);
+  // 084: the raise whose Undo sheet is open (from its toast or the ⋯ menu).
+  const [raiseUndo, setRaiseUndo] = useState<{ changeId: string; partName: string } | null>(null);
   const [reachPlan, setReachPlan] = useState<ReachPlan | null>(null);
   const [undoTo, setUndoTo] = useState<number | undefined>(undefined);
   const [undoMode, setUndoMode] = useState<"undo" | "rip">("undo");
@@ -150,10 +157,16 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   /** A part's row numbers by row: the active part's are the view's own, the others come with it (fix round 2: sheets name sections as Now does). */
   const namesOfPart = (partId: string) => (partId === part?.id ? view.row_numbers : view.row_numbers_by_part[partId]);
   const allFinished = !part && view.parts.length > 0;
+  // 083's Mark reached (a listed stretch) or 084's (a measured section): the newest one not undone.
+  const reachedUndo = [view.counter_undo?.reached, view.counter_undo?.mark_reached].filter((change): change is NonNullable<typeof change> => Boolean(change))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0] ?? null;
+  const measure = part?.measure ?? null;
+  const facts = view.current_facts;
   const word = part?.row_word ?? "row";
   const Word = word === "round" ? "Round" : "Row";
   const nowRow = part && view.next_rows[0]?.row === part.current_row ? view.next_rows[0] : null;
-  const upcoming: UpcomingEntry[] = part ? upcomingWithChecks(view.next_rows.filter((row) => row.row > part.current_row).slice(0, 3), view.upcoming_checks ?? [], part.id) : [];
+  // 084: an open measured section has no listed rounds ahead of it (the next round is more of the same repeat), so nothing is shown as upcoming.
+  const upcoming: UpcomingEntry[] = part && !part.measure ? upcomingWithChecks(view.next_rows.filter((row) => row.row > part.current_row).slice(0, 3), view.upcoming_checks ?? [], part.id) : [];
   // The inside screen's "Next rows": the current row's due checks first, then each check before its row.
   const nextEntries: UpcomingEntry[] = part ? upcomingWithChecks(view.next_rows, [...(view.due_checks ?? []).filter((check) => check.row === part.current_row), ...(view.upcoming_checks ?? [])], part.id) : [];
   // FR4: only a check at the current row is asked about on Row done; older unticked ones are one quiet line.
@@ -166,7 +179,13 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   const numberOf = (row: number) => view.row_numbers?.[row]?.n ?? row;
   const section = part?.section ?? null;
   const nextNo = nextRow !== null ? view.row_numbers?.[nextRow] : undefined;
-  const nextLabel = nextRow === null ? null : `${nextNo && section && nextNo.section !== section.name ? `${nextNo.section} ` : ""}${numberOf(nextRow)}`;
+  // 084: an open measured section goes on to its own next round, never to the section after it.
+  const nextLabel = part?.measure && section ? `${section.n + 1}` : nextRow === null ? null : `${nextNo && section && nextNo.section !== section.name ? `${nextNo.section} ` : ""}${numberOf(nextRow)}`;
+  // 084: the line in the repeat ("Row 2 of 2 · Wrong side") and the next shaping, only when the section has them.
+  const lineText = facts && part?.measure ? lineInRepeatText(facts, word === "round" ? "round" : "row") : part?.measure && part.measure.repeat_rows > 1 ? `${Word} ${part.measure.row_in_repeat} of ${part.measure.repeat_rows}` : null;
+  const sideNow = part?.measure ? sideText(facts?.side) : null;
+  const shapingNow = facts && part?.measure ? shapingText(facts, word === "round" ? "round" : "row") : null;
+  const measureText = part?.measure ? (facts?.measure?.text ?? view.segments.find((segment) => segment.id === part.measure?.segment_id)?.measure_text ?? null) : null;
   const timer = view.timer;
   const nowMs = tick === null ? Date.parse(view.server_now) : tick + offset;
   const elapsed = timer ? (tick === null ? timer.elapsed_seconds : timerElapsedAt(timer, nowMs)) : 0;
@@ -238,16 +257,38 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   function rowDoneNow() {
     if (!part || part.finished) return;
     const row = part.current_row, partId = part.id, before = view.row_states, total = part.total_rows;
-    void act("row", "row", { part_id: partId, mode: "done", expected_row: row }, (reply) => {
-      const result = reply.body?.result as { current_row: number; needs_check: BandCheck | null } | undefined;
+    const place = view.place;
+    // 084: every counter tap carries a one-time key and the place the screen shows; a retry sends the same key, so a tap
+    // that reached the server once is never counted twice. A second tap from the same screen is ignored quietly.
+    const body = place ? { part_id: partId, mode: "next", client_key: newIdempotencyKey(), position: place } : { part_id: partId, mode: "done", expected_row: row };
+    void act("row", "row", body, (reply) => {
+      const result = reply.body?.result as { current_row: number; needs_check: BandCheck | null; previous_row?: number; previous_position?: CraftPosition; position?: CraftPosition } | undefined;
+      const ignored = reply.body?.ignored as string | undefined;
+      if (ignored) {
+        confirm(ignored === "too_soon" ? `Counted once: a second tap within 3 seconds isn't counted.` : "Counted once: that was a second tap from the same screen.");
+        return;
+      }
       if (toastTimer.current) clearTimeout(toastTimer.current);
       setSaved(null);
       const id = Date.now();
-      // FR1 (Fable F2): Undo unticks only the row it names; rows after it already ticked → "Undo rows…" instead.
+      const fresh = (reply.body?.view as Screen | undefined) ?? view;
+      const doneRow = result?.previous_row ?? row;
+      const prev = result?.previous_position;
+      const n = fresh.row_numbers?.[doneRow]?.n ?? (prev && typeof prev.done === "number" ? prev.done + 1 : numberOf(doneRow));
+      // FR1 (Fable F2): Undo unticks only the row it names; rows after it already ticked → "Undo rows…" instead. 084: in a
+      // measured section Undo is a correction of that section's count by one (the row it saved stays, unticked).
+      const after = result?.position;
+      const measuredUndo: ToastUndo | null = prev?.kind === "measured" && after && after.section_key === prev.section_key && typeof prev.done === "number"
+        ? { kind: "one", body: { mode: "correct", to_row: prev.done, client_key: newIdempotencyKey(), position: { section_key: after.section_key, done: after.done } } } : null;
       setReachToast(null);
-      setToast({ row, n: numberOf(row), partId, word, undo: toastUndo(before, total, row, result?.current_row ?? row + 1), id });
+      setToast({ row: doneRow, n, partId, word, undo: measuredUndo ?? toastUndo(before, total, doneRow, result?.current_row ?? doneRow + 1), id });
       toastTimer.current = setTimeout(() => setToast((t) => (t?.id === id ? null : t)), UNDO_TOAST_MS);
       if (result?.needs_check) setCheck(result.needs_check);
+      else {
+        // 084: Next answers without needs_check; a band whose last row this was is offered the same way (its close sheet).
+        const band = fresh.pending_checks?.find((pending) => doneRow >= pending.from_row && doneRow <= pending.to_row);
+        if (band) setCheck(band);
+      }
     });
   }
   function undoToast() {
@@ -256,6 +297,31 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
     setToast(null);
     if (t.undo.kind === "sheet") { openUndo("undo", t.undo.to); return; }
     void act("undo", "row", { part_id: t.partId, ...t.undo.body });
+  }
+  // 084: Mark reached on a measured section: the count stays, the step is ticked, the piece moves on. With shaping left the
+  // server asks first (needs_confirm) and nothing changes until Finish anyway.
+  async function markReached(confirmed = false): Promise<string | null> {
+    const facts = view.current_facts;
+    const measure = part?.measure;
+    if (!part || !measure) return null;
+    const segmentId = measure.segment_id;
+    setBusy("reached"); setFailure(null);
+    const reply = await send("reached", { action: "mark", part_id: part.id, segment_id: segmentId, ...(confirmed ? { confirm: true } : {}) });
+    setBusy(null);
+    const result = reply.body?.result as { status?: string; message?: string; change_id?: string; reached_count?: number } | undefined;
+    if (!reply.ok) { if (!confirmed) setFailure({ text: reply.error ?? "Not saved. Try again.", retry: null }); return reply.error ?? "Not saved. Try again."; }
+    if (result?.status === "needs_confirm") { setReachAsk({ partId: part.id, segmentId, name: facts?.name ?? measure.name, message: result.message ?? "" }); return null; }
+    setReachAsk(null);
+    if (!result?.change_id) return null;
+    showUndoToast(result.message ?? reachedRepeatsText(measure.name, result.reached_count ?? measure.repeats), result.change_id, "reached");
+    return null;
+  }
+  function showUndoToast(text: string, changeId: string, kind: "reach" | "reached" | "raise" | "switch-back", extra: { partName?: string; more?: string[] } = {}) {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast(null); setSaved(null);
+    const id = Date.now();
+    setReachToast({ text, changeId, id, kind, ...extra });
+    toastTimer.current = setTimeout(() => setReachToast((t) => (t?.id === id ? null : t)), UNDO_TOAST_MS);
   }
   // 083: Mark reached reads a fresh preview first; what it shows is exactly what the commit may change.
   async function openReach() {
@@ -283,6 +349,13 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
     if (!reachToast) return;
     const t = reachToast;
     setReachToast(null);
+    // 084: a raise's Undo shows its preview first (exactly the rows it added); the others undo in one tap.
+    if (t.kind === "raise") { setRaiseUndo({ changeId: t.changeId, partName: t.partName ?? "" }); setSheet("undo-raise"); return; }
+    if (t.kind === "reached") { void act("reached-undo", "reached", { action: "undo", change_id: t.changeId }); return; }
+    if (t.kind === "switch-back") {
+      void (async () => { for (const changeId of [...(t.more ?? []), t.changeId].reverse()) if (!(await act("switch-undo", "switch-back", { action: "undo", change_id: changeId })).ok) return; })();
+      return;
+    }
     void act("reach-undo", "reach", { action: "undo", change_id: t.changeId });
   }
   const timerBody = (action: string, extra: Record<string, unknown> = {}) => ({ action, ...(part ? { part_id: part.id } : {}), ...(timer ? { expected_version: timer.version } : {}), ...extra });
@@ -316,11 +389,16 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
           actions={part ? [
             { label: `Undo ${word}s…`, onSelect: () => openUndo("undo") }, { label: "Fix count…", onSelect: () => setSheet("fix") },
             { label: "Ripped back…", onSelect: () => openUndo("rip") },
-            ...(view.counter_undo?.reached ? [{ label: "Undo Mark reached…", onSelect: () => setSheet("undo-reached") }] : []),
+            ...(reachedUndo ? [{ label: "Undo Mark reached…", onSelect: () => setSheet("undo-reached") }] : []),
+            ...(view.counter_undo?.raise ? [{ label: `Undo added ${word}s…`, onSelect: () => { setRaiseUndo({ changeId: view.counter_undo.raise!.id, partName: view.parts.find((p) => p.id === view.counter_undo.raise!.part_id)?.name ?? "" }); setSheet("undo-raise"); } }] : []),
             { label: `Check ${word} labels…`, onSelect: () => setSheet("relabel") },
             ...(view.counter_undo?.relabel.length ? [{ label: "Undo label fix…", onSelect: () => setSheet("undo-relabel") }] : []),
             ...(view.counter_undo?.numbers.length ? [{ label: "Undo kept numbers…", onSelect: () => setSheet("undo-numbers") }] : []),
-            { label: `Change total ${word}s…`, onSelect: () => openTotal(null) }, { label: "Parts…", onSelect: () => setSheet("parts") }, { label: "Add a note…", onSelect: () => setSheet("note") },
+            // 084: Convert this project… and Switch back (while a converted section is open). Raising a total is in Parts only now.
+            { label: "Convert this project…", onSelect: () => setSheet("convert") },
+            ...(view.conversions_open > 0 ? [{ label: `Switch back to listed ${word}s…`, onSelect: () => setSheet("switch-back") }] : []),
+            ...(view.counter_undo?.switch_back ? [{ label: "Undo Switch back…", onSelect: () => setSheet("undo-switch") }] : []),
+            { label: "Parts…", onSelect: () => setSheet("parts") }, { label: "Add a note…", onSelect: () => setSheet("note") },
             ...ravelryMenu,
           ] : view.parts.length ? [{ label: "Parts…", onSelect: () => setSheet("parts") }, ...ravelryMenu] : ravelryMenu.length ? ravelryMenu : undefined} />
       </header>
@@ -360,11 +438,27 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
                 </>
               ) : (
                 <>
-                  <div className="craft-pf-hd"><span className="craft-pf-lab">{part.quarter > 0 ? "Finish" : "Now"} · {part.row_word}</span><span className="craft-pf-num">{section?.n ?? part.current_row}</span><span className="craft-pf-of">of {section?.of ?? part.total_rows}{part.ridge !== null && <span className="craft-pf-ridge"> · ridge {part.ridge}</span>}</span></div>
+                  {measure ? (
+                    // 084 (rule 1): a measured section shows repeats completed, never "of" and never finished; past the estimate it says so quietly.
+                    <div className="craft-pf-hd craft-pf-measured"><span className="craft-pf-lab">{repeatsLabel}</span><span className="craft-pf-num">{measure.repeats}</span>{measure.past_estimate && <span className="craft-pf-of craft-pf-past">{pastEstimateText}</span>}</div>
+                  ) : (
+                    <div className="craft-pf-hd"><span className="craft-pf-lab">{part.quarter > 0 ? "Finish" : "Now"} · {part.row_word}</span><span className="craft-pf-num">{section?.n ?? part.current_row}</span><span className="craft-pf-of">of {section?.of ?? part.total_rows}{part.ridge !== null && <span className="craft-pf-ridge"> · ridge {part.ridge}</span>}</span></div>
+                  )}
                   <p className="craft-pf-band"><strong>{section?.name || view.current_segment?.name || "No band for this row"}</strong></p>
                   {part.quarter > 0 && <p className="craft-quarter">{["", "¼", "½", "¾"][part.quarter]} of this {part.row_word} done</p>}
-                  <p className="craft-pf-now">{nowRow?.words || nowRow?.text || part.row_label}</p>
-                  {view.reach?.check && (
+                  {measure && (lineText || sideNow) && <p className="craft-pf-line">{[lineText, sideNow].filter(Boolean).join(" · ")}</p>}
+                  <p className="craft-pf-now">{(measure && facts?.line?.words) || nowRow?.words || nowRow?.text || part.row_label}</p>
+                  {shapingNow && <p className="craft-pf-shaping">{shapingNow}</p>}
+                  {measure && measureText !== null && (
+                    <div className="craft-cue" role="group" aria-label="Measuring step">
+                      <svg aria-hidden="true" viewBox="0 0 24 24" className="craft-cue-i"><path d="M2 15 15 2l7 7L9 22zM6 11l3 3m0-6 2 2m1-5 3 3" /></svg>
+                      <p><b>Measure {measureTarget(measureText)}</b>{measureRest(measureText) && <span>{capitalFirst(measureRest(measureText))}</span>}</p>
+                      <button type="button" className="craft-cue-btn" onClick={() => { void markReached(); }} disabled={busy !== null} aria-busy={busy === "reached" || undefined}>
+                        <svg aria-hidden="true" viewBox="0 0 24 24" className="craft-cue-i craft-cue-check"><path d="M5 12l4 4 10-10" /></svg>Mark reached
+                      </button>
+                    </div>
+                  )}
+                  {!measure && view.reach?.check && (
                     <div className="craft-cue" role="group" aria-label="Measuring step">
                       <svg aria-hidden="true" viewBox="0 0 24 24" className="craft-cue-i"><path d="M2 15 15 2l7 7L9 22zM6 11l3 3m0-6 2 2m1-5 3 3" /></svg>
                       <p><b>Measure</b><span>{capitalFirst(measureWords(view.reach.check.text))}</span></p>
@@ -410,7 +504,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
               {reachToast && (
                 <div className="craft-toast craft-reach-toast" role="status">
                   <span>{reachToast.text}</span>
-                  <button type="button" onClick={undoReach} aria-label="Undo Mark reached">Undo</button>
+                  <button type="button" onClick={undoReach} aria-label={reachToast.kind === "raise" ? `Undo added ${word}s` : reachToast.kind === "switch-back" ? "Undo Switch back" : "Undo Mark reached"}>{reachToast.kind === "raise" ? "Undo…" : "Undo"}</button>
                 </div>
               )}
               <div className="craft-timer" data-state={timer ? (timer.running ? "running" : "paused") : "idle"}>
@@ -501,15 +595,39 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
         onSaved={(reply) => { setSheet(null); onSittingSaved(reply); void act("timer", "timer", { action: "start", part_id: part.id }, undefined, onTimerRefusal); }} />}
       {part && sheet === "undo" && <UndoRowsSheet open onClose={() => setSheet(null)} view={view} part={part} send={send} initialTo={undoTo} initialMode={undoMode} onRipped={onRipped} />}
       {part && sheet === "fix" && <FixCountSheet open onClose={() => setSheet(null)} view={view} part={part} send={send} />}
-      {totalPart && sheet === "total" && <ChangeTotalSheet key={totalPart.id} open onClose={() => setSheet(null)} view={view} part={totalPart} send={send} />}
+      {totalPart && sheet === "total" && <ChangeTotalSheet key={totalPart.id} open onClose={() => setSheet(null)} view={view} part={totalPart} send={send}
+        onSaved={(reply) => {
+          setSheet(null);
+          // 084 (follow-up 2): a raise can be undone while its rows are untouched: "2 rounds added · Undo…".
+          const result = reply.body?.result as { change_id?: string; added?: number } | undefined;
+          const w = totalPart.row_word === "round" ? "round" : "row";
+          if (result?.change_id && (result.added ?? 0) > 0) showUndoToast(`${totalPart.name}: ${result.added} ${result.added === 1 ? w : `${w}s`} added`, result.change_id, "raise", { partName: totalPart.name });
+        }} />}
       {sheet === "parts" && <PartsSheet open onClose={() => setSheet(null)} view={view} send={send} onChangeTotal={(partId) => openTotal(partId)} estimate={estimate} />}
       {sheet === "pace" && estimate && <CraftPaceSheet estimate={estimate} projectId={projectId} onClose={() => setSheet(null)} reload={paceKey} onAddRows={addRows} />}
       {part && sheet === "add-rows" && <AddRowsSheet open onClose={() => setSheet(null)} view={view} part={part} send={send} sittings={noRowSittings} sittingParts={estimate?.sitting_parts}
         onSaved={(reply, target) => { setSheet(null); confirm(sittingRowsAddedText(target.word, (reply.body?.result ?? {}) as Parameters<typeof sittingRowsAddedText>[1], target.parts > 1 ? target.name : null)); }} />}
       {part && sheet === "reach" && reachPlan && <MarkReachedSheet plan={reachPlan} send={send} onClose={() => setSheet(null)} onReached={onReached}
         nextSection={view.next_segment?.name ?? null} />}
-      {sheet === "undo-reached" && view.counter_undo?.reached && <CounterUndoSheet kind="reached" changes={[view.counter_undo.reached]} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
-        onDone={() => { setSheet(null); confirm("Mark reached undone. The removed rounds are back and the step is unticked.".replace("rounds", `${word}s`)); }} />}
+      {sheet === "undo-reached" && reachedUndo && <CounterUndoSheet kind={reachedUndo.kind} changes={[reachedUndo]} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
+        onDone={(_reply, change) => { setSheet(null); confirm(change.kind === "mark_reached" ? `Mark reached undone. ${change.section_name ?? "The section"} is open again at the same count.` : "Mark reached undone. The removed rounds are back and the step is unticked.".replace("rounds", `${word}s`)); }} />}
+      {sheet === "undo-switch" && view.counter_undo?.switch_back && <CounterUndoSheet kind="switch_back" changes={[view.counter_undo.switch_back]} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
+        onDone={(_reply, change) => { setSheet(null); confirm(`Switch back undone. ${change.section_name ?? "The section"} is measured again.`); }} />}
+      {sheet === "undo-raise" && raiseUndo && <RaiseUndoSheet key={raiseUndo.changeId} changeId={raiseUndo.changeId} partName={raiseUndo.partName} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
+        onDone={(_reply, plan) => { setSheet(null); confirm(`Removed the ${plan.rows.length} added ${plan.rows.length === 1 ? word : `${word}s`}. The total is back to ${plan.previous_total}.`); }} />}
+      {sheet === "convert" && <ConvertSheet send={send} onClose={() => setSheet(null)}
+        onConverted={(reply) => {
+          setSheet(null);
+          const done = ((reply.body?.result as { converted?: { summary?: string }[] } | undefined)?.converted ?? []);
+          confirm(`Converted ${done.length} ${done.length === 1 ? "section" : "sections"}. Tap Mark reached when it measures. Switch back is in the ⋯ menu.`);
+        }} />}
+      {sheet === "switch-back" && <SwitchBackSheet send={send} onClose={() => setSheet(null)}
+        onSwitched={(reply) => {
+          setSheet(null);
+          const switched = ((reply.body?.result as { switched?: { change_id?: string }[] } | undefined)?.switched ?? []).map((entry) => entry.change_id).filter((id): id is string => Boolean(id));
+          if (switched.length) showUndoToast(`Switched back: listed ${word}s again`, switched[switched.length - 1], "switch-back", { more: switched.slice(0, -1) });
+        }} />}
+      {reachAsk && <ReachConfirmSheet message={reachAsk.message} sectionName={reachAsk.name} onContinue={() => setReachAsk(null)} onFinish={() => markReached(true)} />}
       {sheet === "undo-relabel" && view.counter_undo?.relabel.length > 0 && <CounterUndoSheet kind="relabel" changes={view.counter_undo.relabel} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
         onDone={(_reply, change) => { setSheet(null); confirm(`${change.section_name ?? "That section"}: label fix undone. The old labels are back.`); }} />}
       {sheet === "undo-numbers" && view.counter_undo?.numbers.length > 0 && <CounterUndoSheet kind="numbers" changes={view.counter_undo.numbers} word={word === "round" ? "round" : "row"} send={send} onClose={() => setSheet(null)}
@@ -557,6 +675,8 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
 }
 
 const capitalFirst = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+/** The toast's Undo: one row (074's undo_one, or 084's correction in a measured section), or the Undo rows… sheet. */
+type ToastUndo = { kind: "one"; body: Record<string, unknown> } | { kind: "sheet"; to: number };
 
 /** A sitting's rows on the screen, as S2 wrote them ("Blanket: row 61 · Blanket: row 62"), plus S3's "Blanket: part of row 63". */
 function sittingRowsText(sitting: CraftView["recent_sittings"][number]): string {

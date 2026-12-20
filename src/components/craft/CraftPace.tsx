@@ -182,6 +182,8 @@ export function CraftPaceBody({ estimate, tab, onTab, shared = null, projectId =
         <>
           <Tiles tiles={sheet.tiles} />
           {sheet.warn && <p className="cp-warn"><strong>{sheet.warn.strong}</strong>{sheet.warn.rest}</p>}
+          {/* 084 (rule 8b): an open measured section is named, never counted as done. */}
+          {estimate.until_measures?.length ? <p className="craft-clay-note cp-measure">{estimate.until_measures.join(" · ")}</p> : null}
           {sheet.fix && <div className="cp-fix"><p>{sheet.fix}</p>{onAddRows && <Button variant="secondary" size="md" className="cp-addrows" onClick={onAddRows}>Add rows…</Button>}</div>}
           {sheet.chart && <RowsChart chart={sheet.chart} />}
           <dl className="cp-facts">{(projectId ? finishFactWithShared(sheet.facts, shared, projectId) : sheet.facts).map((fact) => (

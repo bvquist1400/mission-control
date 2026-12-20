@@ -9,7 +9,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
 import { buildCraftEstimate, type CraftEstimate, type EstimatePart, type EstimateRow } from "@/lib/craft/estimate";
 import { buildSharedTime, type SharedTime } from "@/lib/craft/shared";
-import { etToday, loadProjectPaceInput } from "@/lib/work-sessions/service";
+import { OPEN_ROW_ID_PREFIX, etToday, loadProjectPaceInput } from "@/lib/work-sessions/service";
 import { chunks, pagedSelect } from "@/lib/supabase/batch";
 
 export interface CraftPaceEntry { project_id: string; name: string | null; estimate: CraftEstimate | null; error: string | null }
@@ -39,7 +39,16 @@ export async function getCraftPace(client: SupabaseClient<Database>, userId: str
           if (item.craft_part_id && item.craft_row !== null) rows.push({ item_id: item.id, part_id: item.craft_part_id, row: item.craft_row, is_done: item.is_done, completed_at: item.completed_at });
         }
       }
-      projects.push({ project_id: craft.project_id, name: project.name, estimate: buildCraftEstimate({ pace: input, parts, rows, active_part_id: craft.active_part_id }), error: null });
+      // 084 (rule 8b): an open measured section's rounds still to come are rows left here too (the same rows the forecast counts).
+      const openRows = new Map<string, number>();
+      for (const item of input.items) {
+        if (!item.id.startsWith(OPEN_ROW_ID_PREFIX) || !item.craft_part_id || typeof item.craft_row !== "number") continue;
+        rows.push({ item_id: item.id, part_id: item.craft_part_id, row: item.craft_row, is_done: false, completed_at: null });
+        const segmentId = item.id.slice(OPEN_ROW_ID_PREFIX.length).split(":")[0];
+        openRows.set(segmentId, (openRows.get(segmentId) ?? 0) + 1);
+      }
+      const estimate = buildCraftEstimate({ pace: input, parts, rows, active_part_id: craft.active_part_id });
+      projects.push({ project_id: craft.project_id, name: project.name, estimate: openRows.size ? await untilItMeasures(client, userId, estimate, parts, rows, openRows) : estimate, error: null });
     } catch (failure) {
       console.error("Craft estimate failed for one project:", (failure as { code?: string } | null)?.code ?? "error");
       projects.push({ project_id: craft.project_id, name: null, estimate: null, error: "unavailable" });
@@ -55,4 +64,29 @@ export async function getCraftPace(client: SupabaseClient<Database>, userId: str
   }
   const shared = buildSharedTime(projects.map((entry) => ({ ...entry, stage: stages.get(entry.project_id) ?? null })), today);
   return { today, projects, shared };
+}
+
+/**
+ * 084 (rule 8b): a measured section is open until Mark reached, so the estimate names it: "Hand: about 6 more rounds,
+ * until it measures", past its estimate "Hand: at least 1 more round, until it measures", and with no estimate at all
+ * "Plus the hand, until it measures". The finish date says it is at least that far off.
+ */
+async function untilItMeasures(client: SupabaseClient<Database>, userId: string, estimate: CraftEstimate, parts: EstimatePart[], rows: EstimateRow[], openRows: Map<string, number>): Promise<CraftEstimate> {
+  const { data, error } = await client.from("craft_segments").select("id, part_id, name, from_row, to_row, estimate_repeats, repeat_rows").eq("user_id", userId).in("id", [...openRows.keys()]);
+  if (error) throw error;
+  const partById = new Map(parts.map((part) => [part.id, part]));
+  const lines = [...(data ?? [])].sort((a, b) => (partById.get(a.part_id)?.sort_order ?? 0) - (partById.get(b.part_id)?.sort_order ?? 0) || a.from_row - b.from_row).map((segment) => {
+    const part = partById.get(segment.part_id);
+    const word = part?.row_word === "round" ? "round" : "row";
+    const n = openRows.get(segment.id) ?? 1;
+    const done = rows.filter((row) => row.part_id === segment.part_id && row.is_done && row.row >= segment.from_row && row.row <= segment.to_row).length;
+    const name = segment.name || part?.name || "This section";
+    const estimateRows = segment.estimate_repeats ? segment.estimate_repeats * Math.max(1, segment.repeat_rows ?? 1) : null;
+    if (estimateRows === null) return `Plus ${name.charAt(0).toLowerCase()}${name.slice(1)}, until it measures`;
+    if (done >= estimateRows) return `${name}: at least 1 more ${word}, until it measures`;
+    return `${name}: about ${n} more ${n === 1 ? word : `${word}s`}, until it measures`;
+  });
+  const facts = estimate.sheet.facts.map((fact) => (fact.key === "finish" && fact.strong.startsWith("About ")
+    ? { ...fact, strong: `At least ${fact.strong.slice("About ".length)}`, small: `${fact.small} Open until it measures.` } : fact));
+  return { ...estimate, until_measures: lines, sheet: { ...estimate.sheet, facts } };
 }

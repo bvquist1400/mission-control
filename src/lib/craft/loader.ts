@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
 import { buildCraftProjectList, buildCraftView, type CraftCounterChange, type CraftInput, type CraftProjectListInput, type CraftScreenView } from "@/lib/craft";
 import type { ReachPlan } from "@/lib/craft/counter";
+import type { CraftSections } from "@/lib/craft/measured";
 import { chunks, pagedSelect } from "@/lib/supabase/batch";
 import { loadRavelryState } from "@/lib/ravelry/state";
 
@@ -43,11 +44,25 @@ export async function loadCraftProjects(client: SupabaseClient<Database>, userId
     Promise.all(partIds.map((ids) => pagedSelect<CraftProjectListInput["items"][number]>((from, to) => client
       .from("task_checklist_items").select("id, craft_part_id, craft_row, is_done, task_id").eq("user_id", userId).in("craft_part_id", ids)
       .order("id").range(from, to)))).then((pages) => pages.flat()),
-    Promise.all(partIds.map((ids) => pagedSelect<NonNullable<CraftProjectListInput["segments"]>[number]>((from, to) => client
-      .from("craft_segments").select("id, part_id, name, from_row, to_row, sort_order").eq("user_id", userId).in("part_id", ids)
-      .order("id").range(from, to)))).then((pages) => pages.flat()),
+    // 084 (rule 8b): with kind / reached, so a piece on an open measured section never reads "done" (before 084: plain sections).
+    Promise.all(partIds.map((ids) => listSegments(client, userId, ids))).then((pages) => pages.flat()),
   ]);
   return buildCraftProjectList({ craft_projects: crafts, projects, parts, items, segments });
+}
+
+const SEGMENT_LIST = "id, part_id, task_id, name, from_row, to_row, sort_order";
+let warnedNoMeasured = false;
+async function listSegments(client: SupabaseClient<Database>, userId: string, ids: string[]) {
+  const read = (columns: string) => pagedSelect<NonNullable<CraftProjectListInput["segments"]>[number]>((from, to) => client
+    .from("craft_segments").select(columns).eq("user_id", userId).in("part_id", ids).order("id").range(from, to));
+  try {
+    return await read(`${SEGMENT_LIST}, kind, reached_at, reached_count, estimate_repeats, repeat_rows`);
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code !== "42703") throw error;
+    if (!warnedNoMeasured) console.error("craft_segments has no measured columns (migration 084 not applied); reading plain sections");
+    warnedNoMeasured = true;
+    return read(SEGMENT_LIST);
+  }
 }
 
 export async function loadCraftView(client: SupabaseClient<Database>, userId: string, projectId?: string, now = new Date()): Promise<CraftScreenView> {
@@ -135,13 +150,27 @@ async function loadOneCraftView(client: SupabaseClient<Database>, userId: string
   }
   const counter_changes = await counterChanges(client, userId, id);
   const section_starts = await sectionStarts(client, userId, id);
+  // 084: Switch back is offered while a converted section of the project is still open.
+  const conversions_open = segments.filter((segment) => (segment as { kind?: string }).kind === "measured" && !(segment as { reached_at?: string | null }).reached_at).length;
   const input = { project: projectResult.data, craft_project: craftResult.data, parts, segments, items,
     sessions, session_items, sitting_details, timer: timerResult.data, server_now: now.toISOString(), remove_blockers,
-    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts };
+    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts, conversions_open };
   const first = buildCraftView(input);
-  // 083: the Mark reached cue for the screen's part, from the database's own rule (craft_reach_preview).
-  const reach = first.active_part && !first.active_part.finished ? await reachPlan(client, userId, first.active_part.id) : null;
-  return reach ? buildCraftView({ ...input, reach }) : first;
+  if (!first.active_part || first.active_part.finished) return first;
+  // 083: the Mark reached cue for the screen's part, from the database's own rule (craft_reach_preview); 084: the screen
+  // part's section facts and the server's place (craft_sections), which every counter tap sends back.
+  const [reach, sections] = await Promise.all([reachPlan(client, userId, first.active_part.id), sectionFacts(client, userId, first.active_part.id)]);
+  return reach || sections ? buildCraftView({ ...input, reach, sections }) : first;
+}
+
+/** 084's craft_sections for the screen's part. Before 084 is applied (no such function) the screen loads as 083's. */
+async function sectionFacts(client: SupabaseClient<Database>, userId: string, partId: string): Promise<CraftSections | null> {
+  const { data, error } = await client.rpc("craft_sections", { p_user_id: userId, p_part_id: partId });
+  if (error) {
+    if (error.code === "PGRST202" || error.code === "42883") { console.error("craft_sections is missing; the counter reads as before 084"); return null; }
+    throw error;
+  }
+  return (data as unknown as CraftSections) ?? null;
 }
 
 /** 083's craft_reach_preview for the cue. Before 083 is applied (no such function) the screen loads without the cue. */
@@ -154,26 +183,39 @@ async function reachPlan(client: SupabaseClient<Database>, userId: string, partI
   return (data as unknown as ReachPlan) ?? null;
 }
 
-/** 083: the project's stored changes not undone yet, newest first (before 083: none). */
+/**
+ * 083: the project's stored changes not undone yet, newest first (before 083: none). 084 logs every tap in the same table
+ * (one change log), so only the kinds an Undo in the ⋯ menu can reach are read: 083's reached / relabel / numbers and
+ * 084's mark_reached, raise and switch_back. Taps and corrections (next, minus, plus, fix) never show as an Undo.
+ */
+const UNDOABLE_KINDS = ["reached", "relabel", "numbers", "mark_reached", "raise", "switch_back"] as const;
 async function counterChanges(client: SupabaseClient<Database>, userId: string, projectId: string): Promise<CraftCounterChange[]> {
-  const { data, error } = await client.from("craft_counter_changes").select("id, kind, part_id, section_name, section_key, created_at, removed_rows, check_item, relabels, numbers")
-    .eq("user_id", userId).eq("project_id", projectId).is("undone_at", null).order("created_at", { ascending: false }).order("id").limit(50);
+  const full = "id, kind, part_id, section_name, section_key, created_at, removed_rows, check_item, relabels, numbers, details";
+  const read = (columns: string) => client.from("craft_counter_changes").select(columns)
+    .eq("user_id", userId).eq("project_id", projectId).in("kind", [...UNDOABLE_KINDS]).is("undone_at", null)
+    .order("created_at", { ascending: false }).order("id").limit(50);
+  let { data, error } = await read(full) as unknown as { data: Record<string, unknown>[] | null; error: { code?: string } | null };
+  if (error?.code === "42703") ({ data, error } = await read(full.replace(", details", "")) as unknown as { data: Record<string, unknown>[] | null; error: { code?: string } | null });
   if (error) {
     if (error.code === "PGRST205" || error.code === "42P01") return [];
     throw error;
   }
   const length = (value: unknown) => (Array.isArray(value) ? value.length : 0);
   const obj = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null);
-  return (data ?? []).map((row) => {
-    const kind = row.kind === "relabel" ? "relabel" as const : row.kind === "numbers" ? "numbers" as const : "reached" as const;
-    const numbers = obj(row.numbers);
-    return {
-      id: row.id, kind, part_id: row.part_id, section_name: row.section_name, section_key: row.section_key ?? null, created_at: row.created_at,
-      count: kind === "relabel" ? length(row.relabels) : kind === "numbers" ? Number(numbers?.count ?? 0) : length(row.removed_rows),
-      check_text: obj(row.check_item) ? String(obj(row.check_item)?.text ?? "") || null : null,
+  return (data ?? []).flatMap((row): CraftCounterChange[] => {
+    const kind = UNDOABLE_KINDS.find((entry) => entry === row.kind);
+    if (!kind) return [];
+    const numbers = obj(row.numbers), details = obj(row.details), check = obj(row.check_item) ?? obj(details?.check);
+    const count = kind === "relabel" ? length(row.relabels) : kind === "numbers" ? Number(numbers?.count ?? 0)
+      : kind === "mark_reached" ? Number(details?.count ?? 0) : kind === "raise" ? length(details?.added)
+      : kind === "switch_back" ? length(details?.inserted) : length(row.removed_rows);
+    return [{
+      id: String(row.id), kind, part_id: (row.part_id as string | null) ?? null, section_name: (row.section_name as string | null) ?? null,
+      section_key: (row.section_key as string | null) ?? null, created_at: String(row.created_at),
+      count, check_text: check ? String(check.text ?? "") || null : null,
       first_number: kind === "numbers" ? Number(numbers?.start_number ?? 0) || null : null,
       last_number: kind === "numbers" ? Number(numbers?.last_number ?? 0) || null : null,
-    };
+    }];
   });
 }
 

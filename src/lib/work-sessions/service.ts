@@ -10,6 +10,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { openSectionsOf, type MeasuredSegment } from "@/lib/craft/measured";
 import {
   computeForecast,
   computePooledRates,
@@ -272,9 +273,57 @@ async function loadProjectData(supabase: SupabaseClient, userId: string, project
     project,
     sections: (sectionsResult.data ?? []) as LoadedProject["sections"],
     tasks,
-    items,
+    items: [...items, ...(await openMeasuredItems(supabase, userId, projectId, items))],
     sessions,
   };
+}
+
+/** The id prefix of the rows an open measured section still counts as left (never stored; see `openMeasuredItems`). */
+export const OPEN_ROW_ID_PREFIX = "open:";
+let warnedNoMeasured = false;
+/**
+ * Craft slice 1 (084, rule 8b): a measured section still open keeps the rounds it has left (its estimate minus the rounds
+ * knitted, at least 1) as work left, so a piece is never "done" before Mark reached and converting a project leaves Pace's
+ * numbers as they were: the listed rounds Convert takes away come back here as the same unticked rows. Each copies the
+ * section's last row (its stitch count, else the part's, and its work type) and sits on the next free numbers after the
+ * section's last row. Computed on every read, never stored; their ids start with "open:".
+ */
+async function openMeasuredItems(supabase: SupabaseClient, userId: string, projectId: string, items: ItemRow[]): Promise<ItemRow[]> {
+  const partIds = [...new Set(items.map((item) => item.craft_part_id).filter((id): id is string => Boolean(id)))];
+  if (!partIds.length) return [];
+  const [partsResult, segmentsResult] = await Promise.all([
+    supabase.from("craft_parts").select("id, total_rows, stitch_count").eq("user_id", userId).eq("project_id", projectId),
+    supabase.from("craft_segments").select("id, part_id, task_id, name, from_row, to_row, kind, reached_at, estimate_repeats, repeat_rows")
+      .eq("user_id", userId).in("part_id", partIds).eq("kind", "measured").is("reached_at", null),
+  ]);
+  const missing = (error: { code?: string } | null) => error && ["42703", "42P01", "PGRST204", "PGRST205"].includes(error.code ?? "");
+  if (missing(segmentsResult.error) || missing(partsResult.error)) {
+    if (!warnedNoMeasured) console.error("craft_segments has no measured columns (migration 084 not applied); no open measured sections");
+    warnedNoMeasured = true;
+    return [];
+  }
+  if (partsResult.error) throw partsResult.error;
+  if (segmentsResult.error) throw segmentsResult.error;
+  const segments = (segmentsResult.data ?? []) as MeasuredSegment[];
+  const out: ItemRow[] = [];
+  for (const part of (partsResult.data ?? []) as Array<{ id: string; total_rows: number; stitch_count: number | null }>) {
+    for (const open of openSectionsOf(part, items.map((item) => ({ craft_part_id: item.craft_part_id ?? null, craft_row: item.craft_row ?? null, is_done: item.is_done })), segments)) {
+      if (open.unsaved <= 0 || !open.task_id) continue;
+      const mine = items.filter((item) => item.craft_part_id === part.id && item.craft_row !== null && item.craft_row !== undefined
+        && item.craft_row >= open.from_row && item.craft_row <= open.to_row).sort((a, b) => (a.craft_row as number) - (b.craft_row as number));
+      const last = mine[mine.length - 1] ?? null;
+      const lastCounted = [...mine].reverse().find((item) => typeof item.unit_count === "number" && item.unit_count > 0) ?? null;
+      const from = (last?.craft_row ?? open.from_row - 1) + 1;
+      for (let k = 0; k < open.unsaved; k += 1) {
+        out.push({
+          id: `${OPEN_ROW_ID_PREFIX}${open.segment_id}:${k + 1}`, task_id: open.task_id, text: "", is_done: false, sort_order: (last?.sort_order ?? 0) + k + 1,
+          unit_count: lastCounted?.unit_count ?? part.stitch_count ?? null, work_type: last?.work_type ?? null, completed_at: null,
+          craft_part_id: part.id, craft_row: Math.min(from + k, part.total_rows),
+        });
+      }
+    }
+  }
+  return out;
 }
 
 async function loadOtherProjectRates(

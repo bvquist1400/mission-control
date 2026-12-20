@@ -9,6 +9,7 @@ import type { Database, Json } from "@/types/supabase.generated";
 import { loadCraftView } from "@/lib/craft/loader";
 import { CRAFT_CHECK_IDS_MAX, CRAFT_MAX_ROWS, LOWERING_RETIRED_TEXT, addRowsRefusal, raiseWhereText, setTotalRefusalText, type RowWord } from "@/lib/craft/actions";
 import { reachRefusalText, undoRefusalText, type ReachPlan } from "@/lib/craft/counter";
+import { counterRefusalText } from "@/lib/craft/measured";
 import { queueTaskStatusTransition } from "@/lib/task-status-transitions";
 
 type Client = SupabaseClient<Database>;
@@ -76,13 +77,36 @@ type RpcResult = { status: string; [key: string]: unknown };
 const STALE_ROW = "Not saved: the count changed on another screen. The screen now shows the latest.";
 
 // ── Row done / Undo / Fix count / band close ─────────────────────────────────
+/**
+ * 084: a counter tap's one-time key (1–190 characters, fresh per tap; a retry sends the same one) and the place the screen
+ * showed ({ section_key, done }).
+ */
+function clientKey(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || value.trim().length > 190) bad("client_key must be 1 to 190 characters");
+  return (value as string).trim();
+}
+function screenPosition(value: unknown): { section_key: string; done: number } {
+  const position = record(value);
+  onlyKeys(position, ["section_key", "done"]);
+  if (typeof position.section_key !== "string" || !/^[st]:[0-9a-f-]{36}$/i.test(position.section_key)) bad("position.section_key must be a section key");
+  return { section_key: (position.section_key as string).toLowerCase(), done: int(position.done, "position.done", 0, 100_000) };
+}
+
+/**
+ * POST /api/craft/[id]/row. 084: `next` (Next round / Row done) and `correct` (Fix count in the section: `to_row` is the
+ * section's count) carry the tap's one-time `client_key` and the screen's `position`. The same key again answers the
+ * first reply (`duplicate`); a second tap from the same screen, or one within 3 seconds, is `ignored` and counts nothing
+ * (200, never an error); a position the server no longer has is 409 `stale` with the fresh view. 073/074's modes (done,
+ * undo, undo_one, fix, close) are unchanged.
+ */
 export async function writeRows(client: Client, userId: string, projectId: string, raw: unknown) {
   const body = record(raw);
+  if (body.mode === "next" || body.mode === "correct") return writeCount(client, userId, projectId, body);
   onlyKeys(body, ["part_id", "mode", "expected_row", "to_row", "segment_id"]);
   const partId = uuid(body.part_id, "part_id");
   const mode = body.mode;
   // S3 (074) F2: undo_one is the Row done toast's Undo (exactly one row; refused when rows after it are ticked).
-  if (mode !== "done" && mode !== "undo" && mode !== "undo_one" && mode !== "fix" && mode !== "close") bad("mode must be done, undo, undo_one, fix or close");
+  if (mode !== "done" && mode !== "undo" && mode !== "undo_one" && mode !== "fix" && mode !== "close") bad("mode must be next, correct, done, undo, undo_one, fix or close");
   const expected = mode === "close" ? optional(body.expected_row, (v) => int(v, "expected_row", 1, 100_000)) : int(body.expected_row, "expected_row", 1, 100_000);
   const withRow = mode === "undo" || mode === "undo_one" || mode === "fix";
   const toRow = withRow ? int(body.to_row, "to_row", 1, 100_000) : null;
@@ -90,6 +114,7 @@ export async function writeRows(client: Client, userId: string, projectId: strin
   const segmentId = mode === "close" ? uuid(body.segment_id, "segment_id") : null;
   if (mode !== "close" && body.segment_id !== undefined && body.segment_id !== null) bad("segment_id is only for close");
   await partIn(client, userId, projectId, partId);
+  if (mode === "close" && segmentId) await notOpenMeasured(client, userId, partId, segmentId);
   const { data, error } = await client.rpc("craft_rows", {
     p_user_id: userId, p_part_id: partId, p_expected_row: expected as number, p_to_row: toRow as number, p_mode: mode as string,
     ...(segmentId ? { p_segment_id: segmentId } : {}),
@@ -106,6 +131,51 @@ export async function writeRows(client: Client, userId: string, projectId: strin
   if (result.status === "finished") throw new CraftWriteError(409, "Not saved: every row of this part is already ticked.", "finished", { result, view: fresh });
   if (result.status === "open_rows") throw new CraftWriteError(409, "Not closed: a row of this band isn't ticked any more.", "open_rows", { result, view: fresh });
   return { result, view: fresh };
+}
+
+/** 084 (rule 8b): a measured section still open is never closed by Baseline, so its task is never marked Done here. */
+async function notOpenMeasured(client: Client, userId: string, partId: string, segmentId: string) {
+  const { data, error } = await client.from("craft_segments").select("id, kind, reached_at").eq("user_id", userId).eq("part_id", partId).eq("id", segmentId).maybeSingle();
+  if (error) {
+    if ((error as { code?: string }).code === "42703") return; // before 084: no measured sections
+    rpcFailure(error);
+  }
+  const segment = data as { kind?: string; reached_at?: string | null } | null;
+  if (segment?.kind === "measured" && !segment.reached_at) {
+    throw new CraftWriteError(409, "Not closed: this section is measured and still open. Use Mark reached when it measures.", "open_measured");
+  }
+}
+
+async function writeCount(client: Client, userId: string, projectId: string, body: Record<string, unknown>) {
+  onlyKeys(body, ["part_id", "mode", "client_key", "position", "to_row"]);
+  const partId = uuid(body.part_id, "part_id");
+  const mode = body.mode as "next" | "correct";
+  const key = clientKey(body.client_key);
+  const position = screenPosition(body.position);
+  const target = mode === "correct" ? int(body.to_row, "to_row", 0, 2000) : null;
+  if (mode === "next" && body.to_row !== undefined && body.to_row !== null) bad("to_row is only for correct");
+  const part = await partIn(client, userId, projectId, partId);
+  const { data, error } = await client.rpc("craft_rows", {
+    p_user_id: userId, p_part_id: partId, p_expected_row: null as unknown as number, p_to_row: target as number, p_mode: mode,
+    p_client_key: key, p_position: position as unknown as Json,
+  });
+  if (error) {
+    if (error.code === "23505") throw new CraftWriteError(409, "Not saved: this tap's key was already used on another piece.", "key_used");
+    rpcFailure(error);
+  }
+  const result = data as RpcResult;
+  const fresh = await view(client, userId, projectId);
+  // A repeat of a tap already counted, or a second tap of the same screen: nothing more is counted, and it isn't an error.
+  if (result.status === "ok") return { result, view: fresh, duplicate: result.duplicate === true };
+  if (result.status === "ignored") return { result, view: fresh, ignored: String(result.reason ?? "ignored") };
+  const word: RowWord = part.row_word === "round" ? "round" : "row";
+  if (result.status === "stale") throw new CraftWriteError(409, STALE_ROW, "stale", { result, view: fresh });
+  if (result.status === "finished") throw new CraftWriteError(409, `Not saved: every ${word} of this piece is already ticked.`, "finished", { result, view: fresh });
+  if (result.status === "refused" && result.reason === "past_end") {
+    const rows = Number(result.rows ?? 0);
+    throw new CraftWriteError(409, `Not saved: this section has ${rows} ${rows === 1 ? word : `${word}s`}. Fix count stays inside the section.`, "past_end", { result, view: fresh });
+  }
+  throw new CraftWriteError(409, "Not saved.", String(result.reason ?? result.status), { result, view: fresh });
 }
 
 // ── Timer ───────────────────────────────────────────────────────────────────
@@ -265,6 +335,8 @@ export async function writeTotal(client: Client, userId: string, projectId: stri
   const word: RowWord = part.row_word === "round" ? "round" : "row";
   const reason = String(result.reason ?? "refused"), rows = (result.rows as number[] | undefined) ?? [];
   if (reason === "lowering_retired") throw new CraftWriteError(409, LOWERING_RETIRED_TEXT, reason, { result, view: fresh });
+  // 084: a piece that ends in a measured section has no total to raise; it is knitted until it measures.
+  if (reason === "measured") throw new CraftWriteError(409, `This piece ends in a measured section, so there's no total to change. Keep knitting and use Mark reached when it measures.`, reason, { result, view: fresh });
   // FR5: a raise with no `how` while a step follows the last row says to pick before or after it.
   const message = reason === "where" ? raiseWhereText(word, ((result.steps as string[] | undefined) ?? []), (result.after_row as number | undefined) ?? null)
     : setTotalRefusalText(word, { reason, rows, need: result.need as number | undefined });
@@ -533,4 +605,225 @@ export async function writeSection(client: Client, userId: string, projectId: st
   if (result.status === "invalid") throw new CraftWriteError(400, ((result.errors as string[]) ?? []).join("; ") || "Invalid change", "invalid", { result });
   if (result.status === "stale") throw new CraftWriteError(409, "Not saved: the section changed since the preview. Nothing was changed; preview again.", "stale", { result });
   throw new CraftWriteError(409, String(result.message ?? "Not saved."), String(result.reason ?? "refused"), { result });
+}
+
+// ── 084: Mark reached on a measured section, and its Undo ────────────────────
+/** The change, the caller's and in this project, of one of 084's kinds (none = PGRST116 = 404). */
+async function change084In(client: Client, userId: string, projectId: string, changeId: string, kind: "mark_reached" | "raise" | "switch_back") {
+  const { data, error } = await client.from("craft_counter_changes").select("id, kind, part_id, section_name").eq("user_id", userId).eq("project_id", projectId)
+    .eq("id", changeId).eq("kind", kind).single();
+  if (error) throw error;
+  return data;
+}
+const wordOf = (fresh: Awaited<ReturnType<typeof view>>, partId: string | null): RowWord => (fresh.parts.find((entry) => entry.id === partId)?.row_word === "row" ? "row" : "round");
+
+/**
+ * POST /api/craft/[id]/reached. `mark` (part_id, segment_id, confirm?): Mark reached on a measured section. With shaping
+ * left it answers `needs_confirm` first ("One decrease remaining. …") and changes nothing; `confirm: true` is Finish anyway.
+ * The count stays, the measuring step is ticked, the piece moves on. `undo` (change_id): back to the same count, refused
+ * once anything was knitted after it.
+ */
+export async function writeReached(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  if (body.action === "mark") {
+    onlyKeys(body, ["action", "part_id", "segment_id", "confirm"]);
+    const partId = uuid(body.part_id, "part_id"), segmentId = uuid(body.segment_id, "segment_id");
+    if (body.confirm !== undefined && typeof body.confirm !== "boolean") bad("confirm must be true or false");
+    await partIn(client, userId, projectId, partId);
+    const { data, error } = await client.rpc("craft_mark_reached", { p_user_id: userId, p_part_id: partId, p_segment_id: segmentId, p_confirm: body.confirm === true });
+    if (error) rpcFailure(error);
+    const result = data as RpcResult;
+    if (result.status === "needs_confirm") return { result };
+    const fresh = await view(client, userId, projectId);
+    if (result.status === "ok") return { result, view: fresh };
+    throw new CraftWriteError(409, counterRefusalText(result as never, wordOf(fresh, partId), "reached"), String(result.reason ?? "refused"), { result, view: fresh });
+  }
+  if (body.action === "undo") {
+    onlyKeys(body, ["action", "change_id"]);
+    const changeId = uuid(body.change_id, "change_id");
+    const change = await change084In(client, userId, projectId, changeId, "mark_reached");
+    const { data, error } = await client.rpc("craft_unreach", { p_user_id: userId, p_change_id: changeId });
+    if (error) rpcFailure(error);
+    const result = data as RpcResult;
+    const fresh = await view(client, userId, projectId);
+    if (result.status === "ok") return { result, view: fresh };
+    throw new CraftWriteError(409, counterRefusalText(result as never, wordOf(fresh, change.part_id), "reached"), String(result.reason ?? "refused"), { result, view: fresh });
+  }
+  return bad("action must be mark or undo");
+}
+
+// ── 084: Convert this project… (rule 2) ──────────────────────────────────────
+/**
+ * POST /api/craft/[id]/convert. `preview` (first?: { "<section key>": first_row }): every section's stretch that would become
+ * a measured repeat, exactly, with its fingerprint; nothing is written. `commit` (choices: [{ part_id, key, first_row?,
+ * fingerprint }]): only the chosen sections change, refused whole (409 stale) when any differs from its preview.
+ */
+export async function writeConvert(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  const firsts = (value: unknown) => {
+    if (value === undefined || value === null) return null;
+    const map = record(value);
+    const keys = Object.keys(map);
+    if (keys.length > 200) bad("first may name at most 200 sections");
+    for (const key of keys) { if (!/^[st]:[0-9a-f-]{36}$/i.test(key)) bad("first must map section keys to a first row"); int(map[key], "first row", 1, 100_000); }
+    return map;
+  };
+  if (body.action === "preview") {
+    onlyKeys(body, ["action", "first"]);
+    const first = firsts(body.first);
+    await craftProjectIn(client, userId, projectId);
+    const { data, error } = await client.rpc("craft_convert_preview", { p_user_id: userId, p_project_id: projectId, ...(first ? { p_first: first as Json } : {}) });
+    if (error) rpcFailure(error);
+    return { result: data as unknown as RpcResult };
+  }
+  if (body.action === "commit") {
+    onlyKeys(body, ["action", "choices"]);
+    const raws = body.choices;
+    if (!Array.isArray(raws) || raws.length < 1 || raws.length > 200) bad("choices must be a list of 1 to 200 sections");
+    const choices = (raws as unknown[]).map((entry) => {
+      const choice = record(entry);
+      onlyKeys(choice, ["part_id", "key", "first_row", "fingerprint"]);
+      if (typeof choice.key !== "string" || !/^[st]:[0-9a-f-]{36}$/i.test(choice.key)) bad("key must be a section key");
+      return { part_id: uuid(choice.part_id, "part_id"), key: (choice.key as string).toLowerCase(), fingerprint: fingerprint(choice.fingerprint),
+        ...(choice.first_row !== undefined && choice.first_row !== null ? { first_row: int(choice.first_row, "first_row", 1, 100_000) } : {}) };
+    });
+    await craftProjectIn(client, userId, projectId);
+    const { data, error } = await client.rpc("craft_convert", { p_user_id: userId, p_project_id: projectId, p_choices: choices as unknown as Json });
+    if (error) rpcFailure(error);
+    const result = data as RpcResult;
+    const fresh = await view(client, userId, projectId);
+    if (result.status === "ok") return { result, view: fresh };
+    if (result.status === "stale") throw new CraftWriteError(409, "Not converted: a section changed since the preview. Nothing was changed; check the new preview.", "stale", { result, view: fresh });
+    throw new CraftWriteError(409, "Not converted: that section can't be converted any more. Nothing was changed; check the new preview.", String(result.reason ?? "refused"), { result, view: fresh });
+  }
+  return bad("action must be preview or commit");
+}
+
+// ── 084: Switch back to listed rounds… ───────────────────────────────────────
+/**
+ * POST /api/craft/[id]/switch-back. `preview`: the open converted sections and the rounds that would be listed again after
+ * the last knitted one; `commit` (fingerprint): exactly that, refused whole (409 stale) if anything changed; `undo`
+ * (change_id): takes those listed rounds out again while none is touched. Rows knitted, ticks and sittings never change.
+ */
+export async function writeSwitchBack(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  if (body.action === "preview") {
+    onlyKeys(body, ["action"]);
+    await craftProjectIn(client, userId, projectId);
+    const { data, error } = await client.rpc("craft_switch_back_preview", { p_user_id: userId, p_project_id: projectId });
+    if (error) rpcFailure(error);
+    return { result: data as unknown as RpcResult };
+  }
+  if (body.action === "commit") {
+    onlyKeys(body, ["action", "fingerprint"]);
+    const print = fingerprint(body.fingerprint);
+    await craftProjectIn(client, userId, projectId);
+    const { data, error } = await client.rpc("craft_switch_back", { p_user_id: userId, p_project_id: projectId, p_fingerprint: print });
+    if (error) rpcFailure(error);
+    const result = data as RpcResult;
+    const fresh = await view(client, userId, projectId);
+    if (result.status === "ok") return { result, view: fresh };
+    if (result.status === "stale") throw new CraftWriteError(409, "Not switched back: a section changed since the preview. Nothing was changed; check the new preview.", "stale", { result, view: fresh });
+    throw new CraftWriteError(409, "Nothing to switch back: every converted section is completed or already listed. Nothing was changed.", String(result.reason ?? "refused"), { result, view: fresh });
+  }
+  if (body.action === "undo") {
+    onlyKeys(body, ["action", "change_id"]);
+    const changeId = uuid(body.change_id, "change_id");
+    const change = await change084In(client, userId, projectId, changeId, "switch_back");
+    const { data, error } = await client.rpc("craft_switch_back_undo", { p_user_id: userId, p_change_id: changeId });
+    if (error) rpcFailure(error);
+    const result = data as RpcResult;
+    const fresh = await view(client, userId, projectId);
+    if (result.status === "ok") return { result, view: fresh };
+    throw new CraftWriteError(409, counterRefusalText(result as never, wordOf(fresh, change.part_id), "switch_back"), String(result.reason ?? "refused"), { result, view: fresh });
+  }
+  return bad("action must be preview, commit or undo");
+}
+
+// ── 084 (follow-up 2): Undo of the most recent raise ─────────────────────────
+/**
+ * POST /api/craft/[id]/raise-undo. `preview` (change_id): exactly the rows that raise added, and whether they can go (none
+ * ticked, sat or edited); `commit` (change_id, fingerprint): removes only those rows, refused (409 stale) when anything
+ * changed since the preview (another screen).
+ */
+export async function writeRaiseUndo(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  if (body.action !== "preview" && body.action !== "commit") return bad("action must be preview or commit");
+  onlyKeys(body, body.action === "preview" ? ["action", "change_id"] : ["action", "change_id", "fingerprint"]);
+  const changeId = uuid(body.change_id, "change_id");
+  const change = await change084In(client, userId, projectId, changeId, "raise");
+  if (body.action === "preview") {
+    const { data, error } = await client.rpc("craft_raise_undo_preview", { p_user_id: userId, p_change_id: changeId });
+    if (error) rpcFailure(error);
+    return { result: data as unknown as RpcResult };
+  }
+  const print = fingerprint(body.fingerprint);
+  const { data, error } = await client.rpc("craft_raise_undo", { p_user_id: userId, p_change_id: changeId, p_fingerprint: print });
+  if (error) rpcFailure(error);
+  const result = data as RpcResult;
+  const fresh = await view(client, userId, projectId);
+  if (result.status === "ok") return { result, view: fresh };
+  const word = wordOf(fresh, change.part_id);
+  if (result.status === "stale") throw new CraftWriteError(409, `Not undone: the added ${word}s changed on another screen. Nothing was changed; check again.`, "stale", { result, view: fresh });
+  throw new CraftWriteError(409, counterRefusalText(result as never, word, "raise"), String(result.reason ?? "refused"), { result, view: fresh });
+}
+
+// ── 084: Match (a reference only), Add back, break time ──────────────────────
+/** POST /api/craft/[id]/match. `match` (segment_id, match_segment_id) / `unmatch` (segment_id): a reference only, never a count. */
+export async function writeMatch(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  if (body.action !== "match" && body.action !== "unmatch") return bad("action must be match or unmatch");
+  onlyKeys(body, body.action === "match" ? ["action", "segment_id", "match_segment_id"] : ["action", "segment_id"]);
+  const segmentId = uuid(body.segment_id, "segment_id");
+  const { data: seg, error: segError } = await client.from("craft_segments").select("id, part_id").eq("id", segmentId).eq("user_id", userId).maybeSingle();
+  if (segError) rpcFailure(segError);
+  if (!seg) throw new CraftWriteError(404, "Craft section not found", "not_found");
+  await partIn(client, userId, projectId, seg.part_id);
+  const { data, error } = body.action === "match"
+    ? await client.rpc("craft_match", { p_user_id: userId, p_segment_id: segmentId, p_match_segment_id: uuid(body.match_segment_id, "match_segment_id") })
+    : await client.rpc("craft_unmatch", { p_user_id: userId, p_segment_id: segmentId });
+  if (error) rpcFailure(error);
+  const result = data as RpcResult;
+  const fresh = await view(client, userId, projectId);
+  if (result.status === "ok") return { result, view: fresh };
+  throw new CraftWriteError(409, "Not matched: that section isn't the same section of the matching piece. Nothing was changed.", String(result.reason ?? "refused"), { result, view: fresh });
+}
+
+/** POST /api/craft/[id]/add-back. `add` (session_id): the minutes the timer cut go back on that sitting; `undo` (change_id). */
+export async function writeAddBack(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  if (body.action !== "add" && body.action !== "undo") return bad("action must be add or undo");
+  onlyKeys(body, body.action === "add" ? ["action", "session_id"] : ["action", "change_id"]);
+  await craftProjectIn(client, userId, projectId);
+  let data: unknown, error: { code?: string; message?: string } | null;
+  if (body.action === "add") {
+    const sessionId = uuid(body.session_id, "session_id");
+    const owned = await client.from("work_sessions").select("id").eq("user_id", userId).eq("project_id", projectId).eq("id", sessionId).single();
+    if (owned.error) throw owned.error;
+    ({ data, error } = await client.rpc("craft_add_back", { p_user_id: userId, p_session_id: sessionId }));
+  } else {
+    const changeId = uuid(body.change_id, "change_id");
+    const owned = await client.from("craft_counter_changes").select("id").eq("user_id", userId).eq("project_id", projectId).eq("id", changeId).eq("kind", "add_back").single();
+    if (owned.error) throw owned.error;
+    ({ data, error } = await client.rpc("craft_add_back_undo", { p_user_id: userId, p_change_id: changeId }));
+  }
+  if (error) rpcFailure(error);
+  const result = data as RpcResult;
+  if (result.status === "ok") return { result, view: await view(client, userId, projectId) };
+  const words: Record<string, string> = {
+    not_cut: "Nothing to add back: the timer didn't cut this sitting.", already_added: "Those minutes were already added back.",
+    already_undone: "That was already undone.", sitting_gone: "That sitting was deleted since.", later_change: "A later change is still in effect. Undo that first.",
+  };
+  throw new CraftWriteError(409, `${words[String(result.reason)] ?? "Not saved."} Nothing was changed.`, String(result.reason ?? "refused"), { result });
+}
+
+/** POST /api/craft/[id]/break. `minutes`: the project's break time (0 = only when I pause; no settings screen until slice 3). */
+export async function writeBreak(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  onlyKeys(body, ["minutes"]);
+  const minutes = int(body.minutes, "minutes", 0, 1440);
+  await craftProjectIn(client, userId, projectId);
+  const { data, error } = await client.rpc("craft_set_break", { p_user_id: userId, p_project_id: projectId, p_minutes: minutes });
+  if (error) rpcFailure(error);
+  return { result: data as RpcResult };
 }

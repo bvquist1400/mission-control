@@ -9,11 +9,15 @@
  *   Finished (`percentFor`); a project with no rows has no number.
  * - Only rows that exist up to each part's total count (row numbers may have gaps); "(est.)" rows make
  *   `estimated` true ("Totals include estimated rows").
+ * - 084 (rule 8b): a measured section still open counts the rounds it has left as not done (at least one, each with the
+ *   section's last stitch count), so the % stays under 100 and Finished is not offered until it is marked reached.
  */
 import { partRowsOf } from "@/lib/craft";
 import { isEstRowText, type RowState } from "@/lib/craft/actions";
 
-interface ProgressPart { id: string; name: string; row_word: string; total_rows: number; finished: boolean }
+interface ProgressPart { id: string; name: string; row_word: string; total_rows: number; finished: boolean;
+  /** 084: open measured sections and the rows they still count as left, not saved as rows yet. */
+  open_sections?: { from_row: number; to_row: number; unsaved: number }[] }
 export interface ProgressView {
   parts: ProgressPart[];
   active_part: { id: string } | null;
@@ -46,13 +50,18 @@ export function ravelryProgress(view: ProgressView, partId: string | null = null
     const states = partRowsOf(view, part.id).filter((state) => state.row <= part.total_rows);
     if (states.some((state) => isEstRowText(state.text))) estimated = true;
     const stitches = (state: RowState) => (typeof state.units === "number" && Number.isFinite(state.units) && state.units > 0 ? state.units : null);
+    // 084: an open measured section's rows still to come, with its last row's stitch count (none → counted by rows).
+    const open = (part.open_sections ?? []).filter((section) => section.unsaved > 0).map((section) => {
+      const last = [...states].reverse().find((state) => state.row >= section.from_row && state.row <= section.to_row && stitches(state) !== null);
+      return { rows: section.unsaved, units: last ? stitches(last) : null };
+    });
     return {
       part_id: part.id, name: part.name, finished: part.finished,
       stitches_done: states.reduce((sum, state) => sum + (state.done ? stitches(state) ?? 0 : 0), 0),
-      stitches_all: states.reduce((sum, state) => sum + (stitches(state) ?? 0), 0),
+      stitches_all: states.reduce((sum, state) => sum + (stitches(state) ?? 0), 0) + open.reduce((sum, entry) => sum + entry.rows * (entry.units ?? 0), 0),
       rows_done: states.filter((state) => state.done).length,
-      rows_all: states.length,
-      rows_without_stitches: states.filter((state) => stitches(state) === null).length,
+      rows_all: states.length + open.reduce((sum, entry) => sum + entry.rows, 0),
+      rows_without_stitches: states.filter((state) => stitches(state) === null).length + open.reduce((sum, entry) => sum + (entry.units === null ? entry.rows : 0), 0),
     };
   });
   const withoutStitches = rows.reduce((sum, part) => sum + part.rows_without_stitches, 0);
