@@ -4333,6 +4333,15 @@ export type Database = {
         Args: { p_item_ids: string[]; p_project_id: string; p_user_id: string }
         Returns: Json
       }
+      craft_counter_label: {
+        Args: { p_text: string }
+        Returns: {
+          head: string
+          num: number
+          ranged: boolean
+          rest: string
+        }[]
+      }
       craft_counter_rows: {
         Args: { p_part_id: string; p_user_id: string }
         Returns: {
