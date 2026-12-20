@@ -105,7 +105,12 @@ function seedHat(who) {
 }
 
 const a = await user("craft-slice1-app");
-await sleep(2000); // the local stack's clock can run a little behind this machine's ("JWT issued at future")
+// The local stack's clock can run behind this machine's ("JWT issued at future"): wait until the token is accepted.
+for (let i = 0; i < 60; i += 1) {
+  const probe = await a.client.from("craft_projects").select("project_id").limit(1);
+  if (!probe.error || !/issued at future/i.test(probe.error.message ?? "")) break;
+  await sleep(500);
+}
 
 await test("S1B 1 the screen's place is the server's: view.place = craft_position, before and after Convert", async () => {
   const m = seedMittens(a.id);
