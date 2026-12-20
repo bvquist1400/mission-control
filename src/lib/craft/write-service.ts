@@ -375,6 +375,8 @@ export async function writeRelabel(client: Client, userId: string, projectId: st
     const result = data as RpcResult;
     const fresh = await view(client, userId, projectId);
     if (result.status === "ok") return { result, view: fresh };
+    // Fix round 3: craft_relabel answers duplicate only when every chosen section is already applied exactly as asked (a
+    // retry); one applied elsewhere beside a new one comes back stale (refused whole, with the fresh plan) below.
     if (result.status === "duplicate") return { result, view: fresh, duplicate: true };
     throw new CraftWriteError(409, "Not saved: a label or a section changed on another screen. Nothing was changed; check the new preview.", "stale", { result, view: fresh });
   }

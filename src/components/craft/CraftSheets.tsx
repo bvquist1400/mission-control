@@ -21,7 +21,7 @@ import {
   raiseDefaults, raiseSummary, rowLabelOf, namedPlaceText, namedRowText, namedRowsText, type OtherPartRows, type RowNames,
 } from "@/lib/craft/actions";
 import {
-  measureWords, reachPreviewLines, relabelFixPairs, relabelKeepLine, relabelWhyNot, undoRefusalText,
+  measureWords, reachPreviewLines, relabelCommitOutcome, relabelFixPairs, relabelKeepLine, relabelWhyNot, undoRefusalText,
   type ReachPlan, type RelabelAction, type RelabelChoice, type RelabelPlan, type RelabelSection,
 } from "@/lib/craft/counter";
 
@@ -639,14 +639,17 @@ export function CounterUndoSheet({ kind, changes, word, send, onClose, onDone, i
  * Sections already kept are listed read-only. "Apply" sends only the chosen sections, each with its own fingerprint; a
  * section edited since is refused whole.
  */
-export function RelabelSheet({ projectId, word, partCount, send, onClose, onFixed, initialPlan, initialChoices }: {
+export function RelabelSheet({ projectId, word, partCount, send, onClose, onFixed, initialPlan, initialChoices, initialNotice }: {
   projectId: string; word: RowWord; partCount: number; send: Send; onClose: () => void; onFixed: (reply: SendReply) => void;
-  /** A starting preview and picks (screenshots and tests). */
-  initialPlan?: RelabelPlan; initialChoices?: Record<string, RelabelAction | null>;
+  /** A starting preview, picks and stale notice (screenshots and tests). */
+  initialPlan?: RelabelPlan; initialChoices?: Record<string, RelabelAction | null>; initialNotice?: string | null;
 }) {
   const [plan, setPlan] = useState<RelabelPlan | null>(initialPlan ?? null);
   const [picks, setPicks] = useState<Record<string, RelabelAction | null>>(initialChoices ?? {});
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: !initialPlan, error: null });
+  // Fix round 3: a commit refused as stale (a section changed, or another screen applied one of them first) keeps the
+  // sheet open on the fresh preview with this notice; nothing is picked again for the person.
+  const [notice, setNotice] = useState<string | null>(initialNotice ?? null);
   useEffect(() => {
     if (initialPlan) return;
     let live = true;
@@ -668,8 +671,11 @@ export function RelabelSheet({ projectId, word, partCount, send, onClose, onFixe
     event.preventDefault();
     if (!chosen.length) return;
     setState({ busy: true, error: null });
+    setNotice(null);
     const reply = await send("relabel", { action: "commit", choices: chosen });
-    if (!reply.ok) { setState({ busy: false, error: reply.error }); return; }
+    const outcome = relabelCommitOutcome(reply);
+    if (outcome.kind === "stale") { setPlan(outcome.plan); setPicks({}); setNotice(outcome.notice); setState({ busy: false, error: null }); return; }
+    if (outcome.kind === "error") { setState({ busy: false, error: outcome.error }); return; }
     onFixed(reply);
   }
   const toggle = (section: RelabelSection, action: RelabelAction) => setPicks((current) => ({ ...current, [idOf(section)]: current[idOf(section)] === action ? null : action }));
@@ -678,6 +684,7 @@ export function RelabelSheet({ projectId, word, partCount, send, onClose, onFixe
     <Sheet open title={`Check ${word} labels`} onClose={onClose}>
       <form onSubmit={submit} className="craft-relabel-sheet">
         {!plan && state.busy && <p className="craft-sheet-sub">Checking…</p>}
+        {notice && <p className="craft-sheet-warn craft-sheet-changed" role="status">{notice}</p>}
         {plan && offered.length > 0 && <p className="craft-sheet-sub">Pick what to do for each section, or nothing. Only the sections you pick change. Ticks, sittings, notes and counts stay as they are.</p>}
         {plan && !offered.length && !kept.length && <p className="craft-sheet-sub">{`Every ${word} label already matches its number. Nothing to fix.`}</p>}
         {offered.map((section) => {

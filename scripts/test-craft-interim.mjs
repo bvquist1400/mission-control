@@ -357,6 +357,46 @@ await test("Label check texts (per section): fix lines one by one, keep line, re
   assert.deepEqual(K.relabelPreviewLines({ ...relabelPlan, sections: [] }, "round", 1), ["Every round label already matches its number. Nothing to fix."]);
   assert.equal(gus.keep.available, false);
 });
+await test("Fix round 3 (item 4): a numbering-only change on another screen (same row, total and timer) makes an open sheet show the stale notice and \"Use the new count\"", () => {
+  const countedData = kept(); countedData.section_starts[0].numbering = "counted";
+  const counted = A.sheetFactsOf(buildCraftView(countedData)), pattern = A.sheetFactsOf(buildCraftView(kept()));
+  assert.deepEqual([counted.current_row, counted.total, counted.timer_version], [pattern.current_row, pattern.total, pattern.timer_version], "only the numbering differs");
+  assert.equal(A.sheetChangeText(counted, counted), null, "nothing changed: no notice");
+  assert.match(A.sheetChangeText(counted, pattern) ?? "", /changed on another screen \(now Hand round 33\)\. Check and save again\./, "Keep on another screen");
+  assert.match(A.sheetChangeText(pattern, counted) ?? "", /changed on another screen \(now Hand round 16\)\. Check and save again\./, "Undo kept numbers on another screen");
+  // Another section of the same piece kept (Top decreases 50–55): the place still reads Hand round 16, but the rows a sheet
+  // lists by name (its row picker) now read differently, so the sheet is stale too.
+  const topKept = mitten(); topKept.section_starts = [{ part_id: "m1", segment_id: "top", task_id: null, start_number: 50, numbering: "pattern" }];
+  const plainFacts = A.sheetFactsOf(buildCraftView(mitten())), topFacts = A.sheetFactsOf(buildCraftView(topKept));
+  assert.equal(plainFacts.place, topFacts.place);
+  assert.match(A.sheetChangeText(plainFacts, topFacts) ?? "", /changed on another screen/);
+  // The sheets' wiring: the same notice is what useSheetSnapshot shows, and its button becomes "Use the new count".
+  const sheets = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
+  assert.match(sheets, /const changed = sheetChangeText\(before, sheetFactsOf\(view\), use\);/);
+  assert.match(sheets, /const CHANGED_LABEL = "Use the new count";/);
+});
+await test("Fix round 3 (item 3): a commit refused as stale (a section already applied from another screen) keeps the sheet open with the stale notice and the fresh preview, nothing picked; a duplicate is saved quietly", () => {
+  assert.equal(typeof K.relabelCommitOutcome, "function", "the sheet's reply rule is a pure helper");
+  const fresh = { ...relabelPlan, sections: relabelPlan.sections.map((s) => (s.segment_id === "hand" ? { ...s, state: "kept", numbering: "pattern", fix: { available: false, reason: "pattern_stored", changes: [] }, keep: { available: false, reason: "pattern_stored", start: null, last: null } } : s)) };
+  const error = "Not saved: a label or a section changed on another screen. Nothing was changed; check the new preview.";
+  const stale = K.relabelCommitOutcome({ ok: false, status: 409, body: { error, reason: "stale", result: { status: "stale", plan: fresh } }, error });
+  assert.deepEqual([stale.kind, stale.notice, stale.plan], ["stale", error, fresh]);
+  assert.deepEqual(K.relabelCommitOutcome({ ok: true, status: 200, body: { result: { status: "duplicate", change_ids: ["a"] }, duplicate: true }, error: null }).kind, "saved");
+  assert.deepEqual(K.relabelCommitOutcome({ ok: true, status: 200, body: { result: { status: "ok", changes: [] } }, error: null }).kind, "saved");
+  const other = K.relabelCommitOutcome({ ok: false, status: 409, body: { error: "busy", reason: "busy" }, error: "busy" });
+  assert.deepEqual([other.kind, other.error], ["error", "busy"]);
+  // The sheet with that outcome: the notice (the existing stale-notice line), the fresh plan (Hand now kept, read-only),
+  // nothing picked, and a pick can be applied (the notice does not lock the button the way an error does).
+  const html = renderToStaticMarkup(createElement(RelabelSheet, { projectId: "project", word: "round", partCount: 1, send, onClose() {}, onFixed() {}, initialPlan: fresh, initialNotice: error }));
+  assert.match(html, /<p class="craft-sheet-warn craft-sheet-changed" role="status">Not saved: a label or a section changed on another screen\. Nothing was changed; check the new preview\.<\/p>/);
+  assert.match(html, /Hand: keeping the pattern&#x27;s numbers/);
+  assert.doesNotMatch(html, /<legend>Hand<\/legend>/);
+  assert.doesNotMatch(html, /checked=""/, "nothing is picked after a refusal");
+  const picked = renderToStaticMarkup(createElement(RelabelSheet, { projectId: "project", word: "round", partCount: 1, send, onClose() {}, onFixed() {}, initialPlan: fresh, initialNotice: error, initialChoices: { "m1|s:top": "fix" } }));
+  assert.match(picked, /<button type="submit" class="craft-clay-primary"(?! disabled)[^>]*>Apply this choice<\/button>/);
+  const sheets = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
+  assert.match(sheets, /relabelCommitOutcome\(reply\)/, "the sheet uses the helper");
+});
 await test("CSS: the Clay tokens are light-dark() in globals.css with the brief's values; craft-clay.css only reads them; craft.css is untouched", () => {
   const globals = readFileSync(new URL("../src/app/globals.css", import.meta.url), "utf8");
   for (const [name, light, dark] of [["--clay-accent", "#98462d", "#ffb591"], ["--clay-paper", "#f7f2eb", "#271d19"], ["--clay-active", "#f9e8dd", "#50362b"]])
@@ -364,6 +404,10 @@ await test("CSS: the Clay tokens are light-dark() in globals.css with the brief'
   const css = readFileSync(new URL("../src/components/craft/craft-clay.css", import.meta.url), "utf8");
   assert.match(css, /\.craft-cue \{[^}]*background: var\(--clay-active\); color: var\(--clay-accent\)/);
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i, "tokens only");
+  // Fix round 3 (item 5): Clay's tokens only (and the app's fonts), never the app palette (--stroke, --panel, --background …).
+  const tokens = [...css.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)].map((m) => m[1]);
+  assert.deepEqual([...new Set(tokens.filter((t) => !/^--(clay|font)-/.test(t)))], [], "only --clay-* colour tokens");
+  assert.match(css, /\.craft-rowpick \.craft-stepper select \{[^}]*var\(--clay-/, "the row picker uses Clay tokens");
   assert.doesNotMatch(css, /font-size:\s*(9|9\.5|10|10\.5|11|11\.5)px/, "nothing under 12px");
   assert.match(readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8"), /import "\.\/craft-clay\.css";/);
   assert.equal(readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8").includes("clay"), false, "craft.css is unchanged");

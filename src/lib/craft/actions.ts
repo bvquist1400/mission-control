@@ -548,14 +548,17 @@ export function frogBody(part: { id: string; current_row: number }, plan: FrogPl
 // ── Stale sheets (FR1) ─────────────────────────────────────────────────────────
 
 /** What a sheet captured when it opened: it sends these, never what a later refresh shows. */
-export interface SheetFacts { part_id: string; part_name: string; word: RowWord; current_row: number; total: number; timer_version: number | null; timer_part_id: string | null; place?: string; sectioned?: boolean }
+export interface SheetFacts { part_id: string; part_name: string; word: RowWord; current_row: number; total: number; timer_version: number | null; timer_part_id: string | null; place?: string; sectioned?: boolean; numbering?: string }
+/** Fix round 3: every row's section, number and "of" on the piece, in one string, so a numbering-only change is seen. */
+const numberingKey = (names: RowNames) => Object.entries(names).map(([row, name]) => `${row}:${name.section}:${name.n}/${name.of ?? ""}`).sort().join("|");
 export function sheetFactsOf(view: { active_part: { id: string; name: string; row_word: string; current_row: number; total_rows: number } | null; timer: { version: number; part_id: string | null } | null; row_numbers?: RowNames }): SheetFacts | null {
   const part = view.active_part;
   if (!part) return null;
   const word: RowWord = part.row_word === "round" ? "round" : "row";
   return { part_id: part.id, part_name: part.name, word, current_row: part.current_row, total: part.total_rows,
     timer_version: view.timer?.version ?? null, timer_part_id: view.timer?.part_id ?? null,
-    ...(view.row_numbers?.[part.current_row] ? { place: namedRowText(word, part.current_row, view.row_numbers), sectioned: !hasOneSection(view.row_numbers) } : {}) };
+    ...(view.row_numbers?.[part.current_row] ? { place: namedRowText(word, part.current_row, view.row_numbers), sectioned: !hasOneSection(view.row_numbers) } : {}),
+    ...(view.row_numbers ? { numbering: numberingKey(view.row_numbers) } : {}) };
 }
 /**
  * The line a sheet shows when what it captured changed underneath (another screen, the chat, the 30 s
@@ -572,6 +575,9 @@ export function sheetChangeText(before: SheetFacts, now: SheetFacts | null, use:
   // timer's start row; Change total's preview rests on the rows), unless a caller opts out.
   if (use.total !== false && now.total !== before.total) return `Your total changed on another screen (now ${now.total} ${now.word}s). Check and save again.`;
   if (use.timer !== false && (now.timer_version !== before.timer_version || now.timer_part_id !== before.timer_part_id)) return "Your timer changed on another screen. Check and save again.";
+  // Fix round 3: Keep the pattern's numbers (or its Undo) on another screen renames rows without moving the count; the
+  // sheet's names ("Hand round 16") would be stale, so it says so and takes the new numbering on the next tap.
+  if (now.place !== before.place || now.numbering !== before.numbering) return `The numbering changed on another screen (now ${where}). Check and save again.`;
   return null;
 }
 

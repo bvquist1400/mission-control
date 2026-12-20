@@ -221,6 +221,21 @@ export function relabelWhyNot(reason: string | null, word: RowWord): string | nu
     default: return null;
   }
 }
+/**
+ * What the label sheet does with a commit's reply (fix round 3). `saved`: applied, or a duplicate (the server answers
+ * duplicate only when every chosen section was already applied exactly as asked, so nothing is skipped behind "Saved").
+ * `stale`: refused whole, nothing changed (a section changed, or another screen applied one of them first); the sheet
+ * stays open with the server's notice and its fresh preview, nothing picked. `error`: anything else.
+ */
+export function relabelCommitOutcome(reply: { ok: boolean; body: Record<string, unknown> | null; error: string | null }):
+  { kind: "saved" } | { kind: "stale"; plan: RelabelPlan; notice: string } | { kind: "error"; error: string } {
+  if (reply.ok) return { kind: "saved" };
+  const result = reply.body?.result as { status?: string; plan?: RelabelPlan } | undefined;
+  if (reply.body?.reason === "stale" && result?.status === "stale" && result.plan && Array.isArray(result.plan.sections)) {
+    return { kind: "stale", plan: result.plan, notice: reply.error ?? "Not saved: a label or a section changed on another screen. Nothing was changed; check the new preview." };
+  }
+  return { kind: "error", error: reply.error ?? "Not saved. Try again." };
+}
 /** The flat list a preview prints: every section's fix lines, then "Nothing else changes."; nothing to fix says so. */
 export function relabelPreviewLines(plan: RelabelPlan, word: RowWord, partCount: number): string[] {
   const offered = plan.sections.filter((section) => section.state === "offer");

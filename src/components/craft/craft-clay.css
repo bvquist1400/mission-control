@@ -33,10 +33,15 @@
 .craft-inside .craft-next li.craft-next-row > p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .craft-inside .craft-next li.craft-next-check { margin-left: 0; }
 /* "−" at the minimum (fix round 2, Astra 4): disabled and dimmed, not just clamped. */
-.craft-stepper button:disabled { opacity: .38; cursor: not-allowed; }
-.craft-stepper button:disabled:hover { background: var(--panel); }
-/* A row picked by name ("Hand · Round 15"): the Now card's own section and number, in the stepper's frame. */
-.craft-rowpick .craft-stepper select { min-width: 0; padding: 0 10px; border: 0; border-left: 1px solid var(--stroke); border-right: 1px solid var(--stroke); border-radius: 0; background: var(--background); color: var(--foreground); text-align: center; text-align-last: center; font-family: var(--font-plex-cond); font-size: 20px; font-weight: 700; }
+/* Fix round 3: Clay tokens only, on hover too (it stays as it is when disabled). */
+.craft-stepper button:disabled { opacity: .38; cursor: not-allowed; background: var(--clay-paper); color: var(--clay-soft); }
+.craft-stepper button:disabled:hover { background: var(--clay-paper); }
+/* A row picked by name ("Hand · Round 15"): the Now card's own section and number, in the stepper's frame. A new
+ * control, so Clay's tokens throughout (fix round 3): outline frame, paper buttons, base field, accent words. */
+.craft-rowpick .craft-stepper { border-color: var(--clay-outline); }
+.craft-rowpick .craft-stepper button:not(:disabled) { background: var(--clay-paper); color: var(--clay-accent); }
+.craft-rowpick .craft-stepper button:not(:disabled):hover { background: var(--clay-active); }
+.craft-rowpick .craft-stepper select { min-width: 0; padding: 0 10px; border: 0; border-left: 1px solid var(--clay-outline); border-right: 1px solid var(--clay-outline); border-radius: 0; background: var(--clay-base); color: var(--clay-accent); text-align: center; text-align-last: center; font-family: var(--font-plex-cond); font-size: 20px; font-weight: 700; }
 .craft-rowpick .craft-stepper select:focus-visible { outline: 3px solid var(--clay-focus); outline-offset: -3px; }
 /* Undo kept numbers / label fix: one change per section, each undone on its own. */
 .craft-undo-list { display: grid; gap: 10px; margin: 0 0 14px; padding: 0; list-style: none; }
