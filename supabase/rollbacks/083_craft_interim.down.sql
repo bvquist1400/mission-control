@@ -7,7 +7,7 @@
 -- { status: 'refused', reason: 'lowering_retired' }, which those apps show as a refusal (never as saved).
 --
 -- Drops: craft_reach_preview, craft_reach, craft_reach_undo, craft_relabel_preview, craft_relabel, craft_relabel_undo
--- and their helpers (craft_counter_rows, craft_reach_measure, craft_reach_words, craft_reach_plan, craft_reach_piece_fp,
+-- and their helpers (craft_counter_rows, craft_counter_label, craft_reach_measure, craft_reach_words, craft_reach_plan, craft_reach_piece_fp,
 -- craft_relabel_plan, craft_relabel_verify, craft_relabel_lock, craft_counter_changes_guard, craft_section_starts_guard).
 -- Keeps, renamed, nothing deleted:
 --  * craft_counter_changes → craft_counter_changes_083_kept: every stored change (Undo data). Its writes are revoked
@@ -47,6 +47,7 @@ DROP FUNCTION IF EXISTS craft_relabel_lock(UUID, UUID);
 DROP FUNCTION IF EXISTS craft_reach_measure(TEXT);
 DROP FUNCTION IF EXISTS craft_reach_words(TEXT);
 DROP FUNCTION IF EXISTS craft_counter_rows(UUID, UUID);
+DROP FUNCTION IF EXISTS craft_counter_label(TEXT);
 
 DO $$
 DECLARE

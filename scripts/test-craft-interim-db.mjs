@@ -901,6 +901,116 @@ try {
     assert.equal(psql(`SELECT count(*) FROM craft_counter_changes WHERE id='${c.body.result.change_id}' AND undone_at IS NULL;`), "1");
   });
 
+  // ── Fix round 3 ─────────────────────────────────────────────────────────────
+  await test("R3-1 range rows whatever the spaces (nonbreaking / narrow nonbreaking before or after the dash, after the word, around \"to\"): the whole section gets neither choice, forced choices are refused and no row changes; the backfill reads a first-row range the same way", async () => {
+    const variants = [
+      ["NBSP before the dash", "Rnd 52 –53 · k2tog"], ["NBSP after the dash", "Rnd 52– 53 · k2tog"],
+      ["narrow NBSP before the dash", "Rnd 52 –53 · k2tog"], ["narrow NBSP after the dash", "Rnd 52– 53 · k2tog"],
+      ["NBSP on both sides", "Rnd 52 – 53 · k2tog"], ["NBSP after the word", "Rnd 52–53 · k2tog"],
+      ["narrow NBSP around 'to'", "rnd 52 to 53 · k2tog"],
+    ];
+    for (const [name, text] of variants) {
+      const r = seed(a.id, { handTicked: 21 });
+      psql(`UPDATE task_checklist_items SET text = ${lit(text)} WHERE id='${r.items["m1:51"]}';`);
+      const top = secOf(await relabelPlanOf(a, r), r, "top");
+      assert.ok(top, `${name}: the section is listed`);
+      assert.deepEqual([top.has_range, top.fix.available, top.fix.reason, top.fix.changes.length, top.keep.available, top.keep.reason], [true, false, "range", 0, false, "range"], name);
+      const all = snapshot(r);
+      for (const action of ["fix", "keep"]) {
+        const refused = await applyChoices(a, r, [top, action]);
+        assert.deepEqual([refused.status, refused.body.reason], [409, "stale"], `${name}: ${action}`);
+      }
+      assert.equal(snapshot(r), all, `${name}: no row changed (the range's endpoint is never rewritten)`);
+      assert.equal(psql(`SELECT text FROM task_checklist_items WHERE id='${r.items["m1:51"]}';`), text, name);
+      assert.equal(psql(`SELECT count(*) FROM craft_counter_changes WHERE project_id='${r.projectId}';`), "0", name);
+      assert.equal(numberingOf(r, "top"), "-", `${name}: nothing stored`);
+    }
+    // The first row of a section is where the backfill reads its start: a range there (with a nonbreaking space) is no label.
+    const f = seed(a.id, { handTicked: 21 });
+    psql(`UPDATE task_checklist_items SET text = ${lit("Rnd 50 –51 · k2tog")} WHERE id='${f.items["m1:49"]}';`);
+    psqlFile("supabase/migrations/083_craft_interim.sql");
+    assert.equal(psql(`SELECT rule || '/' || start_number FROM craft_section_starts WHERE part_id='${f.m1}' AND segment_id='${f.segs.top}';`), "default_1/1");
+    const ft = secOf(await relabelPlanOf(a, f), f, "top");
+    assert.deepEqual([ft.has_range, ft.fix.available, ft.keep.available], [true, false, false]);
+  });
+
+  await test("R3-2 continuations labelled before 083 in lower or upper case (\"rnd 18\"…\"rnd 38\", \"RND 18\"…): the backfill stores start 18 (label_text), Keep is offered, Now reads Hand Round 33; a wrong start is still refused", async () => {
+    // Seeded while 083 is rolled back, so applying 083 is what records their starts.
+    psqlFile("supabase/rollbacks/083_craft_interim.down.sql");
+    let lower, upper, wrong;
+    try {
+      lower = seed(a.id, { handLabelFrom: 18 }); upper = seed(a.id, { handLabelFrom: 18 }); wrong = seed(a.id, { handLabelFrom: 18 });
+      psql(`UPDATE task_checklist_items SET text = regexp_replace(text, '^Rnd', 'rnd') WHERE craft_part_id IN ('${lower.m1}','${wrong.m1}') AND craft_row BETWEEN 28 AND 48;
+        UPDATE task_checklist_items SET text = regexp_replace(text, '^Rnd', 'RND') WHERE craft_part_id='${upper.m1}' AND craft_row BETWEEN 28 AND 48;`);
+    } finally {
+      psqlFile("supabase/migrations/083_craft_interim.sql");
+    }
+    await schemaReloaded(a);
+    for (const [name, m] of [["lower case", lower], ["upper case", upper]]) {
+      assert.equal(psql(`SELECT rule || '/' || start_number || '/' || numbering FROM craft_section_starts WHERE part_id='${m.m1}' AND segment_id='${m.segs.hand}';`), "label_text/18/counted", `${name}: backfilled start`);
+      assertOneNumbering(await getView(a, m.projectId), { n: 16, of: 21, next: [17, 18] });
+      const hand = secOf(await relabelPlanOf(a, m), m, "hand");
+      assert.deepEqual([hand.keep.available, hand.keep.reason, hand.keep.start, hand.keep.last], [true, null, 18, 38], `${name}: Keep offered`);
+      const before = snapshot(m);
+      const keep = await applyChoices(a, m, [hand, "keep"]);
+      assert.equal(keep.status, 200, `${name}: ${JSON.stringify(keep.body).slice(0, 300)}`);
+      assert.equal(snapshot(m), before, `${name}: no words change`);
+      const v = keep.body.view;
+      assert.deepEqual([v.active_part.section.name, v.active_part.section.n, v.active_part.section.of], ["Hand", 33, 38], name);
+      assertOneNumbering(v, { n: 33, of: 38, next: [34, 35] });
+      assert.equal(psql(`SELECT rule || '/' || start_number || '/' || numbering FROM craft_section_starts WHERE part_id='${m.m1}' AND segment_id='${m.segs.hand}';`), "label_text/18/pattern", `${name}: the stored start never moves`);
+    }
+    // Negative control: the stored start (18) still decides. Labels now running "rnd 20"…"rnd 40" are refused, even forced.
+    assert.equal(psql(`SELECT rule || '/' || start_number FROM craft_section_starts WHERE part_id='${wrong.m1}' AND segment_id='${wrong.segs.hand}';`), "label_text/18");
+    psql(`UPDATE task_checklist_items SET text = regexp_replace(text, '^rnd [0-9]+', 'rnd ' || (craft_row - 8)) WHERE craft_part_id='${wrong.m1}' AND craft_row BETWEEN 28 AND 48;`);
+    const wh = secOf(await relabelPlanOf(a, wrong), wrong, "hand");
+    assert.deepEqual([wh.keep.available, wh.keep.reason, wh.first_label], [false, "start_differs", 20]);
+    const all = snapshot(wrong);
+    const forced = await applyChoices(a, wrong, [wh, "keep"]);
+    assert.deepEqual([forced.status, forced.body.reason], [409, "stale"]);
+    assert.equal(snapshot(wrong), all);
+    assert.equal(numberingOf(wrong, "hand"), "counted");
+  });
+
+  await test("R3-3 a partly duplicate commit is refused whole: screen A keeps Hand, screen B then sends its old preview (Keep Hand + Fix Top decreases) → 409 stale with the fresh preview, Top decreases untouched; an exact retry is still a quiet duplicate", async () => {
+    const m = seed(a.id, { handLabelFrom: 18 });
+    const plan = await relabelPlanOf(a, m); // both screens show this preview
+    const hand = secOf(plan, m, "hand"), top = secOf(plan, m, "top");
+    const first = await applyChoices(a, m, [hand, "keep"]); // screen A
+    assert.equal(first.status, 200, JSON.stringify(first.body).slice(0, 300));
+    const all = snapshot(m);
+    const changes = () => psql(`SELECT count(*) FROM craft_counter_changes WHERE project_id='${m.projectId}';`);
+    for (const order of [[[hand, "keep"], [top, "fix"]], [[top, "fix"], [hand, "keep"]]]) {
+      const b = await applyChoices(a, m, ...order); // screen B, its old preview
+      assert.deepEqual([b.status, b.body.reason, b.body.result?.status], [409, "stale", "stale"], JSON.stringify(b.body).slice(0, 300));
+      assert.match(b.body.error, /Nothing was changed; check the new preview\./);
+      const fresh = b.body.result.plan;
+      assert.deepEqual(fresh.sections.map((x) => [x.section_name, x.state, x.fix.available]), [["Hand", "kept", false], ["Top decreases", "offer", true]], "the fresh preview");
+      assert.equal(snapshot(m), all, "Top decreases keeps its labels; nothing changed");
+      assert.equal(changes(), "1");
+      assert.deepEqual([b.body.view.row_numbers[43].n, b.body.view.row_numbers[49].n], [33, 1]);
+    }
+    // An exact retry of A's commit: a quiet duplicate, nothing new.
+    const again = await applyChoices(a, m, [hand, "keep"]);
+    assert.deepEqual([again.status, again.body.duplicate, again.body.result.status], [200, true, "duplicate"]);
+    assert.equal(changes(), "1");
+    // From the fresh preview, Fix Top decreases goes through.
+    const stale = await applyChoices(a, m, [hand, "keep"], [top, "fix"]);
+    const fixTop = await applyChoices(a, m, [secOf(stale.body.result.plan, m, "top"), "fix"]);
+    assert.equal(fixTop.status, 200, JSON.stringify(fixTop.body).slice(0, 300));
+    assert.equal(changes(), "2");
+    // A whole two-section commit sent twice: the second is a duplicate (every section already applied as asked).
+    const w = seed(a.id, { handLabelFrom: 18 });
+    const wp = await relabelPlanOf(a, w);
+    const both = [[secOf(wp, w, "hand"), "keep"], [secOf(wp, w, "top"), "fix"]];
+    assert.equal((await applyChoices(a, w, ...both)).status, 200);
+    const wall = snapshot(w);
+    const dup = await applyChoices(a, w, ...both);
+    assert.deepEqual([dup.status, dup.body.duplicate, dup.body.result.status, dup.body.result.change_ids?.length], [200, true, "duplicate", 2]);
+    assert.equal(snapshot(w), wall);
+    assert.equal(psql(`SELECT count(*) FROM craft_counter_changes WHERE project_id='${w.projectId}';`), "2");
+  });
+
   // ── Fix round 1: overlapping edits (two sessions) ───────────────────────────
   await test("R1-2 Mark reached while a text edit on round 16 is held open: never deletes the edited row (refused whole, nothing changed), and a held edit of the measuring step is caught too", async () => {
     for (const [what, itemKey, text] of [["a stretch row", "m1:43", "Rnd 16 · knit, then k2tog twice"], ["the measuring step", "check", "Switch to 4 mm needles"]]) {

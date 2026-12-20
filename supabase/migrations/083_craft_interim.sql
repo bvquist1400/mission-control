@@ -33,7 +33,8 @@
 --     only this stored choice, never the words. A section with no row here (a piece set up after 083) is counted.
 --
 -- Helpers (all dropped by the rollback): craft_counter_rows (each row of a piece with its section and its number in
--- that section), craft_reach_measure / craft_reach_words (the measuring-step and same-words rules; they are
+-- that section), craft_counter_label (the one leading-label rule: case, white space and ranges, used by the backfill and
+-- by Check round labels…), craft_reach_measure / craft_reach_words (the measuring-step and same-words rules; they are
 -- decided only here: the app asks the database and does not mirror them), craft_reach_plan, craft_reach_piece_fp,
 -- craft_relabel_plan, craft_relabel_verify, craft_relabel_lock, craft_counter_changes_guard, craft_section_starts_guard.
 --
@@ -285,11 +286,40 @@ AS $$
     AND ((m.seg IS NOT NULL AND st.segment_id = m.seg) OR (m.seg IS NULL AND st.segment_id IS NULL AND st.task_id = m.task_id));
 $$;
 
--- Backfill the stored starts (5) from today's data; re-apply only adds sections that have none.
--- The leading-range rule of 075's craft_checklist_numbering_check (a temporary helper, dropped below).
-CREATE FUNCTION craft_interim_083_range() RETURNS TEXT LANGUAGE sql IMMUTABLE AS $f$
-  SELECT '^(?:' || '[\t\n\v\f\r    -     　﻿]' || '*(?:[-‐‑‒–—―−~/&,+]|(?:to|through|thru|and)(?![0-9A-Za-z_]))' || '[\t\n\v\f\r    -     　﻿]' || '*[0-9]|\.[0-9])';
-$f$;
+-- ── One label rule (fix round 3): the backfill, Check round labels'… eligibility and its label rewrite all read a
+-- row's leading label here, so they can never disagree. A label is "Row", "Rnd" or "Round" in any case ("rnd 18",
+-- "RND 18"), then white space, then digits not followed by a letter, digit or "_". It is a range ("Rnd 2–3", "Rnd 2 to
+-- 3", "Rnd 2.5") when the rest starts with optional white space, a dash / tilde / slash / "&" / "," / "+" or "to /
+-- through / thru / and", optional white space and a digit, or with ".<digit>". White space is 075's set: tab, newline,
+-- vertical tab, form feed, return, space, no-break space U+00A0, U+1680, U+2000–U+200A, U+2028, U+2029, narrow no-break
+-- space U+202F, U+205F, U+3000 and U+FEFF. They are written as regex escapes (\uXXXX), never as the characters
+-- themselves, so no editor can turn them into plain spaces (that is how fix round 2's planner lost U+00A0 and U+202F).
+--   head : the word and the white space after it ("Rnd ", "rnd" + a no-break space), kept as written by the rewrite;
+--   num  : the label's number;  rest : the text after the number;  ranged : the label starts a range.
+-- A row with no leading label gives NULLs (ranged false).
+DROP FUNCTION IF EXISTS craft_counter_label(TEXT);
+CREATE FUNCTION craft_counter_label(p_text TEXT)
+RETURNS TABLE (head TEXT, num NUMERIC, rest TEXT, ranged BOOLEAN)
+LANGUAGE sql
+IMMUTABLE
+PARALLEL SAFE
+SET search_path = public
+AS $$
+  WITH c AS (
+    SELECT '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]'::text AS ws
+  ), m AS (
+    SELECT c.ws, regexp_match(p_text, '^((?:Row|Rnd|Round)' || c.ws || '+)([0-9]+)(?![0-9A-Za-z_])', 'i') AS m FROM c
+  ), r AS (
+    SELECT m.ws, m.m, CASE WHEN m.m IS NULL THEN NULL ELSE substr(p_text, char_length(m.m[1]) + char_length(m.m[2]) + 1) END AS rest FROM m
+  )
+  SELECT r.m[1], r.m[2]::numeric, r.rest,
+    COALESCE(r.rest ~* ('^(?:' || r.ws || '*(?:[-\u2010\u2011\u2012\u2013\u2014\u2015\u2212~/&,+]|(?:to|through|thru|and)(?![0-9A-Za-z_]))' || r.ws || '*[0-9]|\.[0-9])'), false)
+  FROM r;
+$$;
+
+-- Backfill the stored starts (5) from today's data; re-apply only adds sections that have none. The label is read with
+-- craft_counter_label (any case; a leading range is no label), the same rule as Check round labels…, so a section
+-- labelled "rnd 18" before 083 stores 18 and can later be kept as the pattern's numbers.
 DO $$ BEGIN PERFORM set_config('craft.counter_write', 'migration', true); END $$;
 INSERT INTO craft_section_starts (user_id, project_id, part_id, segment_id, task_id, first_item_id, first_row, start_number, rule)
 SELECT f.user_id, f.project_id, f.part_id, f.segment_id, f.task_id, f.item_id, f.craft_row,
@@ -297,16 +327,14 @@ SELECT f.user_id, f.project_id, f.part_id, f.segment_id, f.task_id, f.item_id, f
   CASE WHEN f.row_numbering = 'label' THEN 'craft_row' WHEN f.label IS NOT NULL AND f.label BETWEEN 1 AND 2147483647 THEN 'label_text' ELSE 'default_1' END
 FROM (
   SELECT DISTINCT ON (p.id, r.section_key) p.user_id, p.project_id, p.id AS part_id, p.row_numbering, r.segment_id,
-    r.task_id, r.item_id, r.craft_row,
-    CASE WHEN m.m IS NULL OR substr(r.text, char_length(m.m[1]) + 1) ~* craft_interim_083_range() THEN NULL ELSE m.m[3]::numeric END AS label
+    r.task_id, r.item_id, r.craft_row, CASE WHEN lb.ranged THEN NULL ELSE lb.num END AS label
   FROM craft_parts p
   CROSS JOIN LATERAL craft_counter_rows(p.user_id, p.id) r
-  CROSS JOIN LATERAL (SELECT regexp_match(r.text, '^((Row|Rnd|Round)[ \t]+([0-9]+))(?![0-9A-Za-z_])') AS m) m
+  CROSS JOIN LATERAL craft_counter_label(r.text) lb
   ORDER BY p.id, r.section_key, r.craft_row
 ) f
 ON CONFLICT DO NOTHING;
 DO $$ BEGIN PERFORM set_config('craft.counter_write', '', true); END $$;
-DROP FUNCTION craft_interim_083_range();
 DROP TRIGGER IF EXISTS trg_craft_section_starts_guard ON craft_section_starts;
 CREATE TRIGGER trg_craft_section_starts_guard BEFORE INSERT OR UPDATE ON craft_section_starts
   FOR EACH ROW EXECUTE FUNCTION craft_section_starts_guard();
@@ -714,28 +742,23 @@ STABLE
 SET search_path = public
 AS $$
 DECLARE
-  c_ws CONSTANT TEXT := '[\t\n\v\f\r    -     　﻿]';
-  v_range TEXT;
   v_sections JSONB;
   v_mismatch JSONB;
   v_fp TEXT;
 BEGIN
-  v_range := '^(?:' || c_ws || '*(?:[-‐‑‒–—―−~/&,+]|(?:to|through|thru|and)(?![0-9A-Za-z_]))' || c_ws || '*[0-9]|\.[0-9])';
   PERFORM 1 FROM craft_projects WHERE project_id = p_project_id AND user_id = p_user_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'CRAFT_PROJECT_NOT_FOUND' USING ERRCODE = 'P0002';
   END IF;
   WITH r AS (
-    SELECT p.id AS part_id, p.name AS part_name, p.sort_order AS part_sort, p.row_numbering, x.*,
-      regexp_match(x.text, '^((?:Row|Rnd|Round)[ \t]+)([0-9]+)(?![0-9A-Za-z_])', 'i') AS m
-    FROM craft_parts p CROSS JOIN LATERAL craft_counter_rows(p_user_id, p.id) x
+    -- craft_counter_label: the one label rule (any case, 075's white space, a leading range is no plain label).
+    SELECT p.id AS part_id, p.name AS part_name, p.sort_order AS part_sort, p.row_numbering, x.*, lb.head, lb.num, lb.rest, lb.ranged
+    FROM craft_parts p CROSS JOIN LATERAL craft_counter_rows(p_user_id, p.id) x CROSS JOIN LATERAL craft_counter_label(x.text) lb
     WHERE p.project_id = p_project_id AND p.user_id = p_user_id
-  ), l AS (
-    SELECT r.*, CASE WHEN r.m IS NULL THEN NULL ELSE substr(r.text, char_length(r.m[1]) + char_length(r.m[2]) + 1) END AS rest FROM r
   ), f AS (
-    SELECT l.*, (l.m IS NOT NULL) AS labelled, (l.m IS NOT NULL AND l.rest ~* v_range) AS ranged,
-      first_value(CASE WHEN l.m IS NOT NULL THEN l.m[2]::numeric END) OVER (PARTITION BY l.part_id, l.section_key ORDER BY l.pos) AS fl
-    FROM l WHERE l.row_numbering IS DISTINCT FROM 'label'
+    SELECT r.*, (r.num IS NOT NULL) AS labelled,
+      first_value(r.num) OVER (PARTITION BY r.part_id, r.section_key ORDER BY r.pos) AS fl
+    FROM r WHERE r.row_numbering IS DISTINCT FROM 'label'
   ), s AS (
     SELECT f.part_id, f.section_key, min(f.part_name) AS part_name, min(f.part_sort) AS part_sort, min(f.section_name) AS section_name,
       (array_agg(f.segment_id ORDER BY f.pos))[1] AS segment_id, (array_agg(f.task_id ORDER BY f.pos))[1] AS task_id,
@@ -743,14 +766,14 @@ BEGIN
       min(f.count_n) AS cnt, bool_or(f.numbering = 'pattern') AS is_pattern, min(f.start_number) AS start_number,
       bool_or(f.ranged) AS has_range,
       bool_and(f.labelled AND NOT f.ranged) AS all_labelled,
-      bool_or(f.labelled AND NOT f.ranged AND f.m[2]::numeric <> f.pos) AS mismatch,
-      COALESCE(bool_and(f.labelled AND NOT f.ranged AND f.m[2]::numeric = f.fl + f.pos - 1), false) AS running,
+      bool_or(f.labelled AND NOT f.ranged AND f.num <> f.pos) AS mismatch,
+      COALESCE(bool_and(f.labelled AND NOT f.ranged AND f.num = f.fl + f.pos - 1), false) AS running,
       min(f.fl) AS first_label,
-      max(CASE WHEN f.labelled AND NOT f.ranged THEN f.m[2]::numeric END) AS last_label,
+      max(CASE WHEN f.labelled AND NOT f.ranged THEN f.num END) AS last_label,
       jsonb_agg(f.item_id ORDER BY f.pos) AS item_ids,
       jsonb_agg(jsonb_build_object('id', f.item_id, 'row', f.craft_row, 'n', f.pos, 'before', f.text,
-        'after', CASE WHEN f.labelled AND NOT f.ranged AND f.m[2]::numeric <> f.pos THEN f.m[1] || f.pos::text || f.rest END,
-        'from_label', CASE WHEN f.labelled THEN f.m[1] || f.m[2] END, 'to_label', CASE WHEN f.labelled THEN f.m[1] || f.pos::text END)
+        'after', CASE WHEN f.labelled AND NOT f.ranged AND f.num <> f.pos THEN f.head || f.pos::text || f.rest END,
+        'from_label', CASE WHEN f.labelled THEN f.head || f.num::text END, 'to_label', CASE WHEN f.labelled THEN f.head || f.pos::text END)
         ORDER BY f.pos) AS rows,
       encode(sha256(convert_to(concat_ws(E'\n',
         'craft-relabel-v2|' || f.part_id::text || '|' || f.section_key,
@@ -781,15 +804,14 @@ BEGIN
       'item_ids', t.item_ids, 'fingerprint', t.fingerprint) ORDER BY t.part_sort, t.part_id, t.first_row), '[]'::jsonb)
   INTO v_sections FROM t;
   SELECT COALESCE(jsonb_agg(jsonb_build_object('id', f.item_id, 'part_id', f.part_id, 'part_name', f.part_name, 'row', f.craft_row,
-      'label', f.m[2]::numeric) ORDER BY f.part_sort, f.part_id, f.craft_row), '[]'::jsonb)
+      'label', f.num) ORDER BY f.part_sort, f.part_id, f.craft_row), '[]'::jsonb)
   INTO v_mismatch
   FROM (
-    SELECT p.id AS part_id, p.name AS part_name, p.sort_order AS part_sort, x.item_id, x.craft_row, x.n,
-      regexp_match(x.text, '^((?:Row|Rnd|Round)[ \t]+)([0-9]+)(?![0-9A-Za-z_])', 'i') AS m, x.text
-    FROM craft_parts p CROSS JOIN LATERAL craft_counter_rows(p_user_id, p.id) x
+    SELECT p.id AS part_id, p.name AS part_name, p.sort_order AS part_sort, x.item_id, x.craft_row, x.n, lb.num, lb.ranged
+    FROM craft_parts p CROSS JOIN LATERAL craft_counter_rows(p_user_id, p.id) x CROSS JOIN LATERAL craft_counter_label(x.text) lb
     WHERE p.project_id = p_project_id AND p.user_id = p_user_id AND p.row_numbering = 'label'
   ) f
-  WHERE f.m IS NOT NULL AND f.m[2]::numeric <> f.n AND NOT (substr(f.text, char_length(f.m[1]) + char_length(f.m[2]) + 1) ~* v_range);
+  WHERE f.num IS NOT NULL AND f.num <> f.n AND NOT f.ranged;
   v_fp := encode(sha256(convert_to(concat_ws(E'\n', 'craft-relabel-plan-v2|' || p_project_id::text,
     COALESCE((SELECT string_agg(x->>'part_id' || '|' || (x->>'key') || '|' || (x->>'fingerprint'), E'\n' ORDER BY x->>'part_id', x->>'key')
       FROM jsonb_array_elements(v_sections) x), '')), 'UTF8')), 'hex');
@@ -860,7 +882,8 @@ $$;
 
 -- The choices: p_choices is [{ part_id, key, action: 'fix' | 'keep', fingerprint }]. Under the lock the plan is rebuilt;
 -- any choice whose section is gone, whose fingerprint differs or whose action is not offered makes the whole commit
--- { status: 'stale' } with nothing changed; a choice already in effect is { status: 'duplicate' }. Then, one change per
+-- { status: 'stale' } with nothing changed; a commit whose every choice is already in effect is { status: 'duplicate' }
+-- (one already in effect beside a new one is 'stale', fix round 3). Then, one change per
 -- chosen section: fix rewrites that section's words (kind 'relabel'), keep stores 'pattern' for it (kind 'numbers').
 -- Sections not chosen are untouched.
 DROP FUNCTION IF EXISTS craft_relabel(UUID, UUID, TEXT);
@@ -874,7 +897,7 @@ DECLARE
   v_plan JSONB;
   v_c JSONB;
   v_s JSONB;
-  v_dup UUID;
+  v_dups UUID[];
   v_ids UUID[];
   v_count INTEGER;
   v_change UUID;
@@ -898,14 +921,22 @@ BEGIN
     RAISE EXCEPTION 'one choice per section' USING ERRCODE = '22023';
   END IF;
   PERFORM craft_relabel_lock(p_user_id, p_project_id);
-  FOR v_c IN SELECT x FROM jsonb_array_elements(p_choices) x LOOP
-    SELECT id INTO v_dup FROM craft_counter_changes
-      WHERE user_id = p_user_id AND kind = CASE WHEN v_c->>'action' = 'fix' THEN 'relabel' ELSE 'numbers' END
-        AND project_id = p_project_id AND preview_fingerprint = v_c->>'fingerprint' AND undone_at IS NULL;
-    IF FOUND THEN
-      RETURN jsonb_build_object('status', 'duplicate', 'project_id', p_project_id, 'change_id', v_dup);
-    END IF;
-  END LOOP;
+  -- Fix round 3: 'duplicate' (a quiet success) only when EVERY chosen section is already applied exactly as asked (same
+  -- piece, section, action and preview fingerprint, not undone): a retry of the same commit. A mix of applied and new
+  -- (another screen applied one of them first) is refused whole as 'stale' with the fresh plan, nothing changed, so the
+  -- other sections are never skipped behind a "Saved".
+  SELECT array_agg(d.id ORDER BY c.ord) INTO v_dups
+    FROM jsonb_array_elements(p_choices) WITH ORDINALITY AS c(x, ord)
+    JOIN LATERAL (SELECT cc.id FROM craft_counter_changes cc
+      WHERE cc.user_id = p_user_id AND cc.project_id = p_project_id AND cc.undone_at IS NULL
+        AND cc.kind = CASE WHEN c.x->>'action' = 'fix' THEN 'relabel' ELSE 'numbers' END
+        AND cc.preview_fingerprint = c.x->>'fingerprint' AND cc.part_id = (c.x->>'part_id')::uuid AND cc.section_key = c.x->>'key'
+      LIMIT 1) d ON true;
+  IF COALESCE(array_length(v_dups, 1), 0) = jsonb_array_length(p_choices) THEN
+    RETURN jsonb_build_object('status', 'duplicate', 'project_id', p_project_id, 'change_id', v_dups[1], 'change_ids', to_jsonb(v_dups));
+  ELSIF COALESCE(array_length(v_dups, 1), 0) > 0 THEN
+    RETURN jsonb_build_object('status', 'stale', 'reason', 'partly_applied', 'project_id', p_project_id, 'plan', craft_relabel_plan(p_user_id, p_project_id));
+  END IF;
   v_plan := craft_relabel_plan(p_user_id, p_project_id);
   IF NOT craft_relabel_verify(v_plan, p_choices) THEN
     RETURN jsonb_build_object('status', 'stale', 'project_id', p_project_id, 'plan', v_plan);
@@ -1157,6 +1188,7 @@ $$;
 
 -- ── Rights ─────────────────────────────────────────────────────────────────
 REVOKE ALL ON FUNCTION craft_counter_rows(UUID, UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION craft_counter_label(TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION craft_reach_measure(TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION craft_reach_words(TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION craft_reach_plan(UUID, UUID) FROM PUBLIC, anon;
@@ -1173,6 +1205,7 @@ REVOKE ALL ON FUNCTION craft_relabel_undo(UUID, UUID) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION craft_counter_changes_guard() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION craft_section_starts_guard() FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION craft_counter_rows(UUID, UUID) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION craft_counter_label(TEXT) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION craft_reach_measure(TEXT) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION craft_reach_words(TEXT) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION craft_reach_plan(UUID, UUID) TO authenticated, service_role;
