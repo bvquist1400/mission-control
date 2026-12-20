@@ -157,9 +157,11 @@ async function loadOneCraftView(client: SupabaseClient<Database>, userId: string
     timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts, conversions_open };
   const first = buildCraftView(input);
   if (!first.active_part || first.active_part.finished) return first;
-  // 083: the Mark reached cue for the screen's part, from the database's own rule (craft_reach_preview); 084: the screen
-  // part's section facts and the server's place (craft_sections), which every counter tap sends back.
-  const [reach, sections] = await Promise.all([reachPlan(client, userId, first.active_part.id), sectionFacts(client, userId, first.active_part.id)]);
+  // 083: the Mark reached cue for the screen's part, from the database's own rule (craft_reach_preview); 084: on an open
+  // measured section, its facts (the line in the repeat, the next shaping, the measurement) and the server's place
+  // (craft_sections). A listed section reads exactly as before 084: its place is craft_position's rule in TypeScript.
+  const [reach, sections] = await Promise.all([reachPlan(client, userId, first.active_part.id),
+    first.active_part.measure ? sectionFacts(client, userId, first.active_part.id) : Promise.resolve(null)]);
   return reach || sections ? buildCraftView({ ...input, reach, sections }) : first;
 }
 
