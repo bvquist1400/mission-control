@@ -415,13 +415,13 @@ export type Database = {
           created_at: string
           first_row: number | null
           id: string
-          moved_notes: Json
-          numbering_set: Json
+          moved_notes: NonNullable<Json>
+          numbering_set: NonNullable<Json>
           old_estimate: number
           part_id: string
           prefix_segment_id: string | null
           project_id: string
-          removed_rows: Json
+          removed_rows: NonNullable<Json>
           section_name: string | null
           segment_id: string
           switch_back_change_id: string | null
@@ -429,19 +429,20 @@ export type Database = {
           user_id: string
           words: string | null
         }
+        ComputedFields: never
         Insert: {
           change_id?: string | null
           check_item?: Json | null
           created_at?: string
           first_row?: number | null
           id?: string
-          moved_notes?: Json
-          numbering_set?: Json
+          moved_notes?: NonNullable<Json>
+          numbering_set?: NonNullable<Json>
           old_estimate?: number
           part_id: string
           prefix_segment_id?: string | null
           project_id: string
-          removed_rows?: Json
+          removed_rows?: NonNullable<Json>
           section_name?: string | null
           segment_id: string
           switch_back_change_id?: string | null
@@ -455,13 +456,13 @@ export type Database = {
           created_at?: string
           first_row?: number | null
           id?: string
-          moved_notes?: Json
-          numbering_set?: Json
+          moved_notes?: NonNullable<Json>
+          numbering_set?: NonNullable<Json>
           old_estimate?: number
           part_id?: string
           prefix_segment_id?: string | null
           project_id?: string
-          removed_rows?: Json
+          removed_rows?: NonNullable<Json>
           section_name?: string | null
           segment_id?: string
           switch_back_change_id?: string | null
@@ -964,6 +965,7 @@ export type Database = {
           user_id: string
           words: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1165,6 +1167,7 @@ export type Database = {
           user_id: string
           words: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           every_rows: number
