@@ -23,8 +23,8 @@
 --
 -- Left untouched: 083's craft_counter_changes rows, craft_section_starts (stored starts and numbering), every
 -- craft_reach_* and craft_relabel_* function. Put back exactly: 083's craft_counter_label, craft_reach_words and
--- craft_set_total; 073's craft_current_row; 074's craft_save_sitting and craft_rows (renamed back from craft_rows_074,
--- never edited); 075's craft_plan_core and craft_setup_write.
+-- craft_set_total; 073's craft_current_row; 074's craft_save_sitting, craft_rows and craft_frog (renamed back from
+-- craft_rows_074 and craft_frog_074, never edited); 075's craft_plan_core, craft_setup_write and craft_part_keeps.
 --
 -- Data after this rollback reads through 8e8e878's app: rounds saved by Next stay as ordinary ticked rows; a converted
 -- section reads as its rounds so far, a gap, and its Check step (the rounds no longer listed are in
@@ -116,6 +116,17 @@ END;
 $$;
 REVOKE ALL ON FUNCTION craft_rows(UUID, UUID, INTEGER, INTEGER, TEXT, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION craft_rows(UUID, UUID, INTEGER, INTEGER, TEXT, UUID) TO authenticated, service_role;
+-- Fix round 1: 084's craft_frog (the reached-section guard) goes; 074's comes back under its own name, never edited.
+DO $$
+BEGIN
+  IF to_regprocedure('public.craft_frog_074(uuid,uuid,integer,integer,integer,text,uuid[],text)') IS NOT NULL THEN
+    DROP FUNCTION IF EXISTS craft_frog(UUID, UUID, INTEGER, INTEGER, INTEGER, TEXT, UUID[], TEXT);
+    ALTER FUNCTION craft_frog_074(UUID, UUID, INTEGER, INTEGER, INTEGER, TEXT, UUID[], TEXT) RENAME TO craft_frog;
+  END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION craft_frog(UUID, UUID, INTEGER, INTEGER, INTEGER, TEXT, UUID[], TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION craft_frog(UUID, UUID, INTEGER, INTEGER, INTEGER, TEXT, UUID[], TEXT) TO authenticated, service_role;
 DROP FUNCTION IF EXISTS craft_count(UUID, UUID, TEXT, TEXT, JSONB, INTEGER);
 DROP FUNCTION IF EXISTS craft_timer_cut(UUID, UUID, INTEGER);
 DROP FUNCTION IF EXISTS craft_break_minutes(UUID, UUID, UUID, INTEGER);
@@ -794,6 +805,24 @@ BEGIN
     'part_ids', to_jsonb(v_part_ids));
 END;
 $$;
+
+-- ── 075's craft_part_keeps, exactly as 075 defined it (before the columns it no longer reads go) ──
+CREATE OR REPLACE FUNCTION craft_part_keeps(p_part_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  SELECT EXISTS (SELECT 1 FROM craft_sitting_details WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_frogs WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_notes WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_instructions WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_links WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_yarns WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_timers WHERE part_id = p_part_id);
+$$;
+REVOKE ALL ON FUNCTION craft_part_keeps(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION craft_part_keeps(UUID) TO authenticated, service_role;
 
 -- ── The 084 columns go (their data is kept above) ───────────────────────────
 ALTER TABLE craft_segments DROP CONSTRAINT IF EXISTS craft_segments_084_shape;

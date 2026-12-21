@@ -286,38 +286,65 @@ let warnedNoMeasured = false;
  * knitted, at least 1) as work left, so a piece is never "done" before Mark reached and converting a project leaves Pace's
  * numbers as they were: the listed rounds Convert takes away come back here as the same unticked rows. Each copies the
  * section's last row (its stitch count, else the part's, and its work type) and sits on the next free numbers after the
- * section's last row. Computed on every read, never stored; their ids start with "open:".
+ * section's last row. Fix round 1: where Convert took listed rounds away, the k-th round still to come copies the k-th
+ * of those (a section with nothing knitted has no last row to copy); else the repeat line's stitch type and the
+ * section's first stitch count. Computed on every read, never stored; their ids start with "open:".
  */
 async function openMeasuredItems(supabase: SupabaseClient, userId: string, projectId: string, items: ItemRow[]): Promise<ItemRow[]> {
-  const partIds = [...new Set(items.map((item) => item.craft_part_id).filter((id): id is string => Boolean(id)))];
-  if (!partIds.length) return [];
-  const [partsResult, segmentsResult] = await Promise.all([
-    supabase.from("craft_parts").select("id, total_rows, stitch_count").eq("user_id", userId).eq("project_id", projectId),
-    supabase.from("craft_segments").select("id, part_id, task_id, name, from_row, to_row, kind, reached_at, estimate_repeats, repeat_rows")
-      .eq("user_id", userId).in("part_id", partIds).eq("kind", "measured").is("reached_at", null),
-  ]);
+  // Fix round 1 (Codex P2-2, Fable P2-3): the project's pieces, not only those with a saved row: a converted section with
+  // nothing knitted yet can be a piece's only work, and it still counts its rounds.
+  const partsResult = await supabase.from("craft_parts").select("id, total_rows, stitch_count").eq("user_id", userId).eq("project_id", projectId);
   const missing = (error: { code?: string } | null) => error && ["42703", "42P01", "PGRST204", "PGRST205"].includes(error.code ?? "");
-  if (missing(segmentsResult.error) || missing(partsResult.error)) {
+  if (missing(partsResult.error)) return [];
+  if (partsResult.error) throw partsResult.error;
+  const parts = (partsResult.data ?? []) as Array<{ id: string; total_rows: number; stitch_count: number | null }>;
+  if (!parts.length) return [];
+  const [segmentsResult, conversionsResult] = await Promise.all([
+    supabase.from("craft_segments").select("id, part_id, task_id, name, from_row, to_row, kind, reached_at, estimate_repeats, repeat_rows, start_stitches")
+      .eq("user_id", userId).in("part_id", parts.map((part) => part.id)).eq("kind", "measured").is("reached_at", null),
+    supabase.from("craft_conversions").select("segment_id, removed_rows").eq("user_id", userId).eq("project_id", projectId).is("switched_back_at", null),
+  ]);
+  if (missing(segmentsResult.error)) {
     if (!warnedNoMeasured) console.error("craft_segments has no measured columns (migration 084 not applied); no open measured sections");
     warnedNoMeasured = true;
     return [];
   }
-  if (partsResult.error) throw partsResult.error;
   if (segmentsResult.error) throw segmentsResult.error;
-  const segments = (segmentsResult.data ?? []) as MeasuredSegment[];
+  if (conversionsResult.error && !missing(conversionsResult.error)) throw conversionsResult.error;
+  const segments = (segmentsResult.data ?? []) as (MeasuredSegment & { start_stitches?: number | null })[];
+  if (!segments.length) return [];
+  const linesResult = await supabase.from("craft_repeat_lines").select("segment_id, line, stitch_type").eq("user_id", userId).in("segment_id", segments.map((segment) => segment.id));
+  if (linesResult.error && !missing(linesResult.error)) throw linesResult.error;
+  // The rows Convert took away, per section in their order: the k-th round still to come costs what the k-th taken away
+  // did (its stitch count and work type), so converting leaves Pace's minutes and forecast line as they were.
+  type Removed = { unit_count?: number | null; work_type?: string | null; craft_row?: number | null };
+  const removedBySegment = new Map<string, Removed[]>();
+  for (const conversion of (conversionsResult.data ?? []) as Array<{ segment_id: string; removed_rows: unknown }>) {
+    const rows = (Array.isArray(conversion.removed_rows) ? conversion.removed_rows : []) as Removed[];
+    removedBySegment.set(conversion.segment_id, [...(removedBySegment.get(conversion.segment_id) ?? []), ...rows]
+      .sort((a, b) => (a.craft_row ?? 0) - (b.craft_row ?? 0)));
+  }
+  const lineType = new Map(((linesResult.data ?? []) as Array<{ segment_id: string; line: number; stitch_type: string | null }>)
+    .filter((line) => line.line === 1 && line.stitch_type).map((line) => [line.segment_id, line.stitch_type as string]));
   const out: ItemRow[] = [];
-  for (const part of (partsResult.data ?? []) as Array<{ id: string; total_rows: number; stitch_count: number | null }>) {
+  for (const part of parts) {
     for (const open of openSectionsOf(part, items.map((item) => ({ craft_part_id: item.craft_part_id ?? null, craft_row: item.craft_row ?? null, is_done: item.is_done })), segments)) {
       if (open.unsaved <= 0 || !open.task_id) continue;
       const mine = items.filter((item) => item.craft_part_id === part.id && item.craft_row !== null && item.craft_row !== undefined
         && item.craft_row >= open.from_row && item.craft_row <= open.to_row).sort((a, b) => (a.craft_row as number) - (b.craft_row as number));
       const last = mine[mine.length - 1] ?? null;
       const lastCounted = [...mine].reverse().find((item) => typeof item.unit_count === "number" && item.unit_count > 0) ?? null;
+      const segment = segments.find((entry) => entry.id === open.segment_id);
+      const removed = removedBySegment.get(open.segment_id) ?? [];
+      // The rounds still to come are the last ones Convert took away (the first ones are knitted by now).
+      const skip = removed.length - open.unsaved;
       const from = (last?.craft_row ?? open.from_row - 1) + 1;
       for (let k = 0; k < open.unsaved; k += 1) {
+        const taken = skip + k >= 0 ? removed[skip + k] ?? null : null;
+        const units = taken ? taken.unit_count ?? null : lastCounted?.unit_count ?? segment?.start_stitches ?? part.stitch_count ?? null;
         out.push({
           id: `${OPEN_ROW_ID_PREFIX}${open.segment_id}:${k + 1}`, task_id: open.task_id, text: "", is_done: false, sort_order: (last?.sort_order ?? 0) + k + 1,
-          unit_count: lastCounted?.unit_count ?? part.stitch_count ?? null, work_type: last?.work_type ?? null, completed_at: null,
+          unit_count: units, work_type: taken ? taken.work_type ?? null : last?.work_type ?? lineType.get(open.segment_id) ?? null, completed_at: null,
           craft_part_id: part.id, craft_row: Math.min(from + k, part.total_rows),
         });
       }

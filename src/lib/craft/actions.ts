@@ -157,9 +157,11 @@ export function fixCountPlan(rows: RowState[], total: number, to: number) {
 }
 
 /** Ticked rows just below the current row, newest (highest) first: the "Undo rows…" choices. */
-export function undoChoices(rows: RowState[], total: number, limit = UNDO_CHOICES): number[] {
+export function undoChoices(rows: RowState[], total: number, limit = UNDO_CHOICES, floor = 0): number[] {
   const current = currentRowOf(rows, total);
-  return rows.filter((s) => s.done && s.row < current).map((s) => s.row).sort((a, b) => b - a).slice(0, limit);
+  // 084 fix round 1: `floor` = the last number of the newest reached measured section below the place (the view's
+  // undo_floor). Its rounds are never offered: Undo rows… and Ripped back stop at its end (its Undo Mark reached first).
+  return rows.filter((s) => s.done && s.row < current && s.row > floor).map((s) => s.row).sort((a, b) => b - a).slice(0, limit);
 }
 
 /** The quarter picker's words: none, ¼, ½, ¾ (knitting only; S1's quarter chip uses the same marks). */

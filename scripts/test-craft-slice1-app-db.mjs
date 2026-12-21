@@ -12,8 +12,10 @@ import { randomUUID } from "node:crypto";
 import ts from "typescript";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { spawn } from "node:child_process";
 import {
   url, anon, key, psql, sleep, test, finish, user, dropUsers, rpc, age, tapKey, pos, nexts, seedMittens, seedPiece, shown, sittings, numbersOf, doneIn, sitting,
+  snapshot, container, CHECK,
 } from "./fixtures/craft/slice1.mjs";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = url;
@@ -46,6 +48,7 @@ const convertRoute = await soft("../src/app/api/craft/[projectId]/convert/route.
 const switchRoute = await soft("../src/app/api/craft/[projectId]/switch-back/route.ts");
 const raiseUndoRoute = await soft("../src/app/api/craft/[projectId]/raise-undo/route.ts");
 const breakRoute = await soft("../src/app/api/craft/[projectId]/break/route.ts");
+const frogRoute = await import("../src/app/api/craft/[projectId]/frog/route.ts");
 const { getCraftPace } = await import("../src/lib/craft/pace-service.ts");
 const { getProjectForecast } = await import("../src/lib/work-sessions/service.ts");
 const { ravelryProgress } = await import("../src/lib/ravelry/progress.ts");
@@ -67,6 +70,7 @@ const getView = async (who, projectId) => (await detailRoute.GET(req(who, "GET",
 // One project on the screen (the switcher needs the app router, which a static render doesn't have).
 const screen = (view) => renderToStaticMarkup(createElement(CraftScreen, { view: { ...view, projects: [] } }));
 const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+const card = (html) => html.match(/<section class="craft-pf"[^>]*>([\s\S]*?)<\/section>/)?.[0] ?? "";
 /** Convert through the route: the preview, then a commit of the chosen sections with their fingerprints. */
 async function convertRouted(who, projectId, segIds) {
   const preview = await post(convertRoute, who, projectId, "convert", { action: "preview" });
@@ -395,6 +399,308 @@ await test("S1B 13 break time through the route: 0–1440 minutes, else refused"
   const ok = await post(breakRoute, a, m.projectId, "break", { minutes: 45 });
   assert.equal(ok.status, 200, JSON.stringify(ok.body).slice(0, 300));
   assert.equal((await post(breakRoute, a, m.projectId, "break", { minutes: 2000 })).status, 400);
+});
+
+// ── Fix round 1 (on 1d90dd5's reviews): each test fails on 1d90dd5 and passes after the fix (guards marked as such) ─────
+const estimateOf = async (projectId) => (await getCraftPace(a.client, a.id, projectId)).projects[0].estimate;
+const fixTo = (projectId, partId, position, to) => post(rowRoute, a, projectId, "row", { part_id: partId, mode: "correct", client_key: tapKey(), position, to_row: to });
+/** The toast's Undo after a Next (CraftScreen sends exactly this: a correction back to the count before the tap). */
+const toastUndo = (projectId, partId, t) => post(rowRoute, a, projectId, "row", { part_id: partId, mode: "correct", to_row: t.body.result.previous_position.done, client_key: tapKey(),
+  position: { section_key: t.body.result.position.section_key, done: t.body.result.position.done } });
+async function tapsRouted(projectId, partId, n) {
+  for (let i = 0; i < n; i += 1) {
+    const r = await tap(a, projectId, partId, (await getView(a, projectId)).place);
+    assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300));
+    assert.equal(r.body.result.status, "ok", JSON.stringify(r.body.result).slice(0, 300));
+    age(projectId);
+  }
+}
+/** Another screen's write held open in its own transaction for `ms`, as a slow phone would hold a tick (resolves at commit). */
+function hold(sql, ms) {
+  return new Promise((done, fail) => {
+    const p = spawn("docker", ["exec", "-i", container, "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q"], { stdio: ["pipe", "ignore", "pipe"] });
+    let err = "";
+    p.stderr.on("data", (d) => { err += d; });
+    p.on("close", (code) => (code === 0 ? done() : fail(new Error(err))));
+    p.stdin.end(`BEGIN;\n${sql}\nSELECT pg_sleep(${ms / 1000});\nCOMMIT;\n`);
+  });
+}
+const partsText = (v, est) => text(renderToStaticMarkup(createElement(Sheets.PartsList, { view: v, estimate: est, busy: null, onPick: () => {}, onChangeTotal: () => {} })));
+
+// Fable's F1–F6 (her repro, copied here so the suite holds them).
+await test("S1R1 F1 (A5) Next, the toast's Undo, Mark reached: the reached Hand holds no round still to knit (Pace, Parts, the task)", async () => {
+  const m = seedMittens(a.id);
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  const t = await tap(a, m.projectId, m.m1, (await getView(a, m.projectId)).place); age(m.projectId);
+  const u = await toastUndo(m.projectId, m.m1, t); age(m.projectId);
+  assert.equal(u.body.view.active_part.measure.repeats, 15);
+  const r = await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
+  assert.equal(r.body.result.message, "Hand reached at 15 repeats");
+  await tapsRouted(m.projectId, m.m1, 6);
+  const v = await getView(a, m.projectId);
+  const p1 = v.parts.find((x) => x.id === m.m1);
+  const est = await estimateOf(m.projectId);
+  assert.equal(p1.finished, true, "Mitten 1 is finished");
+  assert.equal(est.rows_left, 27 + 26, "Pace counts no round of the finished Mitten 1");
+  assert.ok(!/Mitten 1 Finished[^M]*\d+ rounds? left/.test(partsText(v, est)), "Parts does not say Finished and rounds left for one piece");
+  assert.equal(psql(`SELECT count(*) FROM task_checklist_items WHERE task_id='${m.tasks.hand}' AND NOT is_done AND craft_row IS NOT NULL;`), "0", "no round left unticked on the Hand task");
+});
+
+await test("S1R1 F2 (A5) Fix count 15 → 20 → 15, then Mark reached: no ghost rounds (Pace: Top 6 + 27 + 26)", async () => {
+  const m = seedMittens(a.id);
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  let r = await fixTo(m.projectId, m.m1, (await getView(a, m.projectId)).place, 20); age(m.projectId);
+  r = await fixTo(m.projectId, m.m1, r.body.view.place, 15); age(m.projectId);
+  await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
+  assert.equal((await estimateOf(m.projectId)).rows_left, 6 + 27 + 26);
+});
+
+await test("S1R1 F3 (A6) after Mark reached, Undo rounds… offers no round of the reached Hand and the route refuses one, changing nothing", async () => {
+  const m = seedMittens(a.id);
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
+  const v = await getView(a, m.projectId);
+  assert.equal(v.active_part.row_label, "Top decreases · Round 1 of 6");
+  const sheet = text(renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view: v, part: v.active_part, send: async () => ({ ok: true }) })));
+  const before = snapshot(m.projectId);
+  const lastHand = Number(psql(`SELECT max(i.craft_row) FROM task_checklist_items i WHERE i.task_id='${m.tasks.hand}' AND i.is_done;`));
+  const u = await post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "undo", expected_row: v.active_part.current_row, to_row: lastHand });
+  assert.equal(doneIn(m.m1, m.segs.hand), 15, "the reached Hand keeps its 15 rounds");
+  assert.ok(!/Go back to Hand/.test(sheet), "the sheet offers no round of the reached Hand");
+  assert.match(sheet, /Hand was marked reached, so its rounds aren(?:'|&#x27;)t offered here\. To change them, use Undo Mark reached… in the ⋯ menu first\./);
+  assert.equal(snapshot(m.projectId), before, "nothing changed");
+  assert.equal(u.status, 409);
+  assert.equal(u.body.reason, "reached");
+  assert.match(u.body.error, /^Not changed: Hand was marked reached\. Use Undo Mark reached… in the ⋯ menu first to change its rounds\. Nothing was changed\.$/);
+});
+
+await test("S1R1 F4 (A6) after Mark reached, Ripped back from Top decreases into the Hand is refused; the Hand keeps 15", async () => {
+  const m = seedMittens(a.id);
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
+  await tapsRouted(m.projectId, m.m1, 2);
+  const v = await getView(a, m.projectId);
+  const cur = v.active_part.current_row;
+  const lastHand = Number(psql(`SELECT max(i.craft_row) FROM task_checklist_items i WHERE i.task_id='${m.tasks.hand}' AND i.is_done;`));
+  const before = snapshot(m.projectId), sit = sittings(m.projectId);
+  const frog = await post(frogRoute, a, m.projectId, "frog", { part_id: m.m1, expected_row: cur, from_row: lastHand - 1, to_row: cur - 1, idempotency_key: randomUUID() });
+  assert.equal(doneIn(m.m1, m.segs.hand), 15, "the reached Hand keeps its 15 rounds");
+  assert.equal(frog.status, 409);
+  assert.match(frog.body.error, /^Not saved: Hand was marked reached\. Use Undo Mark reached… in the ⋯ menu first to rip back into it\. Nothing was changed\.$/);
+  assert.equal(snapshot(m.projectId), before);
+  assert.equal(sittings(m.projectId), sit);
+  // Inside Top decreases alone it still rips.
+  const ok = await post(frogRoute, a, m.projectId, "frog", { part_id: m.m1, expected_row: cur, from_row: cur - 2, to_row: cur - 1, idempotency_key: randomUUID() });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body).slice(0, 300));
+  assert.equal(ok.body.result.status, "ok");
+  assert.equal(doneIn(m.m1, m.segs.hand), 15);
+});
+
+await test("S1R1 F5 (A3) Pace is unchanged by Convert of Mitten 2's Hand with nothing knitted in it (rows, minutes, the forecast line)", async () => {
+  const m = seedMittens(a.id);
+  sitting(a.id, m.projectId, m.m1, Array.from({ length: 10 }, (_, i) => m.items[`m1:${i + 1}`]), { minutes: 100, fromRow: 0, toRow: 10 });
+  sitting(a.id, m.projectId, m.m1, m.handRows.slice(0, 10), { minutes: 30, fromRow: 27, toRow: 37 });
+  const before = { est: await estimateOf(m.projectId), fc: await getProjectForecast(a.client, a.id, m.projectId) };
+  await convertRouted(a, m.projectId, [m.segs.hand2]);
+  const after = { est: await estimateOf(m.projectId), fc: await getProjectForecast(a.client, a.id, m.projectId) };
+  assert.equal(after.est.rows_left, before.est.rows_left);
+  assert.equal(after.est.work_left_exact, before.est.work_left_exact, "minutes left unchanged");
+  assert.equal(after.fc.line, before.fc.line, "the forecast line unchanged");
+  // Convert reads the first stitch count and the stitch type before the rows go.
+  assert.equal(psql(`SELECT start_stitches || '|' || (SELECT stitch_type FROM craft_repeat_lines WHERE segment_id='${m.segs.hand2}' AND line=1) FROM craft_segments WHERE id='${m.segs.hand2}';`), "36|stockinette");
+});
+
+await test("S1R1 F6 (A7) Next, Undo, Next inside 3 seconds counts the third tap (a listed section)", async () => {
+  const m = seedMittens(a.id);
+  const v = await getView(a, m.projectId);
+  const t = await tap(a, m.projectId, m.m1, v.place);
+  const u = await toastUndo(m.projectId, m.m1, t);
+  const again = await tap(a, m.projectId, m.m1, u.body.view.place);
+  assert.equal(again.body.ignored, undefined, "the third tap is a real round");
+  assert.equal(again.body.view.active_part.row_label, t.body.view.active_part.row_label);
+});
+
+await test("S1R1 A7 guard: a real double tap (a second screen with the fresh place, a new key) inside 3 seconds is still counted once", async () => {
+  const m = seedMittens(a.id);
+  const t = await tap(a, m.projectId, m.m1, (await getView(a, m.projectId)).place);
+  const twice = await tap(a, m.projectId, m.m1, t.body.view.place);
+  assert.equal(twice.body.ignored, "too_soon");
+  assert.equal(twice.body.view.active_part.row_label, t.body.view.active_part.row_label);
+  // Converted (measured) too: Next saves a round, Undo takes it back, Next counts again; a double tap still once.
+  const c = seedMittens(a.id);
+  await convertRouted(a, c.projectId, [c.segs.hand]);
+  const t1 = await tap(a, c.projectId, c.m1, (await getView(a, c.projectId)).place);
+  const u1 = await toastUndo(c.projectId, c.m1, t1);
+  const t2 = await tap(a, c.projectId, c.m1, u1.body.view.place);
+  assert.equal(t2.body.ignored, undefined);
+  assert.equal(t2.body.view.active_part.measure.repeats, 16);
+  const t3 = await tap(a, c.projectId, c.m1, t2.body.view.place);
+  assert.equal(t3.body.ignored, "too_soon");
+  assert.equal(t3.body.view.active_part.measure.repeats, 16);
+});
+
+await test("S1R1 A1 Undo Switch back locks the listed rounds before checking: one ticked on another screen while it waits refuses the whole Undo", async () => {
+  const m = seedMittens(a.id);
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  const pv = await post(switchRoute, a, m.projectId, "switch-back", { action: "preview" });
+  const c = await post(switchRoute, a, m.projectId, "switch-back", { action: "commit", fingerprint: pv.body.result.fingerprint });
+  assert.equal(c.status, 200, JSON.stringify(c.body).slice(0, 300));
+  const changeId = c.body.view.counter_undo.switch_back.id;
+  const first = psql(`SELECT details->'inserted'->>0 FROM craft_counter_changes WHERE id='${changeId}';`);
+  const held = hold(`UPDATE task_checklist_items SET is_done = true WHERE id = '${first}';`, 1500);
+  await sleep(400);
+  const u = await post(switchRoute, a, m.projectId, "switch-back", { action: "undo", change_id: changeId });
+  await held;
+  assert.equal(psql(`SELECT count(*) || '|' || bool_and(is_done) FROM task_checklist_items WHERE id='${first}';`), "1|true", "the round ticked on the other screen is still there, ticked");
+  assert.equal(u.status, 409, JSON.stringify(u.body).slice(0, 300));
+  assert.equal(u.body.reason, "rows_touched");
+  assert.equal(psql(`SELECT count(*) FROM jsonb_array_elements_text((SELECT details->'inserted' FROM craft_counter_changes WHERE id='${changeId}')) x JOIN task_checklist_items i ON i.id = x::uuid;`), "6", "no listed round went");
+  assert.equal(psql(`SELECT undone_at IS NULL FROM craft_counter_changes WHERE id='${changeId}';`), "t");
+});
+
+await test("S1R1 A2 Switch back refuses an old preview after the section's count was fixed on another screen (ticks are in the fingerprint)", async () => {
+  const m = seedMittens(a.id);
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  const pv = await post(switchRoute, a, m.projectId, "switch-back", { action: "preview" });
+  const r = await fixTo(m.projectId, m.m1, (await getView(a, m.projectId)).place, 13);
+  assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300));
+  const before = snapshot(m.projectId);
+  const c = await post(switchRoute, a, m.projectId, "switch-back", { action: "commit", fingerprint: pv.body.result.fingerprint });
+  assert.equal(c.status, 409, JSON.stringify(c.body).slice(0, 300));
+  assert.match(c.body.error, /^Not switched back: a section changed since the preview\. Nothing was changed; check the new preview\.$/);
+  assert.equal(snapshot(m.projectId), before);
+  // The new preview names the rounds really knitted.
+  const again = await post(switchRoute, a, m.projectId, "switch-back", { action: "preview" });
+  assert.match(again.body.result.sections[0].summary, /^Mitten 1 · Hand: 13 rounds knitted stay as they are\./);
+});
+
+await test("S1R1 A2 Switch back waits for a tick held on another screen, reads it, and refuses the old preview", async () => {
+  const m = seedMittens(a.id);
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  const pv = await post(switchRoute, a, m.projectId, "switch-back", { action: "preview" });
+  const held = hold(`UPDATE task_checklist_items SET is_done = false WHERE id = '${m.items["m1:42"]}';`, 1500);
+  await sleep(400);
+  const c = await post(switchRoute, a, m.projectId, "switch-back", { action: "commit", fingerprint: pv.body.result.fingerprint });
+  await held;
+  assert.equal(c.status, 409, JSON.stringify(c.body).slice(0, 300));
+  assert.equal(psql(`SELECT count(*) FROM craft_conversions WHERE project_id='${m.projectId}' AND switched_back_at IS NULL;`), "1", "still converted");
+});
+
+/** One piece whose only listed rounds are a Hand with nothing knitted, ending at its measuring step. */
+function unstartedHand() {
+  return seedPiece(a.id, { name: "Fake Hand", stitches: 36, sections: [
+    { name: "Hand", word: "round", rows: Array.from({ length: 8 }, (_, i) => `Rnd ${i + 1} · knit`), ticked: 0, check: CHECK }] });
+}
+for (const withNote of [true, false]) {
+  await test(`S1R1 A3 a converted Hand with nothing knitted keeps its piece, counter and Pace (${withNote ? "kept by a note" : "no note: 075's self-heal path"})`, async () => {
+    const p = unstartedHand();
+    if (withNote) psql(`INSERT INTO craft_notes (user_id, project_id, part_id, row, text) VALUES ('${a.id}','${p.projectId}','${p.part}',NULL,'Fake note');`);
+    const before = await estimateOf(p.projectId);
+    const fcBefore = await getProjectForecast(a.client, a.id, p.projectId);
+    await convertRouted(a, p.projectId, [p.segs.Hand]);
+    assert.equal(psql(`SELECT count(*) FROM craft_parts WHERE id='${p.part}';`), "1", "the piece stays");
+    const v = await getView(a, p.projectId);
+    assert.equal(v.active_part?.id, p.part, "the piece is on the screen");
+    assert.equal(v.active_part.row_label, "Hand · Repeats completed 0");
+    assert.equal(v.hidden_parts, 0);
+    assert.match(text(screen(v)), /Repeats completed 0/);
+    const after = await estimateOf(p.projectId);
+    assert.equal(after.rows_left, before.rows_left, "rows left unchanged");
+    assert.equal(after.work_left_exact, before.work_left_exact, "minutes left unchanged");
+    assert.equal((await getProjectForecast(a.client, a.id, p.projectId)).line, fcBefore.line, "the forecast line unchanged");
+    const t = await tap(a, p.projectId, p.part, v.place);
+    assert.equal(t.status, 200, JSON.stringify(t.body).slice(0, 300));
+    assert.equal(t.body.view.active_part.measure.repeats, 1, "Next counts the first round");
+  });
+}
+
+await test("S1R1 A4 a sock in rounds with a heel flap in rows: the heel says Row (counter, Row done, Fix count, the list, Bands)", async () => {
+  const p = seedPiece(a.id, { name: "Fake Sock", stitches: 64, sections: [
+    { name: "Leg", word: "round", rows: Array.from({ length: 4 }, (_, i) => `Rnd ${i + 1} · k2, p2`), ticked: 4 },
+    { name: "Heel flap", word: "row", rows: Array.from({ length: 4 }, (_, i) => `Row ${i + 1} · sl1, knit to end`), ticked: 1 },
+    { name: "Foot", word: "round", rows: Array.from({ length: 3 }, (_, i) => `Rnd ${i + 1} · knit`), ticked: 0 }] });
+  psql(`UPDATE craft_segments SET row_word = 'row', flat = true WHERE id = '${p.segs["Heel flap"]}';`);
+  const v = await getView(a, p.projectId);
+  assert.equal(v.active_part.row_word, "row");
+  assert.equal(v.active_part.part_row_word, "round");
+  assert.equal(v.active_part.row_label, "Heel flap · Row 2 of 4");
+  const html = screen(v);
+  assert.match(text(html), /✓ Row done/);
+  assert.match(text(card(html)), /Now · row 2 of 4/);
+  assert.match(text(html), /Leg rounds 1–4/);
+  assert.match(text(html), /Heel flap rows 1–4/);
+  assert.equal(v.projects.find((x) => x.id === p.projectId)?.progress, "row 2 of 4");
+  const fix = text(renderToStaticMarkup(createElement(Sheets.FixCountSheet, { open: true, onClose: () => {}, view: v, part: v.active_part, send: async () => ({ ok: true }) })));
+  assert.match(fix, /rows/);
+  assert.doesNotMatch(fix, /rounds/);
+  const past = await fixTo(p.projectId, p.part, v.place, 9);
+  assert.equal(past.status, 409);
+  assert.equal(past.body.error, "Not saved: this section has 4 rows. Fix count stays inside the section.");
+  // Back on the leg's last round, the heel's first row is "Row 1" in the upcoming list, under its section's name.
+  await fixTo(p.projectId, p.part, v.place, 0);
+  psql(`UPDATE task_checklist_items SET is_done = false WHERE id = '${p.items["Leg:4"]}';`);
+  const leg = await getView(a, p.projectId);
+  assert.equal(leg.active_part.row_word, "round");
+  assert.match(card(screen(leg)), /<b class="craft-then-sec">Heel flap<\/b><span>row 1<\/span>/);
+});
+
+await test("S1R1 A5 Undo Mark reached puts the taken rounds back exactly; one in a sitting refuses Mark reached, changing nothing", async () => {
+  const m = seedMittens(a.id);
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  const t = await tap(a, m.projectId, m.m1, (await getView(a, m.projectId)).place); age(m.projectId);
+  await toastUndo(m.projectId, m.m1, t); age(m.projectId);
+  const before = snapshot(m.projectId, "i.craft_row IS NOT NULL");
+  const r = await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
+  assert.equal(r.status, 200);
+  assert.notEqual(snapshot(m.projectId, "i.craft_row IS NOT NULL"), before, "the unticked round went");
+  const u = await post(reachedRoute, a, m.projectId, "reached", { action: "undo", change_id: r.body.view.counter_undo.mark_reached.id });
+  assert.equal(u.status, 200, JSON.stringify(u.body).slice(0, 300));
+  assert.equal(snapshot(m.projectId, "i.craft_row IS NOT NULL"), before, "back exactly (ids, words, numbers, order)");
+  assert.equal(u.body.view.active_part.measure.repeats, 15);
+  // The same unticked round partway in a saved sitting: Mark reached is refused, nothing changes.
+  const ghost = psql(`SELECT id FROM task_checklist_items WHERE task_id='${m.tasks.hand}' AND NOT is_done AND craft_row IS NOT NULL;`);
+  psql(`INSERT INTO work_sessions (id, user_id, project_id, session_date, started_at, ended_at, minutes, source) VALUES ('${randomUUID()}','${a.id}','${m.projectId}','2026-12-10','2026-12-10T21:00:00Z','2026-12-10T22:00:00Z',20,'manual');`);
+  psql(`INSERT INTO work_session_items (session_id, checklist_item_id, user_id, in_progress) SELECT id, '${ghost}', '${a.id}', true FROM work_sessions WHERE project_id='${m.projectId}' LIMIT 1;`);
+  const all = snapshot(m.projectId), sit = sittings(m.projectId);
+  const refused = await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
+  assert.equal(refused.status, 409, JSON.stringify(refused.body).slice(0, 300));
+  assert.equal(refused.body.error, "Not marked: Hand Round 16 isn't ticked but is in a saved sitting. Tick it with Round done, or take it out of that sitting, then Mark reached. Nothing was changed.");
+  assert.equal(snapshot(m.projectId), all);
+  assert.equal(sittings(m.projectId), sit);
+  assert.equal(psql(`SELECT reached_at IS NULL FROM craft_segments WHERE id='${m.segs.hand}';`), "t");
+});
+
+await test("S1R1 A6 the old part-wide Fix count (mode fix) back into a reached Hand is refused too", async () => {
+  const m = seedMittens(a.id);
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
+  const v = await getView(a, m.projectId);
+  const before = snapshot(m.projectId);
+  const r = await post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "fix", expected_row: v.active_part.current_row, to_row: 30 });
+  assert.equal(r.status, 409, JSON.stringify(r.body).slice(0, 300));
+  assert.equal(snapshot(m.projectId), before);
+  assert.equal(doneIn(m.m1, m.segs.hand), 15);
+});
+
+await test("S1R1 A8 a note Convert moved shows under its section, goes back to its round on Switch back, and off it again on Undo", async () => {
+  const m = seedMittens(a.id);
+  const note = randomUUID();
+  psql(`INSERT INTO craft_notes (id, user_id, project_id, part_id, row, text) VALUES ('${note}','${a.id}','${m.projectId}','${m.m1}',45,'Fake: try the thumb on round 18');`);
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  assert.equal(psql(`SELECT coalesce(row::text, 'null') FROM craft_notes WHERE id='${note}';`), "null");
+  const v = await getView(a, m.projectId);
+  assert.deepEqual(v.notes.filter((n) => n.id === note).map((n) => [n.section, n.section_n]), [["Hand", 18]]);
+  assert.match(text(screen(v)), /Hand · Round 18 · \d{4}-\d{2}-\d{2} Fake: try the thumb on round 18/);
+  const pv = await post(switchRoute, a, m.projectId, "switch-back", { action: "preview" });
+  const c = await post(switchRoute, a, m.projectId, "switch-back", { action: "commit", fingerprint: pv.body.result.fingerprint });
+  assert.equal(c.status, 200, JSON.stringify(c.body).slice(0, 300));
+  const back = psql(`SELECT n.row = i.craft_row FROM craft_notes n JOIN craft_counter_rows('${a.id}', '${m.m1}') i ON i.section_key = 's:${m.segs.hand}' AND i.n = 18 WHERE n.id = '${note}';`);
+  assert.equal(back, "t", "the note is on the listed Round 18 again");
+  assert.match(text(screen(c.body.view)), /Round \d+ · \d{4}-\d{2}-\d{2} Fake: try the thumb on round 18/);
+  const u = await post(switchRoute, a, m.projectId, "switch-back", { action: "undo", change_id: c.body.view.counter_undo.switch_back.id });
+  assert.equal(u.status, 200, JSON.stringify(u.body).slice(0, 300));
+  assert.equal(psql(`SELECT coalesce(row::text, 'null') FROM craft_notes WHERE id='${note}';`), "null");
+  assert.match(text(screen(u.body.view)), /Hand · Round 18 · /);
 });
 
 await dropUsers();

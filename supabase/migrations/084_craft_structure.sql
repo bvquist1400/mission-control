@@ -957,9 +957,12 @@ BEGIN
     END IF;
     RETURN jsonb_build_object('status', 'stale', 'part_id', p_part_id, 'current_row', v_cur, 'position', v_pos);
   END IF;
-  -- The 3-second guard: no real round takes 3 seconds.
+  -- The 3-second guard: no real round takes 3 seconds. Fix round 1 (Fable P3-1): only while that Next still stands,
+  -- every row it ticked still ticked; a correction that took it back (the toast's Undo, Fix count) makes the next tap
+  -- a real round again (Next, Undo, Next counts), while a true double tap is still counted once.
   IF p_mode = 'next' AND EXISTS (SELECT 1 FROM craft_counter_changes c WHERE c.user_id = p_user_id AND c.part_id = p_part_id AND c.kind = 'next'
-       AND c.undone_at IS NULL AND c.section_key = v_pos->>'section_key' AND c.created_at > clock_timestamp() - interval '3 seconds') THEN
+       AND c.undone_at IS NULL AND c.section_key = v_pos->>'section_key' AND c.created_at > clock_timestamp() - interval '3 seconds'
+       AND (c.ticked_ids IS NULL OR (SELECT count(*) FROM task_checklist_items i WHERE i.id = ANY (c.ticked_ids) AND i.is_done) = cardinality(c.ticked_ids))) THEN
     RETURN jsonb_build_object('status', 'ignored', 'reason', 'too_soon', 'part_id', p_part_id, 'current_row', v_cur, 'position', v_pos);
   END IF;
   IF v_pos->>'segment_id' IS NOT NULL THEN
@@ -1086,6 +1089,8 @@ DECLARE
   v_pos JSONB;
   v_res JSONB;
   v_ids UUID[];
+  v_cur INTEGER;
+  v_name TEXT;
 BEGIN
   PERFORM work_sessions_assert_caller(p_user_id);
   IF p_mode IN ('next', 'correct') THEN
@@ -1104,6 +1109,23 @@ BEGIN
       RETURN craft_count(p_user_id, p_part_id, 'next', 'done:' || gen_random_uuid()::text, NULL, NULL) || jsonb_build_object('mode', 'done');
     END IF;
   END IF;
+  -- Fix round 1 (Fable P2-2): Undo rows…, the toast's Undo and the old part-wide Fix count never untick a round of a
+  -- reached measured section (074 would untick every ticked row from p_to_row up to the current row). Refused whole,
+  -- under the piece's lock; its Undo Mark reached opens the section again first.
+  IF p_mode IN ('undo', 'undo_one', 'fix') AND p_part_id IS NOT NULL AND p_to_row IS NOT NULL THEN
+    v_part := craft_part_lock(p_user_id, p_part_id);
+    v_cur := craft_current_row(p_user_id, p_part_id, v_part.total_rows);
+    SELECT s.name INTO v_name FROM craft_segments s
+      WHERE s.part_id = p_part_id AND s.user_id = p_user_id AND s.kind = 'measured' AND s.reached_at IS NOT NULL
+        AND EXISTS (SELECT 1 FROM task_checklist_items i WHERE i.craft_part_id = p_part_id AND i.user_id = p_user_id AND i.is_done
+                    AND i.craft_row BETWEEN s.from_row AND s.to_row AND i.craft_row >= p_to_row AND i.craft_row < v_cur)
+      ORDER BY s.from_row DESC LIMIT 1;
+    IF FOUND THEN
+      RETURN jsonb_build_object('status', 'refused', 'reason', 'reached', 'part_id', p_part_id, 'current_row', v_cur, 'section_name', v_name,
+        'message', 'Not changed: ' || v_name || ' was marked reached. Use Undo Mark reached… in the ⋯ menu first to change its '
+          || CASE WHEN v_part.row_word = 'round' THEN 'rounds' ELSE 'rows' END || '. Nothing was changed.');
+    END IF;
+  END IF;
   v_res := craft_rows_074(p_user_id, p_part_id, p_expected_row, p_to_row, p_mode, p_segment_id);
   IF p_mode = 'fix' AND v_res->>'status' = 'ok' AND jsonb_array_length(COALESCE(v_res->'ticked', '[]'::jsonb)) > 0 THEN
     SELECT * INTO v_part FROM craft_parts WHERE id = p_part_id;
@@ -1117,6 +1139,65 @@ END;
 $$;
 REVOKE ALL ON FUNCTION craft_rows(UUID, UUID, INTEGER, INTEGER, TEXT, UUID, TEXT, JSONB) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION craft_rows(UUID, UUID, INTEGER, INTEGER, TEXT, UUID, TEXT, JSONB) TO authenticated, service_role;
+
+-- Fix round 1 (Fable P2-2): "Ripped back" never pulls out a round of a reached measured section. 074's craft_frog is
+-- kept as it was under the name craft_frog_074 (renamed, never edited; the rollback renames it back); craft_frog (the
+-- same eight arguments) takes 074's locks in 074's order (the sittings linking the piece's rows from p_from_row, then
+-- every task of the project in id order, the craft project, its pieces in id order), refuses when p_from_row–p_to_row
+-- touches a reached measured section (a key already used still answers 'duplicate'), and otherwise hands over to 074.
+DO $$
+BEGIN
+  IF to_regprocedure('public.craft_frog_074(uuid,uuid,integer,integer,integer,text,uuid[],text)') IS NULL THEN
+    ALTER FUNCTION craft_frog(UUID, UUID, INTEGER, INTEGER, INTEGER, TEXT, UUID[], TEXT) RENAME TO craft_frog_074;
+  ELSE
+    DROP FUNCTION IF EXISTS craft_frog(UUID, UUID, INTEGER, INTEGER, INTEGER, TEXT, UUID[], TEXT);
+  END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION craft_frog_074(UUID, UUID, INTEGER, INTEGER, INTEGER, TEXT, UUID[], TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION craft_frog_074(UUID, UUID, INTEGER, INTEGER, INTEGER, TEXT, UUID[], TEXT) TO authenticated, service_role;
+
+CREATE FUNCTION craft_frog(p_user_id UUID, p_part_id UUID, p_expected_row INTEGER, p_from_row INTEGER, p_to_row INTEGER,
+  p_note TEXT, p_exclude_session_ids UUID[], p_idempotency_key TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path = public
+SET lock_timeout = '5s'
+AS $$
+DECLARE
+  v_part craft_parts%ROWTYPE;
+  v_sessions UUID[];
+  v_tasks UUID[];
+  v_name TEXT;
+BEGIN
+  PERFORM work_sessions_assert_caller(p_user_id);
+  IF p_part_id IS NOT NULL AND p_from_row IS NOT NULL AND p_to_row IS NOT NULL AND p_to_row >= p_from_row THEN
+    SELECT * INTO v_part FROM craft_parts WHERE id = p_part_id AND user_id = p_user_id;
+    IF FOUND THEN
+      SELECT COALESCE(array_agg(DISTINCT w.session_id), '{}') INTO v_sessions FROM work_session_items w
+        JOIN task_checklist_items i ON i.id = w.checklist_item_id
+        WHERE i.craft_part_id = p_part_id AND i.user_id = p_user_id AND w.user_id = p_user_id AND i.craft_row >= p_from_row;
+      PERFORM 1 FROM work_sessions WHERE id = ANY (v_sessions) AND user_id = p_user_id ORDER BY id FOR UPDATE;
+      SELECT COALESCE(array_agg(id), '{}') INTO v_tasks FROM tasks WHERE project_id = v_part.project_id AND user_id = p_user_id;
+      PERFORM work_sessions_lock_tasks(p_user_id, v_tasks);
+      PERFORM 1 FROM craft_projects WHERE project_id = v_part.project_id AND user_id = p_user_id FOR NO KEY UPDATE;
+      PERFORM 1 FROM craft_parts WHERE project_id = v_part.project_id AND user_id = p_user_id ORDER BY id FOR UPDATE;
+      SELECT s.name INTO v_name FROM craft_segments s
+        WHERE s.part_id = p_part_id AND s.user_id = p_user_id AND s.kind = 'measured' AND s.reached_at IS NOT NULL
+          AND s.from_row <= p_to_row AND s.to_row >= p_from_row
+        ORDER BY s.from_row DESC LIMIT 1;
+      IF FOUND AND NOT EXISTS (SELECT 1 FROM craft_frogs f WHERE f.user_id = p_user_id AND f.idempotency_key = btrim(p_idempotency_key)) THEN
+        RETURN jsonb_build_object('status', 'refused', 'reason', 'reached', 'part_id', p_part_id, 'section_name', v_name,
+          'current_row', craft_current_row(p_user_id, p_part_id, v_part.total_rows),
+          'message', 'Not saved: ' || v_name || ' was marked reached. Use Undo Mark reached… in the ⋯ menu first to rip back into it. Nothing was changed.');
+      END IF;
+    END IF;
+  END IF;
+  RETURN craft_frog_074(p_user_id, p_part_id, p_expected_row, p_from_row, p_to_row, p_note, p_exclude_session_ids, p_idempotency_key);
+END;
+$$;
+REVOKE ALL ON FUNCTION craft_frog(UUID, UUID, INTEGER, INTEGER, INTEGER, TEXT, UUID[], TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION craft_frog(UUID, UUID, INTEGER, INTEGER, INTEGER, TEXT, UUID[], TEXT) TO authenticated, service_role;
 
 
 -- ── 9. craft_set_total: raise only, section numbers, logged (083's, with follow-ups 1 and 2) ─────
@@ -1786,8 +1867,9 @@ BEGIN
 END;
 $$;
 
--- Mark reached (rule 3): the section is finished at the count knitted (rows saved in it), with the time; its measuring
--- step is ticked; nothing is counted, credited, erased, renumbered or relabelled. With shaping left and no p_confirm it
+-- Mark reached (rule 3): the section is finished at the count knitted (rows ticked in it), with the time; its measuring
+-- step is ticked; nothing is counted, credited, renumbered or relabelled. Fix round 1: its unticked rows (none still to
+-- knit once it is reached) are taken out and kept whole in the change for its Undo; one in a sitting refuses it. With shaping left and no p_confirm it
 -- changes nothing and answers needs_confirm ("One decrease remaining. Your sleeve has 42 stitches. The pattern
 -- finishes with 40."; Continue knitting = don't call again, Finish anyway = p_confirm true).
 CREATE OR REPLACE FUNCTION craft_mark_reached(p_user_id UUID, p_part_id UUID, p_segment_id UUID, p_confirm BOOLEAN DEFAULT false)
@@ -1806,6 +1888,10 @@ DECLARE
   v_change UUID;
   v_word TEXT;
   v_msg TEXT;
+  v_in_sitting INTEGER;
+  v_removed JSONB;
+  v_removed_ids UUID[];
+  v_count INTEGER;
 BEGIN
   PERFORM work_sessions_assert_caller(p_user_id);
   IF p_part_id IS NULL OR p_segment_id IS NULL THEN
@@ -1823,6 +1909,10 @@ BEGIN
     RETURN jsonb_build_object('status', 'refused', 'reason', 'already_reached', 'part_id', p_part_id, 'segment_id', p_segment_id,
       'reached_count', v_seg.reached_count);
   END IF;
+  -- Fix round 1 (Fable P2-1): the section's rows, by id (a held checklist edit is waited for and read again), so the
+  -- count and the rounds still to knit are read under lock.
+  PERFORM 1 FROM task_checklist_items i WHERE i.craft_part_id = p_part_id AND i.user_id = p_user_id
+    AND i.craft_row BETWEEN v_seg.from_row AND v_seg.to_row ORDER BY i.id FOR NO KEY UPDATE;
   v_facts := craft_section_facts(p_user_id, p_segment_id);
   v_done := (v_facts->>'done')::int;
   v_left := COALESCE((v_facts->'shaping'->>'remaining')::int, 0);
@@ -1839,6 +1929,31 @@ BEGIN
   END IF;
   SELECT i.id, i.text, i.is_done, i.completed_at INTO v_check FROM task_checklist_items i
     WHERE i.id = craft_measure_step(p_user_id, p_segment_id) AND i.user_id = p_user_id FOR UPDATE;
+  -- Fix round 1 (Fable P2-1): a reached section holds no round still to knit. Its unticked rows (a Next taken back by
+  -- the toast's Undo, Fix count down) go, kept whole in the change (as 083's "Reached it here" keeps its rows) so Undo
+  -- Mark reached puts them back exactly. One in a sitting (finished or partway) is never removed: refused whole.
+  SELECT i.craft_row INTO v_in_sitting FROM task_checklist_items i
+    WHERE i.craft_part_id = p_part_id AND i.user_id = p_user_id AND NOT i.is_done AND i.craft_row BETWEEN v_seg.from_row AND v_seg.to_row
+      AND (EXISTS (SELECT 1 FROM work_session_items w WHERE w.checklist_item_id = i.id)
+           OR EXISTS (SELECT 1 FROM craft_sitting_details d WHERE d.part_id = p_part_id AND d.user_id = p_user_id AND d.in_progress_row = i.craft_row))
+    ORDER BY i.craft_row LIMIT 1;
+  IF v_in_sitting IS NOT NULL THEN
+    SELECT r.n INTO v_in_sitting FROM craft_counter_rows(p_user_id, p_part_id) r WHERE r.craft_row = v_in_sitting;
+    v_word := CASE WHEN COALESCE(v_seg.row_word, v_part.row_word) = 'round' THEN 'Round' ELSE 'Row' END;
+    RETURN jsonb_build_object('status', 'refused', 'reason', 'in_sitting', 'part_id', p_part_id, 'segment_id', p_segment_id,
+      'message', 'Not marked: ' || v_seg.name || ' ' || v_word || ' ' || v_in_sitting || ' isn''t ticked but is in a saved sitting. '
+        || 'Tick it with ' || v_word || ' done, or take it out of that sitting, then Mark reached. Nothing was changed.');
+  END IF;
+  SELECT COALESCE(jsonb_agg(to_jsonb(i) ORDER BY i.craft_row), '[]'::jsonb), COALESCE(array_agg(i.id), '{}') INTO v_removed, v_removed_ids
+    FROM task_checklist_items i
+    WHERE i.craft_part_id = p_part_id AND i.user_id = p_user_id AND NOT i.is_done AND i.craft_row BETWEEN v_seg.from_row AND v_seg.to_row;
+  IF cardinality(v_removed_ids) > 0 THEN
+    DELETE FROM task_checklist_items WHERE id = ANY (v_removed_ids) AND user_id = p_user_id AND NOT is_done;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    IF v_count <> cardinality(v_removed_ids) THEN
+      RAISE EXCEPTION 'CRAFT_BUSY: the rows changed while saving; try again' USING ERRCODE = '40001';
+    END IF;
+  END IF;
   UPDATE craft_segments SET reached_at = clock_timestamp(), reached_count = v_done WHERE id = p_segment_id AND user_id = p_user_id;
   IF v_check.id IS NOT NULL AND NOT v_check.is_done THEN
     UPDATE task_checklist_items SET is_done = true WHERE id = v_check.id AND user_id = p_user_id;
@@ -1847,7 +1962,8 @@ BEGIN
     's:' || p_segment_id::text,
     jsonb_build_object('count', v_done, 'repeats', v_done / v_seg.repeat_rows, 'row_in_repeat', v_done % v_seg.repeat_rows,
       'check', CASE WHEN v_check.id IS NULL THEN NULL ELSE jsonb_build_object('id', v_check.id, 'text', v_check.text, 'was_done', v_check.is_done) END,
-      'shaping_left', v_left, 'confirmed', COALESCE(p_confirm, false)));
+      'shaping_left', v_left, 'confirmed', COALESCE(p_confirm, false),
+      'removed_rows', v_removed, 'from_row', v_seg.from_row, 'to_row', v_seg.to_row));
   RETURN jsonb_build_object('status', 'ok', 'part_id', p_part_id, 'segment_id', p_segment_id, 'change_id', v_change,
     'reached_count', v_done, 'repeats', v_done / v_seg.repeat_rows, 'rows', v_done % v_seg.repeat_rows,
     'message', v_seg.name || ' reached at ' || (v_done / v_seg.repeat_rows) || CASE WHEN v_done / v_seg.repeat_rows = 1 THEN ' repeat' ELSE ' repeats' END
@@ -1858,7 +1974,8 @@ $$;
 
 -- Undo of Mark reached: refused when it was undone, a later change on the piece is in effect, rounds were knitted
 -- outside the section since ("You've knitted 2 rounds of Top decreases since."), or its measuring step was edited or
--- unticked. Else the section is open again at its count and the step is unticked (when Mark reached ticked it).
+-- unticked. Else the section is open again at its count, the rounds Mark reached took out are back exactly, and the
+-- step is unticked (when Mark reached ticked it).
 CREATE OR REPLACE FUNCTION craft_unreach(p_user_id UUID, p_change_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -1871,6 +1988,8 @@ DECLARE
   v_knit INTEGER;
   v_where TEXT;
   v_check RECORD;
+  v_rows JSONB;
+  v_seg craft_segments%ROWTYPE;
 BEGIN
   PERFORM work_sessions_assert_caller(p_user_id);
   SELECT * INTO v_ch FROM craft_counter_changes WHERE id = p_change_id AND user_id = p_user_id AND kind = 'mark_reached';
@@ -1898,6 +2017,22 @@ BEGIN
       'message', 'You''ve knitted ' || v_knit || ' ' || CASE WHEN v_part.row_word = 'round' THEN 'round' ELSE 'row' END || CASE WHEN v_knit = 1 THEN '' ELSE 's' END
         || ' of ' || v_where || ' since. Undo those first.');
   END IF;
+  -- Fix round 1 (Fable P2-1): the rounds Mark reached took away come back exactly (same ids, words, numbers, order),
+  -- or nothing changes: refused when the section moved, a task is gone, or a number or id is in use again.
+  v_rows := COALESCE(v_ch.details->'removed_rows', '[]'::jsonb);
+  IF jsonb_array_length(v_rows) > 0 THEN
+    SELECT * INTO v_seg FROM craft_segments WHERE id = v_ch.segment_id AND user_id = p_user_id FOR UPDATE;
+    IF NOT FOUND OR v_seg.from_row IS DISTINCT FROM (v_ch.details->>'from_row')::int OR v_seg.to_row IS DISTINCT FROM (v_ch.details->>'to_row')::int THEN
+      RETURN jsonb_build_object('status', 'refused', 'reason', 'changed_since', 'change_id', p_change_id, 'part_id', v_ch.part_id);
+    END IF;
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) x WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = (x->>'task_id')::uuid AND t.user_id = p_user_id)) THEN
+      RETURN jsonb_build_object('status', 'refused', 'reason', 'task_gone', 'change_id', p_change_id, 'part_id', v_ch.part_id);
+    END IF;
+    IF EXISTS (SELECT 1 FROM task_checklist_items i WHERE i.user_id = p_user_id AND (i.id IN (SELECT (x->>'id')::uuid FROM jsonb_array_elements(v_rows) x)
+                 OR (i.craft_part_id = v_ch.part_id AND i.craft_row IN (SELECT (x->>'craft_row')::int FROM jsonb_array_elements(v_rows) x)))) THEN
+      RETURN jsonb_build_object('status', 'refused', 'reason', 'number_in_use', 'change_id', p_change_id, 'part_id', v_ch.part_id);
+    END IF;
+  END IF;
   IF v_ch.details->'check' IS NOT NULL AND jsonb_typeof(v_ch.details->'check') = 'object' THEN
     SELECT i.text, i.is_done INTO v_check FROM task_checklist_items i WHERE i.id = (v_ch.details->'check'->>'id')::uuid AND i.user_id = p_user_id FOR UPDATE;
     IF NOT FOUND OR v_check.text IS DISTINCT FROM v_ch.details->'check'->>'text' OR NOT v_check.is_done THEN
@@ -1906,6 +2041,10 @@ BEGIN
     IF NOT COALESCE((v_ch.details->'check'->>'was_done')::boolean, false) THEN
       UPDATE task_checklist_items SET is_done = false WHERE id = (v_ch.details->'check'->>'id')::uuid AND user_id = p_user_id;
     END IF;
+  END IF;
+  -- While the section is still marked reached (so 084's "(est.)" guard lets a kept "(est.)" round back in).
+  IF jsonb_array_length(v_rows) > 0 THEN
+    INSERT INTO task_checklist_items SELECT * FROM jsonb_populate_recordset(NULL::task_checklist_items, v_rows);
   END IF;
   UPDATE craft_segments SET reached_at = NULL, reached_count = NULL WHERE id = v_ch.segment_id AND user_id = p_user_id;
   PERFORM set_config('craft.counter_write', 'on', true);
@@ -2172,12 +2311,10 @@ BEGIN
     v_ids := ARRAY(SELECT (x->>'id')::uuid FROM jsonb_array_elements(v_e->'removed') x);
     SELECT COALESCE(jsonb_agg(to_jsonb(i) ORDER BY i.craft_row), '[]'::jsonb) INTO v_removed FROM task_checklist_items i
       WHERE i.id = ANY (v_ids) AND i.user_id = p_user_id AND NOT i.is_done;
-    DELETE FROM task_checklist_items WHERE id = ANY (v_ids) AND user_id = p_user_id AND craft_part_id = v_part.id AND NOT is_done;
-    GET DIAGNOSTICS v_count = ROW_COUNT;
-    IF v_count <> cardinality(v_ids) THEN
-      RAISE EXCEPTION 'CRAFT_BUSY: the rows changed while saving; try again' USING ERRCODE = '40001';
-    END IF;
-    SELECT COALESCE(jsonb_agg(jsonb_build_object('id', c.id, 'row', c.row) ORDER BY c.id), '[]'::jsonb) INTO v_notes FROM craft_notes c
+    -- Fix round 1 (A8): each moved note keeps its round's number in the section (n), so Switch back puts it back there.
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('id', c.id, 'row', c.row,
+        'n', (SELECT (x->>'n')::int FROM jsonb_array_elements(v_e->'removed') x WHERE (x->>'row')::int = c.row LIMIT 1)) ORDER BY c.id), '[]'::jsonb)
+      INTO v_notes FROM craft_notes c
       WHERE c.part_id = v_part.id AND c.user_id = p_user_id AND c.row IN (SELECT (x->>'craft_row')::int FROM jsonb_array_elements(v_removed) x);
     UPDATE craft_notes SET row = NULL WHERE id IN (SELECT (n->>'id')::uuid FROM jsonb_array_elements(v_notes) n) AND user_id = p_user_id;
     v_target := v_seg.id;
@@ -2202,6 +2339,14 @@ BEGIN
     SELECT p_user_id, v_target, 1, left(COALESCE(NULLIF(v_e->>'words', ''), initcap(COALESCE(v_seg.row_word, v_part.row_word))), 500),
       (SELECT i.work_type FROM task_checklist_items i WHERE i.id = (v_e->'rows'->(jsonb_array_length(v_e->'rows') - 1)->>'id')::uuid
         AND i.work_type ~ '^[a-z0-9][a-z0-9-]{0,39}$'), 0;
+    -- Fix round 1 (Codex P2-2, Fable P2-3): the rows go only now, after the section is measured and its first stitch
+    -- count and stitch type were read from them (a section with nothing knitted keeps them too), so a piece left with
+    -- no saved row stays (craft_part_keeps: an open measured section) with its counter and Pace.
+    DELETE FROM task_checklist_items WHERE id = ANY (v_ids) AND user_id = p_user_id AND craft_part_id = v_part.id AND NOT is_done;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    IF v_count <> cardinality(v_ids) THEN
+      RAISE EXCEPTION 'CRAFT_BUSY: the rows changed while saving; try again' USING ERRCODE = '40001';
+    END IF;
     -- A 'label' piece: each section's numbers become stored pattern numbers (start = its first craft_row).
     v_numbering := '[]'::jsonb;
     IF v_part.row_numbering = 'label' THEN
@@ -2263,6 +2408,7 @@ DECLARE
   v_add JSONB;
   v_k INTEGER;
   v_fp TEXT;
+  v_ticked INTEGER;
 BEGIN
   PERFORM 1 FROM craft_projects WHERE project_id = p_project_id AND user_id = p_user_id;
   IF NOT FOUND THEN
@@ -2273,7 +2419,8 @@ BEGIN
     FROM craft_conversions c JOIN craft_segments s ON s.id = c.segment_id JOIN craft_parts p ON p.id = c.part_id
     WHERE c.project_id = p_project_id AND c.user_id = p_user_id AND c.switched_back_at IS NULL AND s.kind = 'measured'
     ORDER BY p.sort_order, p.id, s.from_row LOOP
-    SELECT count(*) INTO v_rows FROM craft_counter_rows(p_user_id, v_c.part_id) r WHERE r.section_key = 's:' || v_c.segment_id::text;
+    SELECT count(*), count(*) FILTER (WHERE i.is_done) INTO v_rows, v_ticked FROM craft_counter_rows(p_user_id, v_c.part_id) r
+      JOIN task_checklist_items i ON i.id = r.item_id WHERE r.section_key = 's:' || v_c.segment_id::text;
     IF v_c.reached_at IS NOT NULL THEN
       v_done := v_done || jsonb_build_object('conversion_id', v_c.id, 'part_id', v_c.part_id, 'part_name', v_c.part_name, 'segment_id', v_c.segment_id,
         'name', v_c.seg_name, 'reached_count', v_c.reached_count);
@@ -2285,16 +2432,19 @@ BEGIN
           COALESCE((SELECT l.words FROM craft_repeat_lines l WHERE l.segment_id = v_c.segment_id AND l.line = 1), v_c.words), true)) ORDER BY g), '[]'::jsonb)
       INTO v_add FROM generate_series(1, v_k) g;
     v_open := v_open || jsonb_build_object('conversion_id', v_c.id, 'part_id', v_c.part_id, 'part_name', v_c.part_name, 'segment_id', v_c.segment_id,
-      'name', v_c.seg_name, 'knitted', v_rows, 'old_estimate', v_c.old_estimate, 'add', v_add, 'check', v_c.check_item,
-      'summary', v_c.part_name || ' · ' || v_c.seg_name || ': ' || v_rows || ' ' || v_c.word || CASE WHEN v_rows = 1 THEN '' ELSE 's' END
+      'name', v_c.seg_name, 'knitted', v_ticked, 'rows', v_rows, 'old_estimate', v_c.old_estimate, 'add', v_add, 'check', v_c.check_item,
+      'summary', v_c.part_name || ' · ' || v_c.seg_name || ': ' || v_ticked || ' ' || v_c.word || CASE WHEN v_ticked = 1 THEN '' ELSE 's' END
         || ' knitted stay as they are. ' || CASE WHEN v_k = 0 THEN 'No rounds are listed again (past the estimate).'
           ELSE initcap(v_c.word) || CASE WHEN v_k = 1 THEN ' ' || (v_rows + 1) ELSE 's ' || (v_rows + 1) || '–' || (v_rows + v_k) END
             || CASE WHEN v_k = 1 THEN ' is' ELSE ' are' END || ' listed again, marked est.' END
         || CASE WHEN v_c.check_item IS NOT NULL THEN ' ''' || (v_c.check_item->>'text') || ''' comes after them.' ELSE '' END);
   END LOOP;
   v_fp := encode(sha256(convert_to(concat_ws(E'\n', 'craft-switch-back-v1|' || p_project_id::text,
-    (SELECT COALESCE(string_agg(format('o|%s|%s|%s', x->>'conversion_id', x->>'knitted', x->'add'), E'\n'), '') FROM jsonb_array_elements(v_open) x),
-    (SELECT COALESCE(string_agg(format('r|%s|%s', x->>'segment_id', i.id), E'\n' ORDER BY i.id), '')
+    (SELECT COALESCE(string_agg(format('o|%s|%s|%s|%s', x->>'conversion_id', x->>'knitted', x->>'rows', x->'add'), E'\n'), '') FROM jsonb_array_elements(v_open) x),
+    -- Fix round 1 (Codex P2-3): every row of the open sections with its tick, words, number and sitting link, so a
+    -- tick, an untick or a count fixed on another screen after the preview makes it stale.
+    (SELECT COALESCE(string_agg(format('r|%s|%s|%s|%s|%s|%s', x->>'segment_id', i.id, i.is_done, i.craft_row, md5(i.text),
+         EXISTS (SELECT 1 FROM work_session_items w WHERE w.checklist_item_id = i.id)), E'\n' ORDER BY i.id), '')
        FROM jsonb_array_elements(v_open) x JOIN craft_segments s ON s.id = (x->>'segment_id')::uuid
        JOIN task_checklist_items i ON i.craft_part_id = s.part_id AND i.craft_row BETWEEN s.from_row AND s.to_row),
     (SELECT COALESCE(string_agg(format('d|%s', x->>'conversion_id'), E'\n'), '') FROM jsonb_array_elements(v_done) x)), 'UTF8')), 'hex');
@@ -2335,12 +2485,21 @@ DECLARE
   v_last RECORD;
   v_change UUID;
   v_out JSONB := '[]'::jsonb;
+  v_notes JSONB;
+  v_n RECORD;
 BEGIN
   PERFORM work_sessions_assert_caller(p_user_id);
   IF p_project_id IS NULL OR p_fingerprint IS NULL OR p_fingerprint !~ '^[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'project id and the preview fingerprint are required' USING ERRCODE = '22023';
   END IF;
   PERFORM craft_relabel_lock(p_user_id, p_project_id);
+  -- Fix round 1 (Codex P2-3): the open converted sections' rows, by id (a tick held on another screen is waited for), then
+  -- the plan is read again under them and compared with the preview.
+  PERFORM 1 FROM task_checklist_items i WHERE i.user_id = p_user_id AND i.id IN (
+      SELECT i2.id FROM craft_conversions c JOIN craft_segments s ON s.id = c.segment_id
+        JOIN task_checklist_items i2 ON i2.craft_part_id = s.part_id AND i2.craft_row BETWEEN s.from_row AND s.to_row
+      WHERE c.project_id = p_project_id AND c.user_id = p_user_id AND c.switched_back_at IS NULL AND s.kind = 'measured')
+    ORDER BY i.id FOR NO KEY UPDATE;
   v_plan := craft_switch_back_plan(p_user_id, p_project_id);
   IF NOT (v_plan->>'offered')::boolean THEN
     RETURN jsonb_build_object('status', 'refused', 'reason', v_plan->>'reason', 'plan', v_plan);
@@ -2369,8 +2528,20 @@ BEGIN
         v_ids := v_ids || v_id;
       END LOOP;
     END IF;
+    -- Fix round 1 (A8): a note Convert moved to the section goes back to its round (the one with its number), while it
+    -- is still where Convert left it; recorded so the Undo puts it back on the section.
+    v_notes := '[]'::jsonb;
+    FOR v_n IN SELECT (n->>'id')::uuid AS id, (n->>'n')::int AS n FROM craft_conversions c CROSS JOIN LATERAL jsonb_array_elements(COALESCE(c.moved_notes, '[]'::jsonb)) n
+        WHERE c.id = (v_e->>'conversion_id')::uuid AND c.user_id = p_user_id LOOP
+      SELECT r.craft_row INTO v_row FROM craft_counter_rows(p_user_id, v_part.id) r WHERE r.section_key = 's:' || v_seg.id::text AND r.n = v_n.n
+        ORDER BY r.craft_row LIMIT 1;
+      IF FOUND AND v_n.n IS NOT NULL THEN
+        UPDATE craft_notes SET row = v_row WHERE id = v_n.id AND user_id = p_user_id AND part_id = v_part.id AND row IS NULL;
+        IF FOUND THEN v_notes := v_notes || jsonb_build_object('id', v_n.id, 'row', v_row); END IF;
+      END IF;
+    END LOOP;
     v_change := craft_log_change(p_user_id, p_project_id, 'switch_back', v_part.id, true, v_seg.id, v_seg.task_id, v_seg.name, 's:' || v_seg.id::text,
-      jsonb_build_object('conversion_id', v_e->>'conversion_id', 'inserted', to_jsonb(v_ids),
+      jsonb_build_object('conversion_id', v_e->>'conversion_id', 'inserted', to_jsonb(v_ids), 'notes_back', v_notes,
         'inserted_text', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', i.id, 'text', i.text, 'row', i.craft_row)) FROM task_checklist_items i WHERE i.id = ANY (v_ids)), '[]'::jsonb)),
       NULL, NULL, NULL, encode(sha256(convert_to(p_fingerprint || '|' || v_seg.id::text, 'UTF8')), 'hex'));
     PERFORM set_config('craft.counter_write', 'on', true);
@@ -2412,14 +2583,26 @@ BEGIN
     RETURN jsonb_build_object('status', 'refused', 'reason', 'later_change', 'change_id', p_change_id);
   END IF;
   v_ids := ARRAY(SELECT (x #>> '{}')::uuid FROM jsonb_array_elements(v_ch.details->'inserted') x);
+  -- Fix round 1 (Codex P2-1): the listed rows are locked by id first (a tick held on another screen is waited for and
+  -- read), then checked; a row changed refuses the whole Undo, and every listed row must go or nothing does.
+  PERFORM 1 FROM task_checklist_items WHERE id = ANY (v_ids) AND user_id = p_user_id ORDER BY id FOR NO KEY UPDATE;
   IF EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(v_ch.details->'inserted_text', '[]'::jsonb)) x
-             WHERE NOT EXISTS (SELECT 1 FROM task_checklist_items i WHERE i.id = (x->>'id')::uuid AND NOT i.is_done AND i.text = x->>'text'))
+             WHERE NOT EXISTS (SELECT 1 FROM task_checklist_items i WHERE i.id = (x->>'id')::uuid AND NOT i.is_done AND i.text = x->>'text'
+                               AND i.craft_row IS NOT DISTINCT FROM (x->>'row')::int))
+     OR (SELECT count(*) FROM task_checklist_items i WHERE i.id = ANY (v_ids) AND i.user_id = p_user_id) <> cardinality(v_ids)
      OR EXISTS (SELECT 1 FROM work_session_items w WHERE w.checklist_item_id = ANY (v_ids)) THEN
     RETURN jsonb_build_object('status', 'refused', 'reason', 'rows_touched', 'change_id', p_change_id);
   END IF;
-  DELETE FROM task_checklist_items WHERE id = ANY (v_ids) AND user_id = p_user_id;
-  GET DIAGNOSTICS v_count = ROW_COUNT;
+  -- Measured again first, so a piece whose only rows were these keeps its row (craft_part_keeps).
   UPDATE craft_segments SET kind = 'measured' WHERE id = v_ch.segment_id AND user_id = p_user_id;
+  DELETE FROM task_checklist_items WHERE id = ANY (v_ids) AND user_id = p_user_id AND NOT is_done;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  IF v_count <> cardinality(v_ids) THEN
+    RAISE EXCEPTION 'CRAFT_BUSY: the rows changed while saving; try again' USING ERRCODE = '40001';
+  END IF;
+  -- A note Switch back put on a listed round goes back to the section (row cleared), as Convert left it.
+  UPDATE craft_notes c SET row = NULL FROM jsonb_array_elements(COALESCE(v_ch.details->'notes_back', '[]'::jsonb)) n
+    WHERE c.id = (n->>'id')::uuid AND c.user_id = p_user_id AND c.row = (n->>'row')::int;
   PERFORM craft_make_room(p_user_id, v_ch.part_id, v_ch.segment_id, 1);
   PERFORM set_config('craft.counter_write', 'on', true);
   UPDATE craft_conversions SET switched_back_at = NULL, switch_back_change_id = NULL WHERE switch_back_change_id = v_ch.id;
@@ -2873,6 +3056,30 @@ $$;
 DROP TRIGGER IF EXISTS trg_checklist_craft_est_guard ON task_checklist_items;
 CREATE TRIGGER trg_checklist_craft_est_guard BEFORE INSERT OR UPDATE OF text ON task_checklist_items
   FOR EACH ROW EXECUTE FUNCTION craft_est_guard();
+
+-- ── 13. A piece with an open measured section stays (fix round 1, Codex P2-2 / Fable P2-3) ──────────────────
+-- 075's self-heal deletes a piece left with no checklist row unless something would be lost with it. An open measured
+-- section is such a thing: its rounds are counted from its structure, not from saved rows (a converted section with
+-- nothing knitted has none), so the piece keeps its counter and its Pace. 075's list, plus that one line; the rollback
+-- puts 075's own back.
+CREATE OR REPLACE FUNCTION craft_part_keeps(p_part_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  SELECT EXISTS (SELECT 1 FROM craft_sitting_details WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_frogs WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_notes WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_instructions WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_links WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_yarns WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_timers WHERE part_id = p_part_id)
+      OR EXISTS (SELECT 1 FROM craft_segments s WHERE s.part_id = p_part_id AND s.kind = 'measured' AND s.reached_at IS NULL
+                 AND s.task_id IS NOT NULL AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = s.task_id));
+$$;
+REVOKE ALL ON FUNCTION craft_part_keeps(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION craft_part_keeps(UUID) TO authenticated, service_role;
 
 
 -- ── Rights ─────────────────────────────────────────────────────────────────

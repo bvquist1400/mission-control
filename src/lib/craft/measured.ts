@@ -155,6 +155,11 @@ export function counterRefusalText(reply: { reason?: string; message?: string; c
     case "piece_gone": return `This piece was deleted since, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}.`;
     case "already_reached": return "This section was already marked reached. Nothing was changed.";
     case "not_measured": return "This section isn't measured, so it has no Mark reached. Nothing was changed.";
+    // Fix round 1: Mark reached takes out the section's unticked rows and its Undo puts them back.
+    case "in_sitting": return reply.message ?? `A ${word} of this section isn't ticked but is in a saved sitting. Tick it or take it out of that sitting first. Nothing was changed.`;
+    case "task_gone": return `A task that held a ${word} of this section was deleted since, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}. Nothing was changed.`;
+    case "number_in_use": return `A ${word} was added where this section's ${word}s were, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}. Nothing was changed.`;
+    case "reached": return reply.message ?? `This section was marked reached. Use Undo Mark reached… in the ⋯ menu first. Nothing was changed.`;
     default: return reply?.message ?? `${undo}. Nothing was changed.`;
   }
 }

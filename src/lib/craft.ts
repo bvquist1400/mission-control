@@ -57,7 +57,11 @@ export interface CraftInput {
   sections?: CraftSections | null;
   /** 084: the project's open measured sections on other pieces too (Switch back to listed rounds… is offered while any is). */
   conversions_open?: number;
+  /** 084 fix round 1: notes Convert moved off rounds no longer listed (row cleared): each with its section and its round's number. */
+  moved_notes?: MovedNote[];
 }
+/** 084 fix round 1 (A8): a note Convert moved to its section, shown under that section while it is converted. */
+export interface MovedNote { id: string; part_id: string; segment_id: string; section: string; n: number | null }
 
 /** 083: a stored change the ⋯ menu can undo. */
 export interface CraftCounterChange {
@@ -97,7 +101,10 @@ export interface CraftTimerView {
 }
 
 type ProgressItem = Pick<CraftItem, "craft_part_id" | "craft_row" | "is_done"> & Partial<Pick<CraftItem, "task_id">>;
-type NumberingSegment = Pick<CraftSegment, "id" | "part_id" | "name" | "from_row" | "to_row" | "sort_order"> & Partial<Pick<CraftSegment, "task_id" | "kind" | "reached_at" | "reached_count" | "estimate_repeats" | "repeat_rows">>;
+type NumberingSegment = Pick<CraftSegment, "id" | "part_id" | "name" | "from_row" | "to_row" | "sort_order"> & Partial<Pick<CraftSegment, "task_id" | "kind" | "reached_at" | "reached_count" | "estimate_repeats" | "repeat_rows" | "row_word">>;
+/** 084 fix round 1 (Codex P2-4): a section's own word (a sock in rounds with a heel in rows), else its piece's. */
+export const sectionWordOf = (segment: { row_word?: string | null } | null | undefined, partWord: string | null | undefined): RowWord =>
+  (segment?.row_word ?? partWord) === "round" ? "round" : "row";
 
 /**
  * One part's progress from its ticks: the lowest unticked row is the current row. Row numbers may have
@@ -113,7 +120,9 @@ function partProgress<P extends CraftPart>(part: P, items: ProgressItem[], segme
   const current_row = place.current_row;
   const finished = place.finished;
   const ridge = part.ridges && !finished ? Math.ceil(current_row / 2) : null;
-  const row_word = part.row_word === "round" ? "round" : "row";
+  // 084 fix round 1 (Codex P2-4): the counter, Row done, Fix count and the sheets say the current section's own word.
+  const part_row_word: RowWord = part.row_word === "round" ? "round" : "row";
+  const row_word = finished ? part_row_word : sectionWordOf(place.segment as NumberingSegment | null, part.row_word);
   // 083 (rule 4): the big number is the section's own, never the part-wide count.
   const numbers = sectionNumbers(part, rows, segments, titles, starts);
   const seg = place.segment as NumberingSegment | null;
@@ -135,7 +144,7 @@ function partProgress<P extends CraftPart>(part: P, items: ProgressItem[], segme
     ? `${measure.name ? `${measure.name} · ` : ""}Repeats completed ${measure.repeats}${measure.repeat_rows > 1 ? ` · ${row_word === "round" ? "Round" : "Row"} ${measure.row_in_repeat} of ${measure.repeat_rows}` : ""}`
     : `${section?.name ? `${section.name} · ` : ""}${row_word === "round" ? "Round" : "Row"} ${section?.n ?? current_row}${section ? ` of ${section.of}` : ""}`;
   return {
-    ...part, row_word, current_row, finished, ridge, section,
+    ...part, row_word, part_row_word, current_row, finished, ridge, section,
     row_label: finished ? "Finished" : `${place_text}${ridge === null ? "" : ` · ridge ${ridge}`}`,
     quarter: !finished && part.quarters && part.quarter_row === current_row ? part.quarter : 0,
     done_rows: rows.filter((item) => item.is_done).length,
@@ -156,7 +165,9 @@ function sortedProgress<P extends CraftPart>(parts: P[], items: ProgressItem[], 
 }
 /** S4 (A, pick 3): a part whose rows were all deleted but that keeps sittings, rip-backs or notes stays in the
  * database, hidden as empty; only Reset clears it. */
-const withRows = <P extends { row_count: number }>(parts: P[]) => parts.filter((part) => part.row_count > 0);
+// 084 fix round 1 (Codex P2-2, Fable P2-3): a piece with an open measured section stays even with no saved row (a converted
+// section with nothing knitted yet): its rounds come from its structure, so it keeps its counter.
+const withRows = <P extends { row_count: number; open_sections?: unknown[] }>(parts: P[]) => parts.filter((part) => part.row_count > 0 || (part.open_sections?.length ?? 0) > 0);
 
 /**
  * The stored active part while it is unfinished; once it is finished, the first unfinished part by sort
@@ -247,7 +258,7 @@ export function placeChecks(parts: { id: string; name: string; row_word: string;
  * row; checks before the next part's first row last.
  */
 /** 083: a row carries its section number (`n`), its section's name and its words without a second number. */
-type UpcomingRow = { id: string; row: number; text: string; n?: number; of?: number; section?: string; words?: string };
+type UpcomingRow = { id: string; row: number; text: string; n?: number; of?: number; section?: string; words?: string; word?: RowWord };
 export type UpcomingEntry = ({ kind: "row" } & UpcomingRow) | { kind: "check"; check: CraftCheck };
 export function upcomingWithChecks(rows: UpcomingRow[], checks: CraftCheck[], partId: string): UpcomingEntry[] {
   const out: UpcomingEntry[] = [];
@@ -344,8 +355,10 @@ export function buildCraftView(input: CraftInput) {
       // A bare label ("Rnd 50") has no words left: it reads as its section number ("Round 1"), never the old label.
       const no = numbersOf.get(active_part.id)?.get(item.craft_row as number);
       const n = no?.n ?? (item.craft_row as number);
+      // 084 fix round 1: each row says its own section's word (the heel's "Row 1" under a sock's rounds).
+      const word = sectionWordOf(input.segments.find((segment) => segment.part_id === active_part.id && (item.craft_row as number) >= segment.from_row && (item.craft_row as number) <= segment.to_row), active_part.part_row_word);
       return { id: item.id, row: item.craft_row as number, text: item.text, n, of: no?.of ?? active_part.total_rows,
-        section: no?.name ?? "", words: counterWords(item.text, active_part.row_numbering) || `${active_part.row_word === "round" ? "Round" : "Row"} ${n}` };
+        section: no?.name ?? "", word, words: counterWords(item.text, active_part.row_numbering) || `${word === "round" ? "Round" : "Row"} ${n}` };
     }) : [];
   const partIds = new Set(parts.map((part) => part.id));
   // 074: "linked" = finished in a sitting; a row in progress somewhere is shown and counted apart.
@@ -477,6 +490,9 @@ export function buildCraftView(input: CraftInput) {
       }),
     }));
   const partById = new Map(parts.map((part) => [part.id, part]));
+  const movedById = new Map((input.moved_notes ?? []).map((note) => [note.id, note]));
+  const undoFloor = active_part ? input.segments.filter((segment) => segment.part_id === active_part.id && segment.kind === "measured" && segment.reached_at
+    && segment.to_row < active_part.current_row).sort((a, b) => b.to_row - a.to_row)[0] ?? null : null;
   const frogs = [...(input.frogs ?? [])].filter((frog) => partById.has(frog.part_id))
     .sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)).slice(0, 20).map((frog) => ({
       id: frog.id, part_id: frog.part_id, part_name: partById.get(frog.part_id)?.name ?? "",
@@ -495,7 +511,13 @@ export function buildCraftView(input: CraftInput) {
     timer, other_timer, row_states, pending_checks, timer_rows, timer_last_done_at, rip_sittings, frogs,
     // S3 FR3: checks in pattern order, the ones due on the screen's part, every part's rows, the work types in use.
     checks, due_checks, earlier_checks, after_last_checks, upcoming_checks, part_rows, work_types,
-    notes: [...(input.notes ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)).slice(0, 50),
+    // 084 fix round 1 (A8): a note Convert moved to its section reads under that section ("Hand · Round 18") while it is converted.
+    notes: [...(input.notes ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)).slice(0, 50)
+      .map((note) => { const moved = note.row === null ? movedById.get(note.id) : undefined; return moved ? { ...note, section: moved.section, section_n: moved.n, segment_id: moved.segment_id } : note; }),
+    /** 084 fix round 1 (Fable P2-2): Undo rows… and Ripped back offer nothing at or below this number (the newest reached
+     * measured section below the place; 0 = none), and the section's name for the sheet's line. */
+    undo_floor: undoFloor?.to_row ?? 0,
+    undo_floor_name: undoFloor?.name ?? null,
     // Remove is offered only when the server said nothing would be lost (072 refuses otherwise too).
     can_remove: Array.isArray(input.remove_blockers) && input.remove_blockers.length === 0,
     remove_blockers: input.remove_blockers ?? null,

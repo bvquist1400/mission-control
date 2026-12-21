@@ -203,6 +203,55 @@ await test("Refusals read in plain words (knitted since uses the server's own se
   for (const reason of ["later_change", "ticked", "sat", "edited", "changed_since", "already_undone"]) assert.ok(M.counterRefusalText({ reason }, "round", "raise").length > 10, reason);
 });
 
+// ── Fix round 1, text that printed over other text (items 9–13): each fails on 1d90dd5 ──────────────────────────────────
+/** Mitten 1 listed (not converted), on the Hand's last round: the next rows belong to Top decreases. */
+function lastOfHand() {
+  const v = converted({ handTicked: 20 });
+  v.segments = v.segments.map((segment) => (segment.id === "hand" ? { ...segment, kind: "fixed", reached_at: null, reached_count: null, estimate_repeats: null, measure_text: null } : segment));
+  v.items.push({ id: "r48", craft_part_id: "m1", craft_row: 48, task_id: "hand", text: "Rnd 21 · knit", is_done: false, completed_at: null, units: 36 });
+  v.plain_items = [];
+  return v;
+}
+const clay = () => src("src/components/craft/craft-clay.css");
+/** The last rule in craft-clay.css (the one that wins) for a selector, as text. */
+const lastRule = (css, selector) => {
+  const at = css.lastIndexOf(selector);
+  return at < 0 ? "" : css.slice(at, css.indexOf("}", at));
+};
+
+await test("S1R1 B9 a row of the next section names it on its own line above the row; the row's column says only \"Round 1\"", () => {
+  const html = render(buildCraftView(lastOfHand()));
+  const pf = html.match(/<section class="craft-pf"[^>]*>([\s\S]*?)<\/section>/)?.[0] ?? "";
+  assert.match(pf, /<li data-section-start=""><b class="craft-then-sec">Top decreases<\/b><span>round 1<\/span><p>/);
+  assert.match(pf, /<\/li><li><span>round 2<\/span><p>/, "the name shows once, above the section's first row");
+  assert.doesNotMatch(pf, /<span>[^<]*Top decreases[^<]*<\/span>/, "the section name is not in the short label column");
+  const css = clay();
+  assert.match(lastRule(css, ".craft-pf-then li {"), /grid-template-columns:\s*minmax\(64px,\s*max-content\)\s*minmax\(0,\s*1fr\)/);
+  assert.match(css, /\.craft-pf-then li > \.craft-then-sec,[^{]*\{[^}]*grid-column:\s*1 \/ -1;[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere/);
+});
+
+await test("S1R1 B10 in two columns the Parts button sits in the part card's own line (not over the name or the stitch count)", () => {
+  const css = clay();
+  const block = css.slice(css.indexOf("@media (min-width: 600px), (horizontal-viewport-segments: 2)"));
+  assert.match(block, /\.craft-main \.craft-front \.craft-parts-open \{[^}]*position:\s*static;[^}]*margin-left:\s*auto/);
+  const html = render(buildCraftView({ ...converted(), parts: [...converted().parts, { ...converted().parts[0], id: "m2", name: "Mitten 2", sort_order: 1 }] }));
+  assert.match(html, /<div class="craft-part">[\s\S]*?<h3>Mitten 1<\/h3><p>36 stitches<\/p>[\s\S]*?class="craft-parts-open"/, "the button follows the name and stitch count in the same card");
+});
+
+await test("S1R1 B11 the Measure cue wraps: Mark reached drops under the words when the column is narrow", () => {
+  const css = clay();
+  assert.match(lastRule(css, ".craft-cue {"), /flex-wrap:\s*wrap/);
+  assert.match(lastRule(css, ".craft-cue p {"), /flex:\s*1 1 140px/);
+});
+
+await test("S1R1 B12 a long section name in Undo rows… and Ripped back wraps inside the sheet", () => {
+  assert.match(lastRule(clay(), ".craft-choices label > span {"), /white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere/);
+});
+
+await test("S1R1 B13 Convert's two-line section name sits on the card's paper, so the box's top border never crosses it", () => {
+  assert.match(lastRule(clay(), ".craft-relabel-sec legend {"), /background:\s*var\(--clay-paper\)/);
+});
+
 await test("CSS: the new pieces are in craft-clay.css with Clay's tokens only; craft.css untouched", () => {
   const css = src("src/components/craft/craft-clay.css");
   for (const cls of ["craft-pf-measured", "craft-pf-line", "craft-pf-shaping", "craft-reach-ask", "craft-convert-move"]) assert.match(css, new RegExp(`\\.${cls}`));

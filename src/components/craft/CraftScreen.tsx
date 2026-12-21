@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { checkBeforeText, upcomingWithChecks, type CraftProjectOption, type CraftView, type UpcomingEntry } from "@/lib/craft";
+import { checkBeforeText, sectionWordOf, upcomingWithChecks, type CraftProjectOption, type CraftView, type UpcomingEntry } from "@/lib/craft";
 import { Button, buttonClasses } from "@/components/ui/Button";
 import { CraftProjectSwitcher } from "@/components/craft/CraftProjectSwitcher";
 import { CraftScreenMenu, hiddenPartsText } from "@/components/craft/CraftScreenMenu";
@@ -40,6 +40,13 @@ type Act = (label: string, kind: Parameters<Send>[0], body: Record<string, unkno
  * server's timestamps plus a clock offset, re-read when the page shows again and every 30 s while visible, so the
  * timer survives a fold, a closed tab and a locked phone.
  */
+/** Fix round 1 (A8): a note with no row reads "Project", or, when Convert moved it off a round, its section and that round's number. */
+function movedNoteLabel(note: CraftView["notes"][number], view: Pick<CraftView, "parts" | "segments">): string {
+  if (!("section" in note) || !note.section) return "Project";
+  const word = sectionWordOf(view.segments.find((segment) => segment.id === note.segment_id), view.parts.find((p) => p.id === note.part_id)?.part_row_word) === "row" ? "Row" : "Round";
+  return note.section_n !== null && note.section_n !== undefined ? `${note.section} · ${word} ${note.section_n}` : note.section;
+}
+
 export function CraftScreen({ view: initial }: { view: Screen }) {
   const [view, setView] = useState<Screen>(initial);
   const [offset, setOffset] = useState(0);
@@ -178,6 +185,19 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   // 083 (rule 4): one numbering everywhere: the section's own number for the current row, the next row and the toast.
   const numberOf = (row: number) => view.row_numbers?.[row]?.n ?? row;
   const section = part?.section ?? null;
+  // Fix round 1 (item 9): the rows where a new section starts (the first row named for a section other than the one before
+  // it, starting from the current section). Only those carry the section's name, on a line of its own.
+  const sectionStarts = (entries: UpcomingEntry[]) => {
+    const starts = new Set<string>();
+    let last = section?.name ?? null;
+    for (const entry of entries) {
+      if (entry.kind !== "row" || !entry.section) continue;
+      if (entry.section !== last) starts.add(entry.id);
+      last = entry.section;
+    }
+    return starts;
+  };
+  const upStarts = sectionStarts(upcoming), nextStarts = sectionStarts(nextEntries);
   const nextNo = nextRow !== null ? view.row_numbers?.[nextRow] : undefined;
   // 084: an open measured section goes on to its own next round, never to the section after it.
   const nextLabel = part?.measure && section ? `${section.n + 1}` : nextRow === null ? null : `${nextNo && section && nextNo.section !== section.name ? `${nextNo.section} ` : ""}${numberOf(nextRow)}`;
@@ -190,7 +210,9 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   const nowMs = tick === null ? Date.parse(view.server_now) : tick + offset;
   const elapsed = timer ? (tick === null ? timer.elapsed_seconds : timerElapsedAt(timer, nowMs)) : 0;
   const screenOn = useWakeLock(running);
-  const rowNotes = part ? view.notes.filter((note) => note.part_id === part.id && note.row === part.current_row) : [];
+  // Fix round 1 (A8): a note Convert moved to the section shows on its round again when the count reaches its number.
+  const rowNotes = part ? view.notes.filter((note) => note.part_id === part.id && (note.row === part.current_row
+    || (note.row === null && "section_n" in note && note.section_n !== null && section !== null && note.segment_id === section.segment_id && note.section_n === section.n))) : [];
   // Craft estimates E2: the estimate is read after the screen and again after a saved row or sitting (or a new day,
   // or another part on the screen), never on the 30-second refresh alone.
   const paceKey = [view.today.date, part?.id ?? "", `w${writes}`, ...view.parts.map((entry) => `${entry.id}:${entry.done_rows}:${entry.row_count}:${entry.total_rows}`),
@@ -469,7 +491,9 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
                   )}
                   {rowNotes.length > 0 && <ul className="craft-pf-notes" aria-label={`Notes on ${word} ${section?.n ?? part.current_row}`}>{rowNotes.map((note) => <li key={note.id}>{note.text}</li>)}</ul>}
                   {upcoming.length > 0 && <ol className="craft-pf-then" aria-label={`Upcoming ${part.row_word}s`}>{upcoming.map((entry) => entry.kind === "row"
-                    ? <li key={entry.id}><span>{entry.section && section && entry.section !== section.name ? `${entry.section} · ` : ""}{part.row_word} {entry.n ?? entry.row}</span><p>{entry.words || entry.text}</p></li>
+                    // Fix round 1 (item 9): a row of the next section names it on a line of its own above the row (it may wrap), so the
+                    // short "Row N" stays in its column and never prints over the words or into the Pace column.
+                    ? <li key={entry.id} data-section-start={upStarts.has(entry.id) ? "" : undefined}>{upStarts.has(entry.id) && <b className="craft-then-sec">{entry.section}</b>}<span>{entry.word ?? part.row_word} {entry.n ?? entry.row}</span><p>{entry.words || entry.text}</p></li>
                     : <li key={`check-${entry.check.id}`} className="craft-then-check"><span>check</span><p>{checkBeforeText(entry.check)} {entry.check.text}</p></li>)}</ol>}
                 </>
               )}
@@ -579,14 +603,14 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
               </div>
             )}
           </section>
-          <section><h2>Bands</h2>{view.segments.length ? <><div className="craft-strip" aria-label="Band progress">{view.segments.map((segment) => <span key={segment.id} data-state={segment.state} title={`${segment.name}: ${segment.from_n ?? segment.from_row}–${segment.to_n ?? segment.to_row}, ${segment.state}`} style={{ flexGrow: segment.to_row - segment.from_row + 1 }} />)}</div><ol className="craft-bands">{view.segments.map((segment) => <li key={segment.id} data-state={segment.state} aria-current={segment.state === "current" ? "step" : undefined}><span>{segment.state === "done" ? "✓ " : ""}{segment.name}</span><span>{part?.row_word}s {segment.from_n ?? segment.from_row}–{segment.to_n ?? segment.to_row}<small>{segment.state}</small></span></li>)}</ol></> : <p>No bands yet.</p>}
-            {view.next_segment && <div className="craft-peek"><p className="craft-eyebrow">Coming up</p><h3>{view.next_segment.name}</h3><p>{part?.row_word}s {view.next_segment.from_n ?? view.next_segment.from_row}–{view.next_segment.to_n ?? view.next_segment.to_row}</p></div>}
+          <section><h2>Bands</h2>{view.segments.length ? <><div className="craft-strip" aria-label="Band progress">{view.segments.map((segment) => <span key={segment.id} data-state={segment.state} title={`${segment.name}: ${segment.from_n ?? segment.from_row}–${segment.to_n ?? segment.to_row}, ${segment.state}`} style={{ flexGrow: segment.to_row - segment.from_row + 1 }} />)}</div><ol className="craft-bands">{view.segments.map((segment) => <li key={segment.id} data-state={segment.state} aria-current={segment.state === "current" ? "step" : undefined}><span>{segment.state === "done" ? "✓ " : ""}{segment.name}</span><span>{sectionWordOf(segment, part?.part_row_word)}s {segment.from_n ?? segment.from_row}–{segment.to_n ?? segment.to_row}<small>{segment.state}</small></span></li>)}</ol></> : <p>No bands yet.</p>}
+            {view.next_segment && <div className="craft-peek"><p className="craft-eyebrow">Coming up</p><h3>{view.next_segment.name}</h3><p>{sectionWordOf(view.next_segment, part?.part_row_word)}s {view.next_segment.from_n ?? view.next_segment.from_row}–{view.next_segment.to_n ?? view.next_segment.to_row}</p></div>}
           </section>
           <section><h2>Next rows</h2>{nextEntries.length ? <ol className="craft-next">{nextEntries.map((entry) => entry.kind === "row"
-            ? <li key={entry.id} className="craft-next-row"><span>{entry.section && section && entry.section !== section.name ? `${entry.section} · ` : ""}{part?.row_word} {entry.n ?? entry.row}</span><p>{entry.words || entry.text}</p></li>
+            ? <li key={entry.id} className="craft-next-row" data-section-start={nextStarts.has(entry.id) ? "" : undefined}>{nextStarts.has(entry.id) && <b className="craft-then-sec">{entry.section}</b>}<span>{entry.word ?? part?.row_word} {entry.n ?? entry.row}</span><p>{entry.words || entry.text}</p></li>
             : <li key={`check-${entry.check.id}`} className="craft-next-check">{checkBeforeText(entry.check)} {entry.check.text}</li>)}</ol> : <p>No unticked rows.</p>}</section>
           <section><h2>Recent sittings</h2>{view.recent_sittings.length > 0 && <p className="craft-meta craft-wholepiece">Whole-piece history: rows here count from the piece&apos;s first row, not from each section.</p>}{view.recent_sittings.length ? <ol className="craft-sittings">{view.recent_sittings.map((sitting) => <li key={sitting.id}><div><time dateTime={sitting.date}>{sitting.date}</time><strong>{sitting.minutes} min</strong></div><p>{sittingRowsText(sitting)}</p>{sitting.note && <p>{sitting.note}</p>}{sitting.excluded_from_stats && <p className="craft-meta">{sitting.exclude_reason ? `Left out of speed: ${sitting.exclude_reason}` : "Excluded from pace stats"}</p>}</li>)}</ol> : <p>No sittings logged yet.</p>}</section>
-          {view.notes.length > 0 && <section><h2>Notes</h2><p className="craft-meta craft-wholepiece">Whole-piece history: a note&apos;s row counts from the piece&apos;s first row, not from its section.</p><ul className="craft-notes">{view.notes.map((note) => <li key={note.id}><small>{note.row ? `${view.parts.find((p) => p.id === note.part_id)?.row_word === "round" ? "Round" : "Row"} ${note.row}` : "Project"} · {note.created_at.slice(0, 10)}</small><p>{note.text}</p>
+          {view.notes.length > 0 && <section><h2>Notes</h2><p className="craft-meta craft-wholepiece">Whole-piece history: a note&apos;s row counts from the piece&apos;s first row, not from its section.</p><ul className="craft-notes">{view.notes.map((note) => <li key={note.id}><small>{note.row ? `${view.parts.find((p) => p.id === note.part_id)?.part_row_word === "round" ? "Round" : "Row"} ${note.row}` : movedNoteLabel(note, view)} · {note.created_at.slice(0, 10)}</small><p>{note.text}</p>
             <button type="button" aria-label={`Delete note: ${note.text.slice(0, 40)}`} onClick={() => { void act("note", "notes", { id: note.id }, undefined, undefined, "DELETE"); }}>Delete</button></li>)}</ul></section>}
         </aside>
       </div>

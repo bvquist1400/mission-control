@@ -245,9 +245,9 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
   const { view, part } = snap;
   const word = part.row_word as RowWord;
   const [mode, setMode] = useState<"undo" | "rip">(initialMode);
-  const choices = undoChoices(view.row_states, part.total_rows);
+  const choices = undoChoices(view.row_states, part.total_rows, undefined, view.undo_floor ?? 0);
   const [to, setTo] = useState<number | null>(initialTo !== undefined && choices.includes(initialTo) ? initialTo : choices[0] ?? null);
-  const ripChoices = undoChoices(view.row_states, part.total_rows, RIP_CHOICES);
+  const ripChoices = undoChoices(view.row_states, part.total_rows, RIP_CHOICES, view.undo_floor ?? 0);
   const [ripFrom, setRipFrom] = useState<number | null>(initialTo !== undefined && ripChoices.includes(initialTo) ? initialTo : ripChoices[0] ?? null);
   const [exclude, setExclude] = useState<string[]>([]);
   const [note, setNote] = useState("");
@@ -262,9 +262,9 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (retake()) {
-      const next = undoChoices(live.row_states, livePart.total_rows);
+      const next = undoChoices(live.row_states, livePart.total_rows, undefined, live.undo_floor ?? 0);
       setTo(to !== null && next.includes(to) ? to : next[0] ?? null);
-      const nextRip = undoChoices(live.row_states, livePart.total_rows, RIP_CHOICES);
+      const nextRip = undoChoices(live.row_states, livePart.total_rows, RIP_CHOICES, live.undo_floor ?? 0);
       setRipFrom(ripFrom !== null && nextRip.includes(ripFrom) ? ripFrom : nextRip[0] ?? null);
       setExclude([]); setKey(newIdempotencyKey());
       setState({ busy: false, error: null });
@@ -286,6 +286,10 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
     onClose();
   }
   const sittingLine = (s: { date: string; minutes: number }) => `${shortDate(s.date)} · ${minutesText(s.minutes)}`;
+  // 084 fix round 1: a reached measured section's rounds aren't offered here; say where its Undo is.
+  const reachedLine = view.undo_floor_name
+    ? <p className="craft-sheet-hint">{view.undo_floor_name} was marked reached, so its {word}s aren&apos;t offered here. To change them, use Undo Mark reached… in the ⋯ menu first.</p>
+    : null;
   const ripSummary = !frog || !frog.ripped.length ? null
     : `Unticks ${namedRowsText(word, frog.ripped, names)}${frog.partway !== null ? ` and takes the part of ${namedRowText(word, frog.partway, names)} out of its sitting` : ""}. `
       + `${leftOut ? `${leftOut} ${leftOut === 1 ? "sitting" : "sittings"} left out of speed. ` : "Speed: no sitting left out. "}${nextSentence(word, frog.from, part.total_rows, names)}`;
@@ -311,6 +315,7 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
                 ))}
               </fieldset>
             ) : <p className="craft-sheet-hint">No ticked {word}s to undo.</p>}
+            {reachedLine}
             {plan && plan.linked.length > 0 && <p className="craft-sheet-hint">{namedRowsText(word, plan.linked, names)} {plan.linked.length === 1 ? "is" : "are"} in a saved sitting; the sitting stays as it is.</p>}
           </>
         ) : (
@@ -321,6 +326,7 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
                 hint={frog && frog.ripped.length ? `rips ${namedRowsText(word, frog.ripped, names)}` : undefined}
                 onChange={(value) => { setRipFrom(value === null ? ripMax : value); setExclude([]); }} />
             ) : <p className="craft-sheet-hint">No ticked {word}s to rip back.</p>}
+            {reachedLine}
             {frog && frog.ripped.length > 0 && (
               <div className="craft-rip">
                 {frog.all.length > 0 && (

@@ -4651,6 +4651,19 @@ export type Database = {
         }
         Returns: Json
       }
+      craft_frog_074: {
+        Args: {
+          p_exclude_session_ids: string[]
+          p_expected_row: number
+          p_from_row: number
+          p_idempotency_key: string
+          p_note: string
+          p_part_id: string
+          p_to_row: number
+          p_user_id: string
+        }
+        Returns: Json
+      }
       craft_insert_row: {
         Args: {
           p_craft_row: number

@@ -72,12 +72,13 @@ export async function getCraftPace(client: SupabaseClient<Database>, userId: str
  * "Plus the hand, until it measures". The finish date says it is at least that far off.
  */
 async function untilItMeasures(client: SupabaseClient<Database>, userId: string, estimate: CraftEstimate, parts: EstimatePart[], rows: EstimateRow[], openRows: Map<string, number>): Promise<CraftEstimate> {
-  const { data, error } = await client.from("craft_segments").select("id, part_id, name, from_row, to_row, estimate_repeats, repeat_rows").eq("user_id", userId).in("id", [...openRows.keys()]);
+  const { data, error } = await client.from("craft_segments").select("id, part_id, name, from_row, to_row, estimate_repeats, repeat_rows, row_word").eq("user_id", userId).in("id", [...openRows.keys()]);
   if (error) throw error;
   const partById = new Map(parts.map((part) => [part.id, part]));
   const lines = [...(data ?? [])].sort((a, b) => (partById.get(a.part_id)?.sort_order ?? 0) - (partById.get(b.part_id)?.sort_order ?? 0) || a.from_row - b.from_row).map((segment) => {
     const part = partById.get(segment.part_id);
-    const word = part?.row_word === "round" ? "round" : "row";
+    // Fix round 1 (Codex P2-4): the section's own word, else its piece's.
+    const word = ((segment as { row_word?: string | null }).row_word ?? part?.row_word) === "round" ? "round" : "row";
     const n = openRows.get(segment.id) ?? 1;
     const done = rows.filter((row) => row.part_id === segment.part_id && row.is_done && row.row >= segment.from_row && row.row <= segment.to_row).length;
     const name = segment.name || part?.name || "This section";

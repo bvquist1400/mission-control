@@ -130,6 +130,8 @@ export async function writeRows(client: Client, userId: string, projectId: strin
     ? "Not undone: rows after it were ticked since. Use Undo rows… to choose." : STALE_ROW, "stale", { result, view: fresh });
   if (result.status === "finished") throw new CraftWriteError(409, "Not saved: every row of this part is already ticked.", "finished", { result, view: fresh });
   if (result.status === "open_rows") throw new CraftWriteError(409, "Not closed: a row of this band isn't ticked any more.", "open_rows", { result, view: fresh });
+  // 084 fix round 1: a round of a reached measured section is never unticked here (its Undo Mark reached comes first).
+  if (result.status === "refused") throw new CraftWriteError(409, typeof result.message === "string" ? result.message : "Not changed. Nothing was changed.", String(result.reason ?? "refused"), { result, view: fresh });
   return { result, view: fresh };
 }
 
@@ -168,7 +170,8 @@ async function writeCount(client: Client, userId: string, projectId: string, bod
   // A repeat of a tap already counted, or a second tap of the same screen: nothing more is counted, and it isn't an error.
   if (result.status === "ok") return { result, view: fresh, duplicate: result.duplicate === true };
   if (result.status === "ignored") return { result, view: fresh, ignored: String(result.reason ?? "ignored") };
-  const word: RowWord = part.row_word === "round" ? "round" : "row";
+  // Fix round 1 (Codex P2-4): the section's own word (the view's), else the piece's.
+  const word: RowWord = (fresh.parts.find((entry) => entry.id === partId)?.row_word ?? part.row_word) === "round" ? "round" : "row";
   if (result.status === "stale") throw new CraftWriteError(409, STALE_ROW, "stale", { result, view: fresh });
   if (result.status === "finished") throw new CraftWriteError(409, `Not saved: every ${word} of this piece is already ticked.`, "finished", { result, view: fresh });
   if (result.status === "refused" && result.reason === "past_end") {
@@ -297,6 +300,8 @@ export async function writeFrog(client: Client, userId: string, projectId: strin
     stale: STALE_ROW,
     other_part: "Not saved: the screen moved to another part. Rip back on the part the screen shows.",
   };
+  // 084 fix round 1: a rip into a reached measured section is refused with the database's own sentence.
+  if (result.status === "refused") throw new CraftWriteError(409, typeof result.message === "string" ? result.message : "Not saved. Nothing was changed.", String(result.reason ?? "refused"), { result, view: fresh });
   throw new CraftWriteError(409, words[result.status] ?? "Not saved.", result.status, { result, view: fresh });
 }
 

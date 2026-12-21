@@ -56,7 +56,8 @@ async function listSegments(client: SupabaseClient<Database>, userId: string, id
   const read = (columns: string) => pagedSelect<NonNullable<CraftProjectListInput["segments"]>[number]>((from, to) => client
     .from("craft_segments").select(columns).eq("user_id", userId).in("part_id", ids).order("id").range(from, to));
   try {
-    return await read(`${SEGMENT_LIST}, kind, reached_at, reached_count, estimate_repeats, repeat_rows`);
+    // Fix round 1 (Codex P2-4): with each section's own word, so the list says "row 3" on a sock's heel.
+    return await read(`${SEGMENT_LIST}, kind, reached_at, reached_count, estimate_repeats, repeat_rows, row_word`);
   } catch (error) {
     if ((error as { code?: string } | null)?.code !== "42703") throw error;
     if (!warnedNoMeasured) console.error("craft_segments has no measured columns (migration 084 not applied); reading plain sections");
@@ -152,17 +153,44 @@ async function loadOneCraftView(client: SupabaseClient<Database>, userId: string
   const section_starts = await sectionStarts(client, userId, id);
   // 084: Switch back is offered while a converted section of the project is still open.
   const conversions_open = segments.filter((segment) => (segment as { kind?: string }).kind === "measured" && !(segment as { reached_at?: string | null }).reached_at).length;
+  const moved_notes = await movedNotes(client, userId, id, segments, notes);
   const input = { project: projectResult.data, craft_project: craftResult.data, parts, segments, items,
     sessions, session_items, sitting_details, timer: timerResult.data, server_now: now.toISOString(), remove_blockers,
-    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts, conversions_open };
+    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts, conversions_open, moved_notes };
   const first = buildCraftView(input);
   if (!first.active_part || first.active_part.finished) return first;
+  // Fix round 1 (Codex P2-4): a listed section with its own structure (its own word, worked flat, a repeat of more than
+  // one row) reads its facts too, so the counter says that section's word and side; any other listed section reads as before.
+  const own = first.current_segment as { row_word?: string | null; flat?: boolean | null; repeat_rows?: number | null } | null;
+  const ownStructure = Boolean(own && ((own.row_word && own.row_word !== first.active_part.part_row_word) || own.flat || (own.repeat_rows ?? 1) > 1));
   // 083: the Mark reached cue for the screen's part, from the database's own rule (craft_reach_preview); 084: on an open
   // measured section, its facts (the line in the repeat, the next shaping, the measurement) and the server's place
   // (craft_sections). A listed section reads exactly as before 084: its place is craft_position's rule in TypeScript.
   const [reach, sections] = await Promise.all([reachPlan(client, userId, first.active_part.id),
-    first.active_part.measure ? sectionFacts(client, userId, first.active_part.id) : Promise.resolve(null)]);
+    first.active_part.measure || ownStructure ? sectionFacts(client, userId, first.active_part.id) : Promise.resolve(null)]);
   return reach || sections ? buildCraftView({ ...input, reach, sections }) : first;
+}
+
+/**
+ * 084 fix round 1 (A8): the notes Convert moved to a section (row cleared), from each open conversion's record, while the
+ * note is still where Convert left it. Before 084 (no such table): none.
+ */
+async function movedNotes(client: SupabaseClient<Database>, userId: string, projectId: string, segments: { id: string; part_id: string; name: string }[],
+  notes: { id: string; row: number | null }[]): Promise<NonNullable<CraftInput["moved_notes"]>> {
+  if (!notes.some((note) => note.row === null)) return [];
+  const { data, error } = await client.from("craft_conversions").select("part_id, segment_id, section_name, moved_notes")
+    .eq("user_id", userId).eq("project_id", projectId).is("switched_back_at", null);
+  if (error) {
+    if (["PGRST205", "42P01", "42703"].includes(error.code ?? "")) return [];
+    throw error;
+  }
+  const loose = new Set(notes.filter((note) => note.row === null).map((note) => note.id));
+  return (data ?? []).flatMap((conversion) => (Array.isArray(conversion.moved_notes) ? conversion.moved_notes : []).flatMap((entry) => {
+    const moved = entry as { id?: string; n?: number | null } | null;
+    if (!moved?.id || !loose.has(moved.id)) return [];
+    const section = segments.find((segment) => segment.id === conversion.segment_id)?.name ?? conversion.section_name ?? "";
+    return [{ id: moved.id, part_id: conversion.part_id, segment_id: conversion.segment_id, section, n: typeof moved.n === "number" ? moved.n : null }];
+  }));
 }
 
 /** 084's craft_sections for the screen's part. Before 084 is applied (no such function) the screen loads as 083's. */
