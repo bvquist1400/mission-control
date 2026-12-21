@@ -347,7 +347,7 @@ UPDATE craft_parts SET project_id='${project2.id}' WHERE id='${p.id}'; ROLLBACK;
         assert.equal(res.status, 200);
         const { projects } = await res.json();
         assert.deepEqual(projects.map(p => p.id).sort(), [project.id, project2.id].sort());
-        assert.deepEqual(projects.find(p => p.id === project.id), { id: project.id, name: "Craft local A", craft: "knit", progress: "row 2 of 3" }); // 083: the section's own place
+        assert.deepEqual(projects.find(p => p.id === project.id), { id: project.id, name: "Craft local A", craft: "knit", progress: "row 2 of 3", section: "Band", place: "Row 2 of 3" }); // 083: the section's own place; slice 2: the Projects dialog's words
         assert.equal(projects.find(p => p.id === project2.id).craft, "crochet");
         const listB = await craftModule.loadCraftProjects(b.client, b.id);
         assert.ok(!listB.some(p => [project.id, project2.id].includes(p.id)), "the other user's list never shows A's projects");

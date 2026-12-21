@@ -8,7 +8,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { craftProjectHref, type CraftProjectOption, type MatchOffer } from "@/lib/craft";
 import type { LastChange } from "@/lib/craft/last-change";
-import { applyThemeColorMeta, themeCookieString } from "@/lib/theme";
+import { applyThemeColorMeta, pageIsDark, themeCookieString, watchPageDark } from "@/lib/theme";
 
 const PATHS = {
   book: "M12 6Q8 3 2 5v15q6-2 10 1 4-3 10-1V5q-6-2-10 1v15", chart: "M3 3v17h18M7 15l4-5 4 2 6-8M16 4h5v5", stack: "M3 7h18v13H3zM5 4h14M9 12h6",
@@ -52,17 +52,6 @@ export function CraftDialog({ title, open = true, onClose, children }: { title: 
 }
 
 // ── The header ───────────────────────────────────────────────────────────────
-const isDark = () => {
-  const theme = document.documentElement.dataset.theme;
-  return theme === "dark" || (theme !== "light" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-};
-function watchDark(changed: () => void) {
-  const query = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-  const observer = new MutationObserver(changed);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-  query?.addEventListener("change", changed);
-  return () => { observer.disconnect(); query?.removeEventListener("change", changed); };
-}
 /** The moon sets the app's own Light / Dark choice (the account menu's Appearance, the same cookie). */
 export function setCraftTheme(dark: boolean) {
   const preference = dark ? "dark" : "light";
@@ -73,7 +62,7 @@ export function setCraftTheme(dark: boolean) {
 
 export type CraftMode = "counter" | "pace";
 export function CraftHeader({ mode, onMode, onProjects, menu }: { mode: CraftMode; onMode: (mode: CraftMode) => void; onProjects: () => void; menu: ReactNode }) {
-  const dark = useSyncExternalStore(watchDark, isDark, () => false);
+  const dark = useSyncExternalStore(watchPageDark, pageIsDark, () => false);
   return (
     <header className="ck-header">
       <div className="ck-bar">

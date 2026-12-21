@@ -85,6 +85,21 @@ export function applyThemeColorMeta(
   existing.slice(entries.length).forEach((meta) => meta.setAttribute("media", "not all"));
 }
 
+const DARK_DEVICE = "(prefers-color-scheme: dark)";
+/** Browser only: is the page dark now? The choice on <html>, or the device's when it is "system". Reads only; the colours stay CSS's. */
+export function pageIsDark(): boolean {
+  const choice = parseThemePreference(document.documentElement.dataset.theme);
+  return choice === "dark" || (choice === "system" && typeof window.matchMedia === "function" && window.matchMedia(DARK_DEVICE).matches);
+}
+/** Browser only: calls back when `pageIsDark` may have changed (the account menu, the craft header's moon, or the device). */
+export function watchPageDark(changed: () => void): () => void {
+  const device = typeof window.matchMedia === "function" ? window.matchMedia(DARK_DEVICE) : null;
+  const observer = new MutationObserver(changed);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  device?.addEventListener("change", changed);
+  return () => { observer.disconnect(); device?.removeEventListener("change", changed); };
+}
+
 /**
  * Radio-group keys for the Appearance choice: arrows move to the next/previous
  * option and wrap, Home/End jump to the ends. null = not a radio-group key.
