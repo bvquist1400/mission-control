@@ -607,7 +607,7 @@ for (const withNote of [true, false]) {
   });
 }
 
-await test("S1R1 A4 a sock in rounds with a heel flap in rows: the heel says Row (counter, Next row, Fix count, the list, Bands)", async () => {
+await test("S1R1 A4 a sock in rounds with a heel flap in rows: the heel says Row (counter, Next row, Fix count, the list, the sections)", async () => {
   const p = seedPiece(a.id, { name: "Fake Sock", stitches: 64, sections: [
     { name: "Leg", word: "round", rows: Array.from({ length: 4 }, (_, i) => `Rnd ${i + 1} · k2, p2`), ticked: 4 },
     { name: "Heel flap", word: "row", rows: Array.from({ length: 4 }, (_, i) => `Row ${i + 1} · sl1, knit to end`), ticked: 1 },
@@ -619,8 +619,10 @@ await test("S1R1 A4 a sock in rounds with a heel flap in rows: the heel says Row
   assert.equal(v.active_part.row_label, "Heel flap · Row 2 of 4");
   const html = screen(v);
   assert.deepEqual([counter(html).eyebrow.split(" · ")[0], counter(html).number, counter(html).of, counter(html).primary], ["Row", "2", "of 4 rows", "Next row"]);
-  assert.match(text(html), /Leg rounds 1–4/);
-  assert.match(text(html), /Heel flap rows 1–4/);
+  // Slice 2 Part C: Bands retired, so each section says its own word in the Pattern tab's sections.
+  const secs = [...html.matchAll(/<details class="ck-sec"[^>]*>([\s\S]*?)<\/details>/g)].map((m) => text(m[1]).trim());
+  assert.match(secs.find((s) => s.startsWith("Leg")) ?? "", /4 rounds worked/);
+  assert.match(secs.find((s) => s.startsWith("Heel flap")) ?? "", /Row 2 of 4/);
   assert.equal(v.projects.find((x) => x.id === p.projectId)?.progress, "row 2 of 4");
   const fix = text(renderToStaticMarkup(createElement(Sheets.FixCountSheet, { open: true, onClose: () => {}, view: v, part: v.active_part, send: async () => ({ ok: true }) })));
   assert.match(fix, /rows/);

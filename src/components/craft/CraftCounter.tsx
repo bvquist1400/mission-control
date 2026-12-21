@@ -6,7 +6,7 @@
  */
 import { useEffect, useState, type Ref } from "react";
 import { Icon, Sprig } from "@/components/craft/CraftChrome";
-import { dayClockSeconds, dayClockText, lastTapText, type CounterModel, type CueAction } from "@/lib/craft/counter-view";
+import { dayClockSeconds, dayClockText, lastTapText, VERY_LONG_INSTRUCTION, type CounterModel, type CueAction } from "@/lib/craft/counter-view";
 import { timerElapsedAt } from "@/lib/craft/actions";
 import type { CraftView } from "@/lib/craft";
 
@@ -69,7 +69,7 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
         <p className="ck-eyebrow">{model.eyebrow}</p>
         <div className="ck-number" aria-live="polite" aria-atomic="true"><Sprig /><strong aria-hidden="true">{model.number}</strong><span className="ck-sr">{model.numberLabel}</span><Sprig /></div>
         {model.of && <div className="ck-of">{model.of}{model.bar !== null && <div className="ck-progress"><i style={{ width: `${Math.round(model.bar * 1000) / 10}%` }} /></div>}</div>}
-        <h1 className="ck-instruction" data-long={model.long ? "" : undefined}>{model.instruction}</h1>
+        <h1 className="ck-instruction" data-long={model.long ? (model.instruction.length > VERY_LONG_INSTRUCTION ? "very" : "") : undefined}>{model.instruction}</h1>
         {notes.length > 0 && <ul className="ck-notes" aria-label={`Notes on this ${model.word}`}>{notes.map((note) => <li key={note.id}>{note.text}</li>)}</ul>}
         {(model.stitches || model.needles) && <div className="ck-meta">
           {model.stitches && <span><Icon name="stitch" />{model.stitches}</span>}

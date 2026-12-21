@@ -29,6 +29,9 @@ export interface CounterModel {
 
 /** The mock's `.long`: over 50 characters the instruction drops a size. */
 export const LONG_INSTRUCTION = 50;
+/** Over three lines at any size: on two panes the number gives it room, so the stitches line stays clear of the cue. */
+export const VERY_LONG_INSTRUCTION = 110;
+
 const Word = (word: RowWord) => (word === "round" ? "Round" : "Row");
 const many = (word: RowWord, n: number) => (n === 1 ? word : `${word}s`);
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);

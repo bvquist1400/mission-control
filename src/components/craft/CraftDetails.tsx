@@ -138,11 +138,13 @@ export function CraftPaceView({ view, estimate, projectId, reload, onOpenPace, o
   const namesOfPart = (partId: string) => (partId === view.active_part?.id ? view.row_numbers : view.row_numbers_by_part[partId]);
   return (
     <section className="ck-pace" aria-label="Pace">
-      <div className="ck-pace-in craft-inside">
+      {/* Two blocks: one under the other, and one on each of the Duo's screens. */}
+      <div className="ck-pace-in"><div className="craft-inside">
         <div className="ck-pace-head"><h1>{view.project.name}</h1>{onLog && <Button variant="secondary" size="lg" className="craft-log" onClick={onLog}>Log sitting…</Button>}</div>
         {estimate ? <CraftTodayBox estimate={estimate} onOpen={onOpenPace} onAddRows={onAddRows} />
           : <section className="craft-today" aria-label="Today"><h3>Today</h3><p><strong>{view.today.rows}</strong> rows ticked <span>·</span> <strong>{view.today.minutes}</strong> min</p></section>}
         <CraftPaceSection estimate={estimate} projectId={projectId} reload={reload} onAddRows={onAddRows} />
+      </div><div className="craft-inside">
         <section><h2>Recent sittings</h2>{view.recent_sittings.length > 0 && <p className="craft-meta craft-wholepiece">Whole-piece history: rows here count from the piece&apos;s first row, not from each section.</p>}{view.recent_sittings.length ? <ol className="craft-sittings">{view.recent_sittings.map((sitting) => <li key={sitting.id}><div><time dateTime={sitting.date}>{sitting.date}</time><strong>{sitting.minutes} min</strong></div><p>{sittingRowsText(sitting)}</p>{sitting.cut && <SittingCutLine sitting={sitting} locked={locked} busy={busy === `add-back-${sitting.id}`} onAdd={() => onAddBack(sitting)} onUndo={() => onUndoAddBack(sitting)} />}{sitting.note && <p>{sitting.note}</p>}{sitting.excluded_from_stats && <p className="craft-meta">{sitting.exclude_reason ? `Left out of speed: ${sitting.exclude_reason}` : "Excluded from pace stats"}</p>}</li>)}</ol> : <p>No sittings logged yet.</p>}</section>
         {view.frogs.length > 0 && (
           <section className="craft-frogs">
@@ -157,7 +159,7 @@ export function CraftPaceView({ view, estimate, projectId, reload, onOpenPace, o
             ))}</ol>
           </section>
         )}
-      </div>
+      </div></div>
     </section>
   );
 }

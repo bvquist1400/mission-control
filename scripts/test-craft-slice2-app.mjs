@@ -234,6 +234,8 @@ await test("S2B 7 a check due before this round is the cue (Done); a quarter row
   const long = hat(2); long.items.find((item) => item.id === "h-Body:3").text = `Rnd 3 · ${"knit to the marker, slip it, ".repeat(3)}`;
   assert.match(render(buildCraftView(long)), /<h1 class="ck-instruction" data-long="">/);
   assert.doesNotMatch(render(buildCraftView(hat(2))), /data-long/);
+  long.items.find((item) => item.id === "h-Body:3").text = `Rnd 3 · ${"knit to the marker, slip it, ".repeat(5)}`;
+  assert.match(render(buildCraftView(long)), /<h1 class="ck-instruction" data-long="very">/, "over 110 characters the number gives it room");
 });
 
 await test("S2B 8 finished: ✓, 'Section complete.', Undo finish, − and + off; reached at 0 says nothing was knitted and ⋯ has no Undo rounds…, Fix count… or Ripped back…", () => {

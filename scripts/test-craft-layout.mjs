@@ -151,6 +151,13 @@ await test("on the fold: dialogs and sheets open in the left screen, never acros
   assert.equal(applied(TABLET, sheet, sheets).size, 0, "the 50/50 fallback leaves sheets as they are");
   assert.equal(applied(TABLET, ".ck-dialog").get("margin-left"), undefined);
 });
+await test("S2C on the fold: Pace puts today and the forecast on the left screen and the sittings on the right; its message stays on the left", () => {
+  const pace = applied(OPEN, ".ck-pace-in"), panes = applied(OPEN, ".ck-panes");
+  assert.deepEqual([pace.get("display"), pace.get("grid-template-columns"), pace.get("gap"), pace.get("max-width"), pace.get("margin")], ["grid", panes.get("grid-template-columns"), panes.get("gap"), "none", "0"]);
+  assert.match(applied(OPEN, ".ck-pace-note").get("max-width"), /^calc\(env\(viewport-segment-width 0 0, 50vw\) - 32px\)$/);
+  assert.match(applied(OPEN, ".ck-pace-note").get("left"), /viewport-segment-width 0 0, 50vw\) \/ 2/);
+  for (const screen of [TABLET, CLOSED]) assert.deepEqual([applied(screen, ".ck-pace-in").get("display"), applied(screen, ".ck-pace-in").get("max-width")], [undefined, "760px"], "one column elsewhere");
+});
 await test("the counter's CSS: Clay tokens only, 12 px floor, no outline removal", () => {
   assert.ok(css);
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i);

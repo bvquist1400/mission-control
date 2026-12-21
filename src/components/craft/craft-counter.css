@@ -194,6 +194,7 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 /* ── Pace until slice 3: what was beside the counter, in Clay's colours ── */
 .ck-pace { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .ck-pace-in { max-width: 760px; margin: 0 auto; padding: clamp(22px, 4vw, 40px) max(var(--ck-pad), env(safe-area-inset-right)) max(40px, env(safe-area-inset-bottom)) max(var(--ck-pad), env(safe-area-inset-left)); }
+.ck-pace-in > :first-child > section:last-child { border-bottom: 1px solid var(--stroke); }
 .ck-pace-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .ck-pace .craft-today, .ck-pace .cp-strip { margin-top: 18px; border-top: 1px solid var(--stroke); }
 .ck-pace-head h1 { min-width: 0; overflow-wrap: anywhere; font: normal 44px/1.12 var(--ck-serif); letter-spacing: -.042em; }
@@ -261,7 +262,7 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
   .ck-footnote button { min-width: 44px; }
   .ck-footnote .ck-note span, .ck-footnote .ck-desk span { display: none; }
   .ck-announce { font-size: 13px; }
-  .ck-left .ck-announce button { min-width: auto; font-size: 13px; }
+  .ck-left .ck-announce button { min-width: 44px; font-size: 13px; }
   .ck-tabs { gap: 12px; height: 58px; }
   .ck-tabs button { font-size: 13px; }
   .ck-textile { height: 150px; }
@@ -283,6 +284,10 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 /* There, a long instruction takes its room from the number, so the stitches line stays clear of the cue. */
 @media (min-width: 600px) and (max-width: 1115px) and (min-height: 661px) and (max-height: 760px) {
   .ck-counter:has(.ck-instruction[data-long]) .ck-number strong { font-size: 14vh; }
+}
+@media (min-width: 600px) and (min-height: 661px) and (max-height: 960px) {
+  .ck-counter:has(.ck-instruction[data-long="very"]) .ck-number strong { font-size: 11.5vh; }
+  .ck-instruction[data-long="very"] { font-size: clamp(20px, 1.65vw, 24px); }
 }
 @media (min-width: 600px) and (max-height: 660px) {
   .ck-top { padding-block: 8px; }
@@ -389,6 +394,13 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
   .ck-pane[data-hidden] { visibility: visible; }
   .ck-tabs .ck-ico, .ck-left .ck-phone { display: none; }
   .ck-left .ck-desk { display: inline-flex; }
+  /* Pace: today and the forecast on the left screen, the sittings and rips on the right; the message stays on the left. */
+  .ck-pace-in { display: grid; align-items: start; max-width: none; margin: 0;
+    grid-template-columns: calc(env(viewport-segment-width 0 0, 50vw) - max(var(--ck-pad), env(safe-area-inset-left)) - 8px) calc(env(viewport-segment-width 1 0, 50vw) - max(var(--ck-pad), env(safe-area-inset-right)) - 8px);
+    gap: calc(env(viewport-segment-left 1 0, 50vw) - env(viewport-segment-right 0 0, 50vw) + 16px); }
+  .ck-pace-in > :first-child > section:last-child { border-bottom: 0; }
+  .ck-pace-in > :last-child > section:first-child { padding-top: 8px; }
+  .ck-pace-note { left: calc(env(viewport-segment-width 0 0, 50vw) / 2); max-width: calc(env(viewport-segment-width 0 0, 50vw) - 32px); }
   /* Dialogs open in the left screen, never across the fold. */
   .ck-dialog { max-width: calc(env(viewport-segment-width 0 0, 50vw) - 32px); margin-left: max(16px, calc((env(viewport-segment-width 0 0, 50vw) - 440px) / 2)); }
 }
