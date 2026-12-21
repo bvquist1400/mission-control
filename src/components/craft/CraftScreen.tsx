@@ -386,11 +386,13 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   useLayoutEffect(() => {
     const toastEl = reachToastRef.current, card = frontRef.current?.querySelector(".craft-pf");
     if (!room || !toastEl || !card) return;
-    const overlap = card.getBoundingClientRect().bottom - toastEl.getBoundingClientRect().top;
+    // The toast sits 8px above its foot; read its top from the foot (the entry animation moves its own box by 8px for 160ms).
+    const toastTop = (toastEl.parentElement as HTMLElement).getBoundingClientRect().top - 8 - toastEl.offsetHeight;
+    const overlap = card.getBoundingClientRect().bottom + 12 - toastTop;
     if (overlap <= 0) return;
     // Two columns: the left column scrolls on its own (overflow auto); one column: the page does.
     const front = frontRef.current;
-    if (front && getComputedStyle(front).overflowY === "auto") front.scrollBy({ top: overlap + 8 }); else window.scrollBy({ top: overlap + 8 });
+    if (front && getComputedStyle(front).overflowY === "auto") front.scrollBy({ top: overlap }); else window.scrollBy({ top: overlap });
   }, [room, reachToast?.id]);
   function undoReach() {
     if (!reachToast) return;

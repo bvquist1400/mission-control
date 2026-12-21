@@ -344,7 +344,7 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
   const reached = todayTarget !== null && todayTarget.rows > 0 && rowsToGo === 0;
   const head = todayTarget && !reached ? `${targetDone} of ${todayTarget.rows} ${rowsWord(todayTarget.rows)}` : `${rowsDoneToday} ${rowsWord(rowsDoneToday)}`;
   const bar = todayTarget && todayTarget.rows > 0 ? Math.min(1, targetDone / todayTarget.rows) : null;
-  const finishWords = finishDate && !farLate ? `Finish about ${md(finishDate)}` : farLate && target ? `Finish more than a month after ${md(target)}` : null;
+  const finishWords = finishDate && !farLate ? `Finish ${anyOpen ? "at least" : "about"} ${md(finishDate)}` : farLate && target ? `Finish more than a month after ${md(target)}` : null;
   const measured = isMeasured(focusSource(forecast, nowRows, typeOf)?.source);
   const finishingLeft = otherLeft !== null && otherLeft > 0 ? `about ${whole(otherLeft)} min of finishing left` : null;
   let line: string;

@@ -982,6 +982,12 @@ etest("R2 at least: open_part_ids makes the Left fact, the parts line, the front
   assert.match(open.parts.find((p) => p.part_id === "p2").text, /^3 rounds left/, "a part with nothing open keeps its exact count");
   assert.match(open.front.line, /^At least 4 rounds left, 2 days past$/);
   assert.match(open.sheet.warn?.rest ?? "", /^ At least 4 rounds left\.$/);
+  // The front card's dated line says "at least" too (it matches Pace's "At least <date>"), only while a section is open.
+  const sessions = ["2026-11-20", "2026-11-21", "2026-11-22"].map((date, i) => session({ session_date: date, minutes: 60, item_ids: rowIds("p1", i * 12 + 1, i * 12 + 12) }));
+  const done = { ...ticks("p1", 1, 12, "2026-11-20"), ...ticks("p1", 13, 24, "2026-11-21"), ...ticks("p1", 25, 36, "2026-11-22") };
+  const dated = craft({ target: null, done, sessions });
+  assert.match(est(dated).front.line, /^Finish about (Dec|Jan) \d+$/);
+  assert.match(est({ ...dated, open_part_ids: ["p1"] }).front.line, /^Finish at least (Dec|Jan) \d+$/);
 });
 
 console.log(`\n${passed} passed${failures.length ? `, ${failures.length} failed` : ""}`);
