@@ -125,6 +125,13 @@
 /* Slice 1 fix round 1 (Codex P3): a long section name in Undo rows… may wrap inside the phone sheet; a short "Hand · Round 31"
  * still fits on one line, with the "unticks …" hint under it. */
 .craft-choices label > span { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+/* The list scrolls inside its own height, so a wrapped choice keeps its full height instead of being squeezed over the
+ * next one. */
+.craft-choices label { flex-shrink: 0; }
+/* Ripped back's "First row pulled out": a long "rips …" hint drops under the label instead of squeezing it to a word a
+ * line. */
+.craft-rowpick > label { flex-wrap: wrap; row-gap: 2px; }
+.craft-rowpick > label > span { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; }
 .craft-choices label > small { margin-left: auto; text-align: right; }
 
 /* ── Slice 1 fix round 1: text that printed over other text (items 9, 11, 13) ─────────────────────────────────────────── */

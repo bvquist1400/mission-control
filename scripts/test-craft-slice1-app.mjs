@@ -246,6 +246,8 @@ await test("S1R1 B11 the Measure cue wraps: Mark reached drops under the words w
 
 await test("S1R1 B12 a long section name in Undo rows… and Ripped back wraps inside the sheet", () => {
   assert.match(lastRule(clay(), ".craft-choices label > span {"), /white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(lastRule(clay(), ".craft-choices label {"), /flex-shrink:\s*0/, "a wrapped choice is never squeezed over the next one");
+  assert.match(lastRule(clay(), ".craft-rowpick > label {"), /flex-wrap:\s*wrap/, "Ripped back's long hint drops under its label");
 });
 
 await test("S1R1 B13 Convert's two-line section name is the first line inside its box, so the box's border never crosses it", () => {
