@@ -50,6 +50,8 @@ export interface RowState {
    * Absent = a row from the part's set-up.
    */
   raised?: boolean;
+  /** Slice 2 (rule 14): its latest tick was a correction (Fix count, − or +), not knitting: a sitting never saves it. */
+  corrected?: boolean;
 }
 
 export type RowWord = "row" | "round";
@@ -360,30 +362,51 @@ export const isNewEtDay = (sittingStartedAt: string, nowIso: string) => etDateOf
  */
 export function logSittingDefaults(rows: RowState[], total: number, timer: { start_row: number; elapsed_seconds: number; on_active_part?: boolean } | null) {
   const current = currentRowOf(rows, total);
-  const to = Math.min(current - 1, total);
+  // Slice 2 (Fable P3-3): only a row that exists: after a section marked reached the numbers jump, and the row "before" the
+  // current one ("Round 87") may never have been there.
+  const existing = (row: number) => rows.reduce((best, s) => (s.row <= row && s.row > best ? s.row : best), 0);
+  const to = existing(Math.min(current - 1, total));
   if (timer) {
     const minutes = Math.min(SITTING_MAX_MINUTES, timerMinutes(timer.elapsed_seconds));
     if (timer.on_active_part === false) {
       const fresh = rows.filter((s) => s.done && s.since_timer && !s.linked).map((s) => s.row);
       const first = fresh.length ? Math.min(...fresh) : current;
-      return { from: Math.max(0, Math.min(to, current - 1, first - 1)), to, minutes };
+      return { from: existing(Math.max(0, Math.min(to, current - 1, first - 1))), to, minutes };
     }
-    return { from: Math.max(0, Math.min(timer.start_row - 1, to)), to, minutes };
+    return { from: existing(Math.max(0, Math.min(timer.start_row - 1, to))), to, minutes };
   }
-  const loose = rows.filter((s) => s.done && !s.linked && s.today && s.row < current).map((s) => s.row);
-  const from = loose.length ? Math.min(...loose) - 1 : to;
+  const loose = rows.filter((s) => s.done && !s.linked && !s.corrected && s.today && s.row < current).map((s) => s.row);
+  const from = existing(loose.length ? Math.min(...loose) - 1 : to);
   return { from: Math.max(0, Math.min(from, to)), to, minutes: null as number | null };
 }
 
-/** What Log sitting will change: (from, to] ticked and linked unless another sitting has them; (to, current) unticked. */
+/**
+ * Slice 2 (Fable P3-3): the rows a sitting can be logged on. While a measured section is open its finished rows are the
+ * last ones (its next round has no row yet, and the rows after it belong to the next section), so neither picker nor
+ * "Partway through" ever offers one from the next section. With none open: every row of the piece, as before.
+ */
+export function loggableRows(rows: RowState[], part: { total_rows: number; current_row: number; open_sections?: readonly { from_row: number }[] }): { rows: RowState[]; total: number } {
+  const open = part.open_sections ?? [];
+  if (!open.length) return { rows, total: part.total_rows };
+  const end = Math.min(...open.map((section) => (section.from_row <= part.current_row ? part.current_row - 1 : section.from_row - 1)));
+  const kept = rows.filter((s) => s.row <= end);
+  return { rows: kept, total: kept.reduce((max, s) => Math.max(max, s.row), 0) };
+}
+
+/**
+ * What Log sitting will change: (from, to] ticked and linked unless another sitting has them; (to, current) unticked.
+ * A row whose tick was a correction is not knitting, so the save doesn't link it (084) and `link` leaves it out.
+ */
 export function sittingPlan(rows: RowState[], total: number, from: number, to: number) {
   const current = currentRowOf(rows, total);
   const inRange = rows.filter((s) => s.row > from && s.row <= to);
+  const corrected = inRange.filter((s) => !s.linked && s.done && s.corrected).map((s) => s.row).sort((a, b) => a - b);
   return {
     current,
     rows: inRange.map((s) => s.row).sort((a, b) => a - b),
     tick: inRange.filter((s) => !s.done).map((s) => s.row).sort((a, b) => a - b),
-    link: inRange.filter((s) => !s.linked).map((s) => s.row).sort((a, b) => a - b),
+    link: inRange.filter((s) => !s.linked && !corrected.includes(s.row)).map((s) => s.row).sort((a, b) => a - b),
+    ...(corrected.length ? { corrected } : {}),
     untick: rows.filter((s) => s.row > to && s.row < current && s.done).map((s) => s.row).sort((a, b) => a - b),
   };
 }
@@ -400,7 +423,7 @@ export function sittingSummary(word: RowWord, partName: string, plan: ReturnType
   let text = savedRowsText({ word, partName, mine: plan.link, other, partway, minutes, verb: "Saves", names });
   if (plan.tick.length) text += ` · ticks ${namedRowsText(word, plan.tick, names)}`;
   if (plan.untick.length) text += ` · unticks ${namedRowsText(word, plan.untick, names)}`;
-  const earlier = plan.rows.filter((r) => !plan.link.includes(r));
+  const earlier = plan.rows.filter((r) => !plan.link.includes(r) && !plan.corrected?.includes(r));
   if (earlier.length) text += ` · ${namedRowsText(word, earlier, names)} already in an earlier sitting`;
   return text;
 }
@@ -760,14 +783,17 @@ export function addRowsSummary(word: RowWord, plan: AddRowsPlan, sitting: Sittin
  */
 export interface AddRowsTarget { part_id: string; name: string; word: RowWord; total: number; finished: boolean; rows: RowState[]; expected_row: number }
 export function addRowsTarget(
-  view: { parts: Array<{ id: string; name: string; row_word: string; total_rows: number }>; active_part: { id: string } | null; row_states: RowState[]; part_rows: Record<string, RowState[]> },
+  view: { parts: Array<{ id: string; name: string; row_word: string; total_rows: number; current_row?: number; finished?: boolean; open_sections?: readonly { from_row: number }[] }>; active_part: { id: string } | null; row_states: RowState[]; part_rows: Record<string, RowState[]> },
   partId: string,
 ): AddRowsTarget | null {
   const part = view.parts.find((entry) => entry.id === partId);
   if (!part) return null;
-  const rows = (view.active_part?.id === partId ? view.row_states : view.part_rows[partId]) ?? [];
-  const expected = currentRowOf(rows, part.total_rows);
-  return { part_id: part.id, name: part.name, word: part.row_word === "round" ? "round" : "row", total: part.total_rows, finished: expected > part.total_rows, rows, expected_row: expected };
+  const all = (view.active_part?.id === partId ? view.row_states : view.part_rows[partId]) ?? [];
+  // While a measured section is open the place is the server's (its next round has no row yet), and the next section's rows
+  // are never offered.
+  const expected = part.open_sections?.length && part.current_row !== undefined ? part.current_row : currentRowOf(all, part.total_rows);
+  const { rows, total } = loggableRows(all, { ...part, current_row: expected });
+  return { part_id: part.id, name: part.name, word: part.row_word === "round" ? "round" : "row", total, finished: expected > part.total_rows, rows, expected_row: expected };
 }
 /** The part a sitting most likely belongs to: the estimate's guess from the sitting's task, else the screen's part. */
 export function addRowsDefaultPart(sittingParts: Record<string, string> | undefined, sessionId: string | null, parts: Array<{ id: string }>, screenPartId: string | null): string | null {

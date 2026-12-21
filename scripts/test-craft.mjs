@@ -92,6 +92,8 @@ registerHooks({ load(url, context, nextLoad) {
     } });
 const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
 const render = (data) => renderToStaticMarkup(createElement(CraftScreen, { view: buildCraftView(data) }));
+const { PartsList } = await import("../src/components/craft/CraftSheets.tsx");
+const partsSheet = (data) => renderToStaticMarkup(createElement(PartsList, { view: buildCraftView(data), busy: null, onPick() {}, onChangeTotal() {} }));
 const withoutMenu = (html) => { const out = html.replace(/<div class="craft-menu">.*?<\/dialog><\/div>/, ""); assert.notEqual(out, html, "craft screen menu missing"); return out; };
 await test("SSR (S2, slice 2): row/ridge, the timer pill with Start and the big Next row; no fields on the screen itself", () => {
     const html = render(scarf);
@@ -106,8 +108,10 @@ await test("SSR (S2, slice 2): row/ridge, the timer pill with Start and the big 
 await test("SSR: blanket shows bands, next rows and separate border count", () => {
     const html = render(blanket);
     // Fix round 1: Next rows shows the section's own number ("Row 7" of Tree 2), not the raw label "Row 59".
-    for (const word of ["Tree 2", "Waffle 3", "Row 7", "Round 1"])
+    for (const word of ["Tree 2", "Waffle 3", "Row 7"])
         assert.ok(html.includes(word));
+    // Slice 2 Part C: the parts, each with its own count, are in the Parts sheet.
+    assert.match(partsSheet(blanket), /<strong>Border<\/strong>[\s\S]*Round 1/);
     assert.ok(!/Row 5\d/.test(html.match(/<ol class="craft-next">[\s\S]*?<\/ol>/)?.[0] ?? "Row 59"), "Next rows has no second number");
 });
 await test("SSR: empty craft project renders a useful empty state", () => {
@@ -192,9 +196,10 @@ await test("SSR pattern first: no parts and all-finished show no count but keep 
 await test("SSR pattern first: the counter is a labelled region; lists keep aria-current", () => {
     const html = render(chartBlanket);
     assert.match(html, /<section class="ck-pane ck-left" aria-label="(?:Knitting|Crochet) counter"/);
-    assert.match(html, /<li aria-current="true"><strong>Blanket<\/strong>/);
-    assert.match(html, /<li data-state="current" aria-current="step"><span>Tree 2<\/span>/);
-    assert.match(html, /<h2>Next rows<\/h2><ol class="craft-next">/);
+    // Slice 2 Part C: Parts is a sheet, the bands are the pattern's sections, and the next rows sit inside the current one.
+    assert.match(partsSheet(chartBlanket), /<li aria-current="true"><strong>Blanket<\/strong>/);
+    assert.match(html, /<details class="ck-sec" data-state="now" open=""><summary aria-current="step">(?:(?!<\/summary>)[\s\S])*<span class="ck-sec-name">Tree 2<\/span>/);
+    assert.match(html, /<h3 class="ck-next-head">Next rows<\/h3><ol class="craft-next">/);
 });
 await test("CSS pattern first: the count is the biggest thing, the instruction wraps, colours are tokens", () => {
     const counterCss = readFileSync(new URL("../src/components/craft/craft-counter.css", import.meta.url), "utf8");

@@ -14,6 +14,7 @@ import { ChecklistSection } from "@/components/tasks/ChecklistSection";
 import { TaskComments } from "@/components/tasks/TaskComments";
 import { TaskDependencies } from "@/components/tasks/TaskDependencies";
 import { BreakIntoTasksDialog, TaskStepsPanel, useBreakIntoTasks, useTaskSteps } from "@/components/tasks/BreakIntoTasks";
+import { TaskCraftLine, craftStepState, useTaskCraft } from "@/components/tasks/panel/TaskCraft";
 import { NowUnblockedPill } from "@/components/tasks/task-state";
 import { ProjectSquare } from "@/components/project-colors/ProjectSquare";
 import { useTaskPanel, useTaskPanelEvents } from "@/components/tasks/panel/TaskPanelProvider";
@@ -188,6 +189,12 @@ export const TaskPanelBody = memo(function TaskPanelBody({
     );
   }, [detail.checklist, taskId, emitChecklistChanged]);
   const { steps, reload: reloadSteps } = useTaskSteps(taskId);
+  // Craft slice 2: the project's place on the counter, read again after a checklist change here (a craft row's tick moves it).
+  const { state: craft, reload: reloadCraft } = useTaskCraft(taskId);
+  const checklistSaved = () => {
+    markChanged();
+    reloadCraft();
+  };
   const breakInto = useBreakIntoTasks({
     task,
     onChanged: () => {
@@ -451,6 +458,8 @@ export const TaskPanelBody = memo(function TaskPanelBody({
         </button>
       ) : null}
 
+      <TaskCraftLine state={craft} />
+
       {/* All fields at the top, open (Brent 11/6). */}
       <details
         ref={fieldsRef}
@@ -507,20 +516,21 @@ export const TaskPanelBody = memo(function TaskPanelBody({
             checklist={detail.checklist}
             onToggle={(item) => {
               touchChecklist();
-              void detail.toggleChecklistItem(item).then(markChanged);
+              void detail.toggleChecklistItem(item).then(checklistSaved);
             }}
             onAdd={(text) => {
               touchChecklist();
-              void detail.addChecklistItem(text).then(markChanged);
+              void detail.addChecklistItem(text).then(checklistSaved);
             }}
             onUpdate={(itemId, text) => {
               touchChecklist();
-              void detail.updateChecklistItem(itemId, text).then(markChanged);
+              void detail.updateChecklistItem(itemId, text).then(checklistSaved);
             }}
             onDelete={(itemId) => {
               touchChecklist();
-              void detail.deleteChecklistItem(itemId).then(markChanged);
+              void detail.deleteChecklistItem(itemId).then(checklistSaved);
             }}
+            craftStep={(item) => craftStepState(craft, item)}
             note={isUmbrella ? "Kept for the record. This task's progress now counts its steps (above)." : null}
             headingAction={
               showBreak ? (

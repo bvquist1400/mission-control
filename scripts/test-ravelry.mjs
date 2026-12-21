@@ -802,11 +802,12 @@ await test("Screens: the line reads \"isn't set up\" (no button), \"not linked �
   assert.match(sent, /50%<\/span> · same as here · sent 7:42 PM/);
   assert.doesNotMatch(sent, />Send<\/button>/);
   const screen = renderToStaticMarkup(createElement(CraftScreen, { view: v }));
-  assert.match(screen, /<section class="rv-section" aria-label="Pattern and yarn"><h2>Pattern &amp; yarn<\/h2>/);
+  // Slice 2 Part C: the card's facts are the Yarn & tools tab (yarn, needles, pattern, Ravelry); the whole card opens from "Ravelry details".
+  assert.match(screen, /<div class="ck-panel" data-tab="gear" hidden="">[\s\S]*<h2>Yarn &amp; tools<\/h2>[\s\S]*<section class="ck-tool" aria-label="Pattern">[\s\S]*<section class="ck-tool" aria-label="Ravelry">[\s\S]*Ravelry details<\/button>/);
   assert.match(screen, /View on Ravelry ↗/);
   assert.match(screen, /<p class="rv-line" data-linked="">/);
   const noKey = renderToStaticMarkup(createElement(CraftScreen, { view: screenView(null) }));
-  assert.doesNotMatch(noKey, /rv-line|Pattern &amp; yarn/, "a view without Ravelry facts shows no line");
+  assert.doesNotMatch(noKey, /rv-line|Pattern &amp; yarn|Ravelry/, "a view without Ravelry facts shows no line");
 });
 await test("Screens: the card names the pattern, designer, yarn (typed yarn marked) and needles; Unlink asks first; the send words are plain", () => {
   const s = { ...linkedState(), yarns: [{ id: "y1", part_id: null, name: "HiKoo Sueño", color: "1350 Plum · lot 7H7749", weight: "Worsted", yards_per_skein: 182, skeins_on_hand: 2, yards_needed: 420, from_ravelry: true },

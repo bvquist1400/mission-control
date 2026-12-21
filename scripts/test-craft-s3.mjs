@@ -170,7 +170,7 @@ await test("F6: \"N rounds this sitting\" counts every part the sitting saves; \
   assert.deepEqual(A.retakeLogForm({ ...typed, minutesTouched: false, minutes: 40 }, fresh).minutes, 48, "untouched minutes follow the timer");
   const sheets = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
   assert.match(sheets, /setForm\(\(f\) => retakeLogForm\(f, logForm\(live, livePart\)\)\)/);
-  assert.match(sheets, /hint=\{sittingCountText\(word, form\.from, form\.to, other\)\}/);
+  assert.match(sheets, /hint=\{sittingCountText\(word, 0, plan\.link\.length, other\)\}/, "slice 2: only the rounds it links (never a removed or corrected one)");
 });
 
 // ── Ripped back ───────────────────────────────────────────────────────────────

@@ -13,7 +13,7 @@ import type { CraftCounterChange, CraftView } from "@/lib/craft";
 import type { CraftEstimate } from "@/lib/craft/estimate";
 import { RIP_CHOICES, checkBeforeText, earlierStepsText, partRowsOf, trailingStepsOf } from "@/lib/craft";
 import {
-  CRAFT_MAX_ROWS, SITTING_MAX_MINUTES, clockText, fixCountPlan, frogBody, frogPlan, keepsText, logSittingBody, logSittingDefaults, minutesText,
+  CRAFT_MAX_ROWS, SITTING_MAX_MINUTES, clockText, fixCountPlan, frogBody, frogPlan, keepsText, logSittingBody, logSittingDefaults, loggableRows, minutesText,
   newIdempotencyKey, partwayDefault, partwayRow, quarterText, retakeLogForm, setTotalPlan, setTotalRefusalText, sheetChangeText,
   sheetFactsOf, sittingCountText, sittingPlan, sittingSummary, timerMinutes, undoChoices, wordTitle, type LogForm, type RowWord, type SheetFacts,
   addRowsBody, addRowsDefaultPart, addRowsDefaults, addRowsPlan, addRowsRefusal, addRowsSummary, addRowsTarget, sittingChoiceText, type SittingChoice,
@@ -26,7 +26,7 @@ import {
 import { counterRefusalText, fixCountSectionText } from "@/lib/craft/measured";
 
 export type Send = (kind: "row" | "quiet-timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows" | "reach" | "relabel"
-  | "reached" | "convert" | "switch-back" | "raise-undo" | "match" | "add-back", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
+  | "reached" | "convert" | "switch-back" | "raise-undo" | "match" | "add-back" | "row-gauge", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
 export interface SendReply { ok: boolean; status: number | null; body: Record<string, unknown> | null; error: string | null }
 type Part = NonNullable<CraftView["active_part"]>;
 
@@ -147,13 +147,12 @@ const withoutLongSection = (names: RowNames, rows: readonly number[]): RowNames 
 };
 /** "Hand · Round 16 next." (the section and number Now will show), or that every row is ticked. */
 const nextSentence = (word: RowWord, next: number, total: number, names: RowNames) => (next > total ? `Every ${word} is ticked.` : `${namedPlaceText(word, next, names)} next.`);
-/** The rows that exist in [from, to], by craft_row (gaps skipped). */
-const rowsBetween = (view: CraftView, from: number, to: number) => view.row_states.map((state) => state.row).filter((row) => row >= from && row <= to).sort((a, b) => a - b);
 
 // ── Log sitting ─────────────────────────────────────────────────────────────
 function logForm(view: CraftView, part: Part): LogForm {
-  const d = logSittingDefaults(view.row_states, part.total_rows, view.timer);
-  const partway = partwayDefault(view.row_states, part.total_rows, d, view.timer, view.server_now, view.timer_last_done_at);
+  const { rows, total } = loggableRows(view.row_states, part);
+  const d = logSittingDefaults(rows, total, view.timer);
+  const partway = partwayDefault(rows, total, d, view.timer, view.server_now, view.timer_last_done_at);
   return { minutes: d.minutes, minutesTouched: false, from: d.from, to: d.to, quarter: 0, note: "", key: newIdempotencyKey(), partway, partwayTouched: false };
 }
 export function LogSittingSheet({ open, onClose, view: live, part: livePart, send, onSaved }: {
@@ -165,7 +164,10 @@ export function LogSittingSheet({ open, onClose, view: live, part: livePart, sen
   const timer = view.timer;
   const [form, setForm] = useState(() => logForm(view, part));
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
-  const plan = sittingPlan(view.row_states, part.total_rows, form.from, form.to);
+  // Slice 2: while a measured section is open, only its finished rounds (never the next section's).
+  const { rows, total } = loggableRows(view.row_states, part);
+  const existing = rows.map((state) => state.row).sort((a, b) => a - b);
+  const plan = sittingPlan(rows, total, form.from, form.to);
   // The clock keeps moving while the sheet is open: show the live timer while it is the one captured.
   const shownTimer = timer && live.timer && live.timer.version === timer.version ? live.timer : timer;
   const timerMin = shownTimer ? Math.min(SITTING_MAX_MINUTES, timerMinutes(shownTimer.elapsed_seconds)) : null;
@@ -174,10 +176,10 @@ export function LogSittingSheet({ open, onClose, view: live, part: livePart, sen
   const names: RowNames = view.row_numbers;
   const other: OtherPartRows[] = timer && !timer.on_active_part ? view.timer_rows.map((o) => ({ ...o, names: view.row_numbers_by_part[o.part_id] ?? null })) : [];
   // S3: the row this sitting is partway through (the next row after "last full row"); a quarter is always partway.
-  const partRow = partwayRow(view.row_states, part.total_rows, form.to);
+  const partRow = partwayRow(rows, total, form.to);
   // Until it is tapped, the toggle follows the default for the rows now chosen.
   const partwayOn = form.partwayTouched ? form.partway
-    : partwayDefault(view.row_states, part.total_rows, form, view.timer, view.server_now, view.timer_last_done_at);
+    : partwayDefault(rows, total, form, view.timer, view.server_now, view.timer_last_done_at);
   const partway = partRow !== null && (partwayOn || form.quarter > 0);
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -200,13 +202,13 @@ export function LogSittingSheet({ open, onClose, view: live, part: livePart, sen
           onChange={(value) => setForm((f) => ({ ...f, minutes: value, minutesTouched: true }))} />
         {timer?.over_cap && <p className="craft-sheet-warn">The timer shows {minutesText(timer.elapsed_seconds / 60)}. A sitting can be at most 24 hours (1,440 min): type the minutes you worked.</p>}
         {!timer && <RowPicker id="craft-log-from" label={`Last full ${word} before this sitting`} word={word} names={names} value={form.from}
-          options={[0, ...rowsBetween(view, 1, form.to)]} special={{ 0: `Not started (before the first ${word})` }}
+          options={[0, ...existing.filter((row) => row <= form.to)]} special={{ 0: `Not started (before the first ${word})` }}
           hint={form.from === 0 ? "started at the beginning" : undefined} onChange={(value) => setForm((f) => ({ ...f, from: value ?? 0 }))} />}
         <RowPicker id="craft-log-to" label={`Last full ${word} finished`} word={word} names={names} value={form.to}
-          options={[...(form.from === 0 ? [0] : []), ...rowsBetween(view, Math.max(form.from, 1), part.total_rows)]} special={{ 0: `Not started (before the first ${word})` }}
-          hint={sittingCountText(word, form.from, form.to, other)} onChange={(value) => setForm((f) => ({ ...f, to: value ?? f.from, quarter: 0 }))} />
+          options={[...(form.from === 0 ? [0] : []), ...existing.filter((row) => row >= form.from && row <= total)]} special={{ 0: `Not started (before the first ${word})` }}
+          hint={sittingCountText(word, 0, plan.link.length, other)} onChange={(value) => setForm((f) => ({ ...f, to: value ?? f.from, quarter: 0 }))} />
         {part.ridges && <p className="craft-sheet-hint">{word === "row" ? `${namedPlaceText(word, form.to, names)} = ridge ${Math.ceil(form.to / 2)}` : null}</p>}
-        {part.quarters && nextRow <= part.total_rows && (
+        {part.quarters && nextRow <= total && (
           <fieldset className="craft-quarters">
             <legend>Part of {namedRowText(word, nextRow, names)}</legend>
             {[0, 1, 2, 3].map((q) => (

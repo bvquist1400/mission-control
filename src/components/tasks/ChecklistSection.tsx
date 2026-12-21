@@ -15,6 +15,8 @@ interface ChecklistSectionProps {
   headingAction?: ReactNode;
   /** A line under the heading (an umbrella: "kept for the record"). */
   note?: string | null;
+  /** Craft slice 2: a line that isn't ticked here ("counter": marked reached on the craft counter; "wait": may be one, still loading). */
+  craftStep?: (item: TaskChecklistItem) => "counter" | "wait" | null;
 }
 
 interface ParsedChecklistText {
@@ -137,7 +139,7 @@ function buildChecklistLayout(checklist: TaskChecklistItem[]) {
   };
 }
 
-export function ChecklistSection({ checklist, onToggle, onAdd, onUpdate, onDelete, headingAction, note }: ChecklistSectionProps) {
+export function ChecklistSection({ checklist, onToggle, onAdd, onUpdate, onDelete, headingAction, note, craftStep }: ChecklistSectionProps) {
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [pendingDeleteItemId, setPendingDeleteItemId] = useState<string | null>(null);
@@ -221,6 +223,7 @@ export function ChecklistSection({ checklist, onToggle, onAdd, onUpdate, onDelet
     const { item, parsed } = decoratedItem;
     const isEditing = activeEditingItemId === item.id;
     const isDeletePending = activePendingDeleteItemId === item.id;
+    const held = craftStep?.(item) ?? null;
 
     return (
       <li
@@ -232,12 +235,17 @@ export function ChecklistSection({ checklist, onToggle, onAdd, onUpdate, onDelet
         }}
         className="group flex items-start gap-2 rounded-lg px-2 py-1.5 transition hover:bg-panel-muted/70"
       >
-        <input
-          type="checkbox"
-          checked={item.is_done}
-          onChange={() => onToggle(item)}
-          className="mt-0.5 h-4 w-4 rounded accent-accent"
-        />
+        {held === "counter" ? (
+          <span aria-hidden="true" className="mt-2 h-1.5 w-4 shrink-0 rounded-full bg-stroke" />
+        ) : (
+          <input
+            type="checkbox"
+            checked={item.is_done}
+            disabled={held === "wait"}
+            onChange={() => onToggle(item)}
+            className="mt-0.5 h-4 w-4 rounded accent-accent"
+          />
+        )}
 
         {isEditing ? (
           <Input
@@ -264,6 +272,7 @@ export function ChecklistSection({ checklist, onToggle, onAdd, onUpdate, onDelet
                 }`}
               >
                 {parsed.content}
+                {held === "counter" ? <small className="block text-xs text-muted-foreground">Mark reached on the counter</small> : null}
               </span>
             ) : null}
           </div>

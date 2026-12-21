@@ -24,7 +24,8 @@ export type CraftSession = Pick<Row<"work_sessions">, "id" | "session_date" | "c
 export type CraftFrog = Pick<Row<"craft_frogs">, "id" | "part_id" | "from_row" | "to_row" | "note" | "session_ids" | "created_at">;
 export interface CraftInput {
   project: { id: string; name: string };
-  craft_project: Pick<Row<"craft_projects">, "craft" | "gear" | "active_part_id">;
+  /** `row_gauge` (084): the project's rows per inch, typed in Yarn & tools; null or absent = not set. */
+  craft_project: Pick<Row<"craft_projects">, "craft" | "gear" | "active_part_id"> & Partial<Pick<Row<"craft_projects">, "row_gauge">>;
   parts: CraftPart[];
   segments: CraftSegment[];
   items: CraftItem[];
@@ -65,9 +66,29 @@ export interface CraftInput {
   recent_changes?: LoggedChange[];
   /** Slice 2: when the last Next was tapped on this project ("Last tap · 3m ago"); null = none logged. */
   last_next_at?: string | null;
+  /** Slice 2 Part C: the ticked rows whose latest tick was a correction (084's craft_tick_is_correction); a sitting skips them. */
+  corrected_ids?: string[];
+  /** Slice 2 Part C: the Add backs still in effect, each with its sitting. */
+  added_back?: AddedBack[];
 }
 /** 084 fix round 1 (A8): a note Convert moved to its section, shown under that section while it is converted. */
 export interface MovedNote { id: string; part_id: string; segment_id: string; section: string; n: number | null }
+
+/** Slice 2 Part C: an Add back not undone: its sitting, and the minutes that sitting had right after it. */
+export interface AddedBack { change_id: string; session_id: string; minutes_after: number | null }
+/**
+ * Slice 2 Part C (rule 6): a sitting the timer cut at the break time. `offer` = its cut minutes can be added back;
+ * `added` = they are (with the change to undo, null once the sitting was edited since); `too_long` = with them it would
+ * be over a day, which a sitting can't be.
+ */
+export interface SittingCut { state: "offer" | "added" | "too_long"; minutes: number; change_id: string | null }
+function sittingCutOf(session: { id: string; minutes: number }, detail: { ended_by?: string | null; cut_minutes?: number | null } | null, added: readonly AddedBack[]): SittingCut | null {
+  const minutes = detail?.cut_minutes ?? 0;
+  if (detail?.ended_by !== "break" || minutes <= 0) return null;
+  const back = added.find((entry) => entry.session_id === session.id);
+  if (back) return { state: "added", minutes, change_id: back.minutes_after === session.minutes ? back.change_id : null };
+  return { state: session.minutes + minutes > SITTING_MAX_MINUTES ? "too_long" : "offer", minutes, change_id: null };
+}
 
 /** 083: a stored change the ⋯ menu can undo. */
 export interface CraftCounterChange {
@@ -352,6 +373,8 @@ export function buildCraftView(input: CraftInput) {
       const reached = segment.kind === "measured" && Boolean(segment.reached_at);
       return {
         ...segment,
+        // Slice 2 Part C: the pieces whose section uses this one's count as a guide ("Match on Mitten 2").
+        matched_on: input.segments.filter((entry) => entry.match_segment_id === segment.id).flatMap((entry) => parts.find((part) => part.id === entry.part_id)?.name ?? []),
         from_n: own.length ? Math.min(...own) : null, to_n: own.length ? Math.max(...own) : null,
         state: reached || segment.to_row < active_part.current_row ? "done" as const
           : segment.from_row <= active_part.current_row ? "current" as const : "upcoming" as const,
@@ -379,6 +402,7 @@ export function buildCraftView(input: CraftInput) {
   // 074: "linked" = finished in a sitting; a row in progress somewhere is shown and counted apart.
   const linkedItems = new Set(input.session_items.filter((link) => !link.in_progress).map((link) => link.checklist_item_id));
   const inProgressItems = new Set(input.session_items.filter((link) => link.in_progress).map((link) => link.checklist_item_id));
+  const correctedItems = new Set(input.corrected_ids ?? []);
   const timerRow = input.timer;
   // FR1: "ticked since this project's timer sitting started" (073 compares completed_at with sitting_started_at).
   const sittingStartMs = timerRow && timerRow.project_id === input.project.id ? Date.parse(timerRow.sitting_started_at) : null;
@@ -394,7 +418,7 @@ export function buildCraftView(input: CraftInput) {
     .map((item) => ({ row: item.craft_row as number, done: item.is_done, linked: linkedItems.has(item.id), in_progress: inProgressItems.has(item.id),
       today: Boolean(item.is_done && item.completed_at && etDateOf(item.completed_at) === today),
       since_timer: sinceTimer(item), done_at: item.is_done ? item.completed_at : null, units: item.unit_count ?? null, type: item.work_type ?? null, text: item.text,
-      ...(raisedItem(item) ? { raised: true } : {}) }))
+      ...(raisedItem(item) ? { raised: true } : {}), ...(item.is_done && correctedItems.has(item.id) ? { corrected: true } : {}) }))
     .sort((a, b) => a.row - b.row);
   const row_states: RowState[] = active_part ? rowStatesOf(active_part.id) : [];
   // S3 FR3: the other parts' rows, for Change total… on any part (the Parts list), finished ones too. FR4 (Fable 5): the
@@ -443,7 +467,7 @@ export function buildCraftView(input: CraftInput) {
   if (timer && !timer.on_active_part && active_part) {
     const from = parts.findIndex((p) => p.id === timer.part_id), to = parts.findIndex((p) => p.id === active_part.id);
     const rowsOf = (partId: string, keep: (item: CraftItem) => boolean) => input.items
-      .filter((item) => item.craft_part_id === partId && item.craft_row !== null && item.is_done && !linkedItems.has(item.id) && keep(item))
+      .filter((item) => item.craft_part_id === partId && item.craft_row !== null && item.is_done && !linkedItems.has(item.id) && !correctedItems.has(item.id) && keep(item))
       .map((item) => item.craft_row as number).sort((a, b) => a - b);
     const word = (p: (typeof parts)[number]): RowWord => (p.row_word === "round" ? "round" : "row");
     const tp = parts[from];
@@ -475,6 +499,7 @@ export function buildCraftView(input: CraftInput) {
       const part = parts.find((part) => part.id === item?.craft_part_id);
       return item && part && item.craft_row !== null ? [{ part_id: part.id, part_name: part.name, row_word: part.row_word, row: item.craft_row, text: item.text }] : [];
     }).sort((a, b) => a.part_name.localeCompare(b.part_name) || a.row - b.row);
+  const detailOf = (sessionId: string) => input.sitting_details.find((detail) => detail.session_id === sessionId) ?? null;
   const recent_sittings = [...input.sessions].sort((a, b) => b.session_date.localeCompare(a.session_date)
     || b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)).slice(0, 10).map((session) => ({
     id: session.id, date: session.session_date, minutes: session.minutes, note: session.note,
@@ -482,7 +507,9 @@ export function buildCraftView(input: CraftInput) {
     rows: linkRows(session.id, false),
     /** S3: rows worked on in this sitting but not finished ("part of row 63"). */
     in_progress_rows: linkRows(session.id, true),
-    detail: input.sitting_details.find((detail) => detail.session_id === session.id) ?? null,
+    detail: detailOf(session.id),
+    /** Slice 2 Part C: "Ended by the timer · Add back 3 h 40 min", or null for a sitting the timer didn't cut. */
+    cut: sittingCutOf(session, detailOf(session.id), input.added_back ?? []),
   }));
   // S3 "Ripped back": the sittings that link the active part's rows the sheet can rip (the last
   // RIP_CHOICES ticked rows below the current row, and the current row), each with all its links, so
@@ -543,7 +570,7 @@ export function buildCraftView(input: CraftInput) {
     parts: allParts, active_part_id: active_part?.id ?? null, items: input.items, segments: input.segments,
   });
   return {
-    project: input.project, craft: input.craft_project.craft, gear: input.craft_project.gear,
+    project: input.project, craft: input.craft_project.craft, gear: input.craft_project.gear, row_gauge: input.craft_project.row_gauge ?? null,
     // Slice 2, the counter: what it is knitted with here, what comes after this section, Match, the last tap and what Undo last change… takes back.
     needles: needlesNow(needle_changes, input.craft_project.gear, input.craft_project.craft, active_part && !active_part.finished ? { part_id: active_part.id, row: active_part.current_row } : null),
     up_next: active_part && !active_part.finished ? upNextOf(active_part, parts, segments, input, needle_changes) : null,
@@ -708,6 +735,15 @@ export function buildCraftProjectList(input: CraftProjectListInput): CraftProjec
       : at ? `${at.row_word === "round" ? "Round" : "Row"} ${at.current_row}` : parts.length ? "Finished" : null;
     return [{ id: craft.project_id, name, craft: craft.craft, progress, section: at ? at.section?.name || at.name : null, place }];
   }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+/**
+ * Slice 2 Part C (rule 9): the task panel's one line, "Winter mittens · Hand · Repeats completed 20": the project's current
+ * place, as its counter shows it, whichever of the project's tasks was opened. Null when the project has no piece to show.
+ */
+export function craftResumeOf(input: Pick<CraftInput, "project" | "craft_project" | "parts" | "segments" | "items" | "task_titles" | "section_starts">): { project_id: string; craft: string; line: string } | null {
+  const parts = withRows(sortedProgress(input.parts, input.items, input.segments, new Map((input.task_titles ?? []).map((task) => [task.id, task.title])), input.section_starts ?? []));
+  const active = pickActivePart(parts, input.craft_project.active_part_id);
+  return active ? { project_id: input.project.id, craft: input.craft_project.craft, line: `${input.project.name} · ${active.row_label}` } : null;
 }
 /** What the craft screen and GET /api/craft return: the view plus the switcher list. */
 /** Ravelry 1/4: `ravelry` is the link and imported yarn (null when it couldn't be read). */

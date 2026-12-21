@@ -298,6 +298,28 @@ html.tp-resizing .tp-reflow {
   padding: 8px 10px;
 }
 
+/* Craft slice 2: the project's place on the counter and the way back to it. */
+.tp-craft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  background: var(--panel);
+}
+.tp-craft p {
+  min-width: 0;
+  margin: 0;
+  font: 500 15px/1.4 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.tp-craft a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
 .tp-sec h3 {
   margin: 0 0 8px;
   display: flex;

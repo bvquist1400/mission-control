@@ -1,5 +1,5 @@
 /*
- * Craft slice 2: the counter's frame and left pane, in Clay (mock-craft-v3-clay/index.html, value for value). Colours are
+ * Craft slice 2: the counter's frame and both panes, in Clay (mock-craft-v3-clay/index.html, value for value). Colours are
  * the --clay-* light-dark() tokens only. Order matters, as in the mock: the wide layout first, then 1050 / 850 / 599 /
  * 370 px, short screens, and last the two-screen block, which puts both panes back whatever the width.
  * The screen is one viewport high; the page never scrolls and each pane scrolls on its own. On a phone both panes fill the
@@ -11,10 +11,10 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
   font: 15px/1.48 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; letter-spacing: -.012em; }
 .ck-i { width: 19px; height: 19px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .ck-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-:where(.ck-header, .ck-left, .ck-dialog, .ck-right-bar, .ck-pace-note) :where(button, a) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; font-weight: 550; line-height: 1.3; letter-spacing: inherit; text-align: left; text-decoration: none; cursor: pointer; transition: background .12s; }
-:where(.ck-header, .ck-left, .ck-dialog, .ck-right-bar, .ck-pace-note) :is(button, a):focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
-:where(.ck-header, .ck-left, .ck-dialog, .ck-right-bar) :where(button, a):hover:not(:disabled) { background-color: var(--clay-active); color: var(--clay-accent); }
-:where(.ck-header, .ck-left, .ck-dialog, .ck-right-bar) :where(button, a):active:not(:disabled) { transform: translateY(1px); }
+:where(.ck-header, .ck-left, .ck-dialog, .ck-tabs, .ck-pattern-head, .ck-ravel, .ck-tool-row, .ck-gauge, .ck-cut, .ck-pace-note) :where(button, a) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; font-weight: 550; line-height: 1.3; letter-spacing: inherit; text-align: left; text-decoration: none; cursor: pointer; transition: background .12s; }
+:where(.ck-header, .ck-left, .ck-dialog, .ck-tabs, .ck-pattern-head, .ck-ravel, .ck-tool-row, .ck-gauge, .ck-cut, .ck-pace-note) :is(button, a):focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
+:where(.ck-header, .ck-left, .ck-dialog, .ck-tabs, .ck-pattern-head, .ck-ravel, .ck-tool-row, .ck-cut) :where(button, a):hover:not(:disabled) { background-color: var(--clay-active); color: var(--clay-accent); }
+:where(.ck-header, .ck-left, .ck-dialog, .ck-tabs, .ck-pattern-head, .ck-ravel, .ck-tool-row, .ck-cut) :where(button, a):active:not(:disabled) { transform: translateY(1px); }
 :where(.ck-header, .ck-left, .ck-dialog) button:disabled { opacity: .39; cursor: default; }
 
 /* ── Header ── */
@@ -122,23 +122,85 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-lines-setup .ck-line { min-height: 48px; padding-block: 11px; color: var(--clay-soft); }
 .ck-dialog .craft-menu-note { max-width: none; margin: 0; padding: 12px 8px; color: var(--clay-soft); }
 .ck-status { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border: 1px solid var(--clay-outline); border-radius: 50%; }
+.ck-status[data-state="done"] { border: 0; background: var(--clay-leaf); color: var(--clay-base); }
+.ck-status .ck-i { width: 14px; height: 14px; }
 .ck-status[data-state="now"] { border: 1.5px solid var(--clay-accent); }
 .ck-status[data-state="now"]::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--clay-accent); }
 .ck-dialog .ck-wide { width: 100%; min-height: 50px; margin-top: 14px; }
 
-/* ── Right pane and Pace until Parts C and slice 3: what was beside the counter, in Clay's colours ── */
+/* ── Right: the tabs ── */
+.ck-tabs { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 22px; height: 65px; padding: 0 var(--ck-pad); border-bottom: 1px solid var(--clay-rule); background: var(--clay-base); }
+.ck-tabs button { position: relative; height: 100%; padding: 0 2px; border-radius: 0; color: var(--clay-soft); font-size: 14px; white-space: nowrap; }
+.ck-tabs button[aria-pressed="true"] { color: var(--clay-accent); font-weight: 650; }
+.ck-tabs button[aria-pressed="true"]::after { content: ""; position: absolute; right: 0; bottom: 0; left: 0; height: 3px; border-radius: 6px 6px 0 0; background: var(--clay-accent); }
+.ck-tabs .ck-ico { display: none; height: 44px; margin-left: auto; border-radius: 9px; color: var(--clay-accent); }
+
+/* ── Right: what the tabs hold. The older pieces inside (rows, notes, Ravelry's line) take Clay's colours from here ── */
 .ck .craft-inside { --foreground: var(--clay-ink); --muted-foreground: var(--clay-soft); --background: var(--clay-paper); --panel: var(--clay-base); --panel-muted: var(--clay-paper); --stroke: var(--clay-rule); --accent: var(--clay-accent); --accent-text: var(--clay-accent); --on-accent: var(--clay-base); --hi: var(--clay-focus);
   min-width: 0; color: var(--clay-ink); }
-.ck-right .craft-inside { padding: 4px var(--ck-pad) 24px; }
 .ck .craft-inside > section:last-child { border-bottom: 0; }
-/* The Pattern & yarn card is right below the line, so the line needs no button to it. */
+.ck-textile { position: relative; display: flex; align-items: center; justify-content: center; height: clamp(142px, 23vh, 250px); overflow: hidden; border-bottom: 1px solid var(--clay-rule); }
+.ck-textile > svg { display: block; flex-shrink: 0; width: 100%; height: 100%; }
+/* Dimmed in dark, as the mock dims it; light-dark() follows the page's own theme. */
+.ck-textile::after { content: ""; position: absolute; inset: 0; background: light-dark(transparent, color-mix(in srgb, black 23%, transparent)); }
+.ck-pattern { padding: 24px var(--ck-pad); }
+.ck-pattern-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
+.ck-right .ck-pattern h2 { min-width: 0; margin: 0; font: normal 28px/1.12 var(--ck-serif); letter-spacing: -.042em; overflow-wrap: anywhere; }
+.ck-pattern-head small { flex: none; color: var(--clay-soft); font-size: 14px; }
+.ck-right .ck-outline { padding: 0 15px; background: var(--clay-base); color: var(--clay-accent); font-size: 14px; white-space: nowrap; }
+.ck-sec { border-top: 1px solid var(--clay-rule); }
+.ck-sec summary { display: flex; align-items: center; gap: 12px; min-height: 57px; padding: 8px 0; border-radius: 9px; font-size: 16px; font-weight: 580; line-height: 1.3; list-style: none; cursor: pointer; }
+.ck-sec-flat { display: flex; align-items: center; gap: 12px; min-height: 57px; font-size: 16px; font-weight: 580; }
+.ck-secs { margin-top: 13px; }
+.ck-pattern-head + .ck-secs { margin-top: 0; }
+.ck-sec summary::-webkit-details-marker { display: none; }
+.ck-sec summary:focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
+.ck-sec-name { min-width: 0; overflow-wrap: anywhere; }
+.ck-sec[data-state="now"] { margin: 1px -14px; padding: 0 14px; border-top-color: transparent; border-radius: 12px; background: var(--clay-active); color: var(--clay-accent); }
+.ck-sec[data-state="now"] + .ck-sec { border-top-color: transparent; }
+.ck-tag { flex: none; margin-left: auto; font-size: 12px; font-weight: 600; }
+.ck-arrow { display: flex; flex: none; margin-left: auto; color: var(--clay-soft); }
+.ck-tag + .ck-arrow { margin-left: 2px; }
+.ck-sec[open] > summary .ck-arrow { transform: rotate(180deg); }
+.ck-sec-in { max-width: 49ch; margin: 0 14px 0 32px; padding-bottom: 18px; }
+.ck-sec-in > :is(p, small, ol) + :is(p, small) { margin-top: 7px; }
+.ck-right .ck-sec-in > p { font-size: 15px; line-height: 1.58; }
+.ck-sec-in small { display: block; color: var(--clay-soft); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.ck .ck-next-head { margin-top: 14px; font: inherit; font-size: 13px; font-weight: 650; letter-spacing: inherit; }
+.ck-ravel { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 15px; padding-top: 14px; border-top: 1px solid var(--clay-rule); }
+.ck-ravel button { flex: none; color: var(--clay-accent); font-size: 14px; }
+.ck-ravel small { min-width: 0; color: var(--clay-soft); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
+.ck-right .ck-empty { margin-top: 18px; padding-top: 26px; border-top: 1px solid var(--clay-rule); color: var(--clay-soft); font-size: 15px; }
+.ck-right .craft-notes button { min-height: 44px; color: var(--clay-accent); }
+.ck .ck-pattern > .ck-tool { margin-top: 18px; padding: 14px 0 0; border-top: 1px solid var(--clay-rule); border-bottom: 0; }
+.ck .ck-tool h3 { font: inherit; font-size: 15px; font-weight: 650; letter-spacing: inherit; }
+.ck-right .ck-tool p { margin-top: 6px; color: var(--clay-soft); font-size: 15px; }
+.ck-tool small { display: block; margin-top: 4px; color: var(--clay-soft); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.ck-tool li + li { margin-top: 10px; }
+.ck-tool .rv-go { min-height: 44px; }
+.ck-tool .rv-line { margin-top: 0; padding-left: 0; border-left: 0; }
+/* Ravelry's own button is right under its line, so the line needs none. */
 .ck-right .rv-card-open { display: none; }
-.ck-right-bar { display: none; }
+.ck-tool-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin-top: 8px; }
+.ck-gauge { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+.ck-gauge label { flex-basis: 100%; color: var(--clay-soft); font-size: 14px; }
+.ck-gauge input { width: 96px; min-height: 48px; padding: 0 12px; border: 1px solid var(--clay-outline); border-radius: 10px; background: var(--clay-base); color: var(--clay-ink); font-size: 16px; }
+.ck-gauge input:focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 1px; }
+.ck-gauge button { min-height: 48px; }
+.ck-gauge button:disabled { opacity: .45; cursor: default; }
+.ck-gauge small { flex-basis: 100%; margin-top: 0; }
+.ck-right .ck-tool .ck-tool-error { color: var(--clay-accent); font-weight: 600; }
+
+/* ── Pace until slice 3: what was beside the counter, in Clay's colours ── */
 .ck-pace { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .ck-pace-in { max-width: 760px; margin: 0 auto; padding: clamp(22px, 4vw, 40px) max(var(--ck-pad), env(safe-area-inset-right)) max(40px, env(safe-area-inset-bottom)) max(var(--ck-pad), env(safe-area-inset-left)); }
 .ck-pace-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .ck-pace .craft-today, .ck-pace .cp-strip { margin-top: 18px; border-top: 1px solid var(--stroke); }
 .ck-pace-head h1 { min-width: 0; overflow-wrap: anywhere; font: normal 44px/1.12 var(--ck-serif); letter-spacing: -.042em; }
+.ck-pace .ck-cut { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin-top: 2px; color: var(--clay-soft); font-size: 14px; }
+.ck-cut > span:not(:last-child)::after { content: "·"; margin-left: 14px; }
+.ck-cut button { color: var(--clay-accent); text-decoration: underline; text-underline-offset: 3px; }
+.ck-cut button:disabled { opacity: .45; cursor: default; }
 .ck-pace-note { position: absolute; bottom: max(20px, env(safe-area-inset-bottom)); left: 50%; z-index: 5; display: flex; align-items: center; gap: 15px; width: max-content; max-width: min(90vw, 560px); padding: 6px 19px; border-radius: 12px; background: var(--clay-active); color: var(--clay-accent); font-size: 14px; transform: translateX(-50%); }
 .ck-pace-note :is(button, a) { flex: none; text-decoration: underline; }
 
@@ -156,6 +218,9 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
   .ck-actions button { min-height: 59px; }
   .ck-footnote { font-size: 12px; }
   .ck-footnote button { padding: 0 4px; }
+  .ck-tabs { gap: 14px; }
+  .ck-tabs button:not(.ck-ico) .ck-i { display: none; }
+  .ck-right .ck-pattern h2 { font-size: 25px; }
 }
 @media (min-width: 851px) and (max-height: 820px) {
   .ck-top { padding-block: 12px; }
@@ -197,6 +262,13 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
   .ck-footnote .ck-note span, .ck-footnote .ck-desk span { display: none; }
   .ck-announce { font-size: 13px; }
   .ck-left .ck-announce button { min-width: auto; font-size: 13px; }
+  .ck-tabs { gap: 12px; height: 58px; }
+  .ck-tabs button { font-size: 13px; }
+  .ck-textile { height: 150px; }
+  .ck-pattern { padding: 18px; }
+  .ck-sec summary { gap: 8px; font-size: 15px; }
+  .ck-sec[data-state="now"] { margin-inline: -10px; padding-inline: 10px; }
+  .ck-sec-in { margin-inline: 0; }
 }
 /* A small two-pane screen no taller than the Duo: closer lines, so a shaping round's words still fit above the cue. */
 @media (min-width: 600px) and (max-width: 1050px) and (max-height: 760px), (horizontal-viewport-segments: 2) and (max-height: 760px) {
@@ -232,9 +304,15 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
   .ck-panes { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; }
   .ck-pane { grid-area: 1 / 1; border: 0; border-radius: 0; box-shadow: none; }
   .ck-pane[data-hidden] { visibility: hidden; }
-  .ck-right-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; height: 56px; padding: 0 14px 0 var(--ck-pad); border-bottom: 1px solid var(--clay-rule); background: var(--clay-base); }
-  .ck-right-bar h2 { font: normal 27px/1.12 var(--ck-serif); letter-spacing: -.042em; }
-  .ck-right .craft-inside { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+  .ck-tabs { gap: 14px; height: 56px; padding: 0 9px 0 var(--ck-pad); }
+  .ck-tabs button { font-size: 14px; }
+  .ck-tabs .ck-ico { display: inline-flex; }
+  .ck-textile { height: 175px; }
+  .ck-pattern { padding: 21px var(--ck-pad) max(24px, env(safe-area-inset-bottom)); }
+  .ck-right .ck-pattern h2 { font-size: 27px; }
+  .ck-sec summary { gap: 12px; font-size: 16px; }
+  .ck-sec[data-state="now"] { margin-inline: -11px; padding-inline: 11px; }
+  .ck-sec-in { margin-left: 28px; }
   .ck-top { padding: 13px var(--ck-pad); }
   .ck-left .ck-project { font-size: clamp(22px, 6.5vw, 29px); }
   .ck-section { margin-top: 0; font-size: 14px; }
@@ -267,6 +345,8 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
   .ck-header .ck-brand { min-width: 44px; justify-content: start; }
   .ck-brand b { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .ck-left .ck-project { font-size: 21px; }
+  .ck-tabs { gap: 10px; }
+  .ck-sec-in { margin-left: 0; }
   .ck-cue { padding: 12px 10px; }
   .ck-cue b { font-size: 14px; }
   .ck-cue span { font-size: 12px; }
@@ -307,7 +387,7 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
     gap: calc(env(viewport-segment-left 1 0, 50vw) - env(viewport-segment-right 0 0, 50vw) + 16px); }
   .ck-pane { grid-area: auto; border: 1px solid var(--clay-rule); border-radius: 18px; }
   .ck-pane[data-hidden] { visibility: visible; }
-  .ck-right-bar, .ck-left .ck-phone { display: none; }
+  .ck-tabs .ck-ico, .ck-left .ck-phone { display: none; }
   .ck-left .ck-desk { display: inline-flex; }
   /* Dialogs open in the left screen, never across the fold. */
   .ck-dialog { max-width: calc(env(viewport-segment-width 0 0, 50vw) - 32px); margin-left: max(16px, calc((env(viewport-segment-width 0 0, 50vw) - 440px) / 2)); }

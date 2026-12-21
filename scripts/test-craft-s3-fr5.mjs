@@ -191,7 +191,7 @@ await test("FR5 5 the before/after choice comes right under the total (above the
   const s = C.buildCraftView(scarf({ n: 455, done: 300, steps: [[120, "Re-time at 15 in"], [250, "Join skein 2"]] }));
   const screen = renderToStaticMarkup(createElement(CraftScreen, { view: s }));
   assert.ok(screen.indexOf('class="ck-instruction"') > 0 && screen.indexOf('class="ck-instruction"') < screen.indexOf('class="craft-earlier"'), "Now first, then the earlier steps");
-  assert.ok(screen.indexOf('class="craft-earlier"') < screen.indexOf("<h2>Parts</h2>"), "and they lead the pattern pane, which has no pinned bar over it");
+  assert.ok(screen.indexOf('class="craft-earlier"') < screen.indexOf('<div class="ck-secs">'), "and they lead the pattern pane's sections (slice 2: under its tabs and the piece's name)");
   const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8");
   assert.match(css, /\.craft-total-form \.craft-field, \.craft-total-form \.craft-toggle \{ scroll-margin-bottom: 220px; \}/);
   const sheets = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");

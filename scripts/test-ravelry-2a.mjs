@@ -713,7 +713,7 @@ await test("Card: \"pattern needs 437–722 yd\" with both numbers, one number o
   const screen = renderToStaticMarkup(createElement(CraftScreen, { view: { ...view, projects: [] } }));
   assert.match(screen, /<p>US 8 bamboo <button type="button" class="rv-go" aria-label="Edit the needles line">Edit<\/button><\/p>/, "the needles line under the name has Edit");
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(src, /label: "Yarn & tools", icon: "needle", onSelect: \(\) => setGearFocus\("yarn"\)/, "the ⋯ menu opens it on every craft screen");
+  assert.match(src, /label: "Yarn & tools", icon: "needle", onSelect: \(\) => showTab\("gear", true\)/, "the ⋯ menu opens the Yarn & tools tab on every craft screen (slice 2 Part C), where every Edit is");
 });
 await test("Needles & yarn sheet: the craft sheets' look, each row with Edit / Remove, what Save does before saving; Save is preview → commit with the preview's token", async () => {
   assert.ok(gearUi, "CraftGear.tsx exists");

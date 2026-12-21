@@ -398,7 +398,7 @@ await test("Screen: a pending band check is the cue (\"Tree 2 is finished · Cou
   assert.deepEqual(counter(html).cue, { kind: "band", title: "Tree 2 is finished", text: "Count is 195? Confirm to close it.", button: "Confirm" });
   // 083: the card names the row by its section number (row 72 is Waffle 3's first); the Notes list keeps the row's own number.
   assert.deepEqual([counter(html).number, counter(html).notes], ["1", ["extra dc in the turning chain"]]);
-  assert.match(html, /<h2>Notes<\/h2>[\s\S]*Row 72 · 2026-11-08[\s\S]*aria-label="Delete note: extra dc in the turning chain">Delete<\/button>/);
+  assert.match(html, /<h2>My notes<\/h2>[\s\S]*Row 72 · 2026-11-08[\s\S]*aria-label="Delete note: extra dc in the turning chain">Delete<\/button>/);
 });
 await test("Screen copy: plain words, no vendor names; the header has no Read only label", () => {
   const v = scarfInput(); v.timer = timer();

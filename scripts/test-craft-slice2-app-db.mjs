@@ -38,9 +38,11 @@ const { NextRequest } = await import("next/server.js");
 const { writeInternalAuthContext } = await import("../src/lib/supabase/internal-auth.ts");
 const soft = async (path) => { try { return await import(path); } catch (e) { console.error(`(not loaded: ${path}: ${e.message.split("\n")[0]})`); return {}; } };
 const ROUTES = {};
-for (const name of ["row", "total", "reached", "match", "switch-back", "raise-undo", "add-back", "quiet-timer", "row-gauge"]) ROUTES[name] = await import(`../src/app/api/craft/[projectId]/${name}/route.ts`);
+for (const name of ["row", "total", "reached", "match", "switch-back", "raise-undo", "add-back", "quiet-timer", "row-gauge", "sittings"]) ROUTES[name] = await import(`../src/app/api/craft/[projectId]/${name}/route.ts`);
 const detailRoute = await import("../src/app/api/craft/[projectId]/route.ts");
 const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
+const taskCraftRoute = await soft("../src/app/api/tasks/[id]/craft/route.ts"), PV = await soft("../src/lib/craft/pattern-view.ts"), A = await import("../src/lib/craft/actions.ts");
+const { CraftPaceView } = await soft("../src/components/craft/CraftDetails.tsx");
 const V = await soft("../src/lib/craft/counter-view.ts"), Q = await soft("../src/lib/craft/quiet-timer.ts"), L = await soft("../src/lib/craft/last-change.ts");
 
 const ctx = (projectId) => ({ params: Promise.resolve({ projectId }) });
@@ -326,6 +328,118 @@ try {
     assert.equal(shows(await getView(m.projectId)).cue.text, "Above the thumb gap · about 2.9 in so far");
     await saved(m.projectId, "row-gauge", { rows_per_inch: null });
     assert.equal(shows(await getView(m.projectId)).cue.text, "Above the thumb gap");
+  });
+
+  // ── Part C ─────────────────────────────────────────────────────────────────
+  const words = (markup) => markup.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+  /** Pace's line under a sitting the timer cut, as the screen draws it. */
+  const cutLine = (view) => { assert.equal(typeof CraftPaceView, "function"); const m = renderToStaticMarkup(createElement(CraftPaceView, { view, estimate: null, projectId: "p", reload: "k", onOpenPace() {}, onLog() {}, onAddBack() {}, onUndoAddBack() {} })).match(/<p class="ck-cut">([\s\S]*?)<\/p>/); return m ? words(m[1]) : null; };
+  /** A real quiet sitting the timer ended at its break time: started 5 hours ago, one round 10 minutes in, break 60, settled now. */
+  async function breakSitting() {
+    clearTimer();
+    const m = await mittensAt20();
+    await saved(m.projectId, "quiet-timer", { action: "start", client_key: tapKey(), part_id: m.m1 });
+    await saved(m.projectId, "row", tapNext(await getView(m.projectId)));
+    psql(`UPDATE craft_projects SET break_minutes = 60 WHERE project_id='${m.projectId}';`);
+    beganAgo(300);
+    psql(`SET session_replication_role = replica; UPDATE craft_counter_changes SET created_at = now() - interval '290 minutes' WHERE project_id='${m.projectId}'; UPDATE task_checklist_items SET completed_at = now() - interval '290 minutes' WHERE completed_at > now() - interval '1 hour' AND task_id IN (SELECT id FROM tasks WHERE project_id='${m.projectId}');`);
+    const cut = await saved(m.projectId, "quiet-timer", { action: "settle", client_key: tapKey() });
+    assert.equal(cut.result.saved?.ended_by, "break", JSON.stringify(cut.result));
+    const id = psql(`SELECT id FROM work_sessions WHERE project_id='${m.projectId}';`);
+    return { m, id, minutes: () => Number(psql(`SELECT minutes FROM work_sessions WHERE id='${id}';`)), cutMinutes: Number(psql(`SELECT cut_minutes FROM craft_sitting_details WHERE session_id='${id}';`)) };
+  }
+
+  await test("S2C db 1 Pace's Add back on a real sitting the quiet timer ended at the break: the line offers exactly the cut minutes, adding gives them to that sitting only, and its Undo takes them off, from the toast or from the line", async () => {
+    const { m, id, minutes, cutMinutes } = await breakSitting(), was = minutes(), time = A.minutesText(cutMinutes);
+    assert.ok(cutMinutes >= 200, `${cutMinutes} cut`);
+    let v = await getView(m.projectId);
+    assert.deepEqual(v.recent_sittings.find((x) => x.id === id).cut, { state: "offer", minutes: cutMinutes, change_id: null });
+    assert.equal(cutLine(v), `Ended by the timer Add back ${time}`);
+    const rowsBefore = shown(m.projectId), sessions = sessionsOf(m.projectId);
+    const added = await saved(m.projectId, "add-back", { action: "add", session_id: id });
+    v = added.view;
+    assert.equal(minutes(), was + cutMinutes);
+    assert.equal(cutLine(v), `Ended by the timer ${time} added back Undo`);
+    assert.equal(v.recent_sittings.find((x) => x.id === id).cut.change_id, added.result.change_id, "the line's Undo is the toast's");
+    // The same tap again (a retry): refused as already added, nothing added twice.
+    const again = await post(m.projectId, "add-back", { action: "add", session_id: id });
+    assert.deepEqual([again.status, again.body.reason, minutes()], [409, "already_added", was + cutMinutes]);
+    v = (await saved(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id })).view;
+    assert.equal(minutes(), was);
+    assert.equal(cutLine(v), `Ended by the timer Add back ${time}`, "offered again");
+    assert.deepEqual([shown(m.projectId), sessionsOf(m.projectId)], [rowsBefore, sessions], "no round and no other sitting changed");
+  });
+
+  await test("S2C db 2 Add back's edges say it plainly: over 24 hours isn't offered (and the server refuses it); once the sitting was edited its Undo is gone (and refused)", async () => {
+    const { m, id, minutes, cutMinutes } = await breakSitting();
+    const set = (n) => psql(`UPDATE work_sessions SET minutes = ${n} WHERE id='${id}';`);
+    const first = minutes();
+    set(1441 - cutMinutes);
+    assert.match(cutLine(await getView(m.projectId)), /can't be added back: the sitting would be over 24 hours$/);
+    const refused = await post(m.projectId, "add-back", { action: "add", session_id: id });
+    assert.deepEqual([refused.status, refused.body.reason, refused.body.error], [409, "too_long", "With those minutes the sitting would be over 24 hours. Nothing was changed."]);
+    set(first);
+    const added = await saved(m.projectId, "add-back", { action: "add", session_id: id });
+    set(minutes() + 5);
+    assert.match(cutLine(await getView(m.projectId)), /added back$/);
+    const undo = await post(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id });
+    assert.deepEqual([undo.status, undo.body.reason, undo.body.error], [409, "changed_since", "That sitting was changed since, so this can't be undone. Nothing was changed."]);
+  });
+
+  await test("S2C db 3 the row gauge typed in Yarn & tools comes back on the view, and the Pattern tab's 'so far' line comes and goes with it", async () => {
+    const m = await mittensAt20();
+    psql(`UPDATE craft_segments SET measure_unit='in', measure_amount=3 WHERE id='${m.segs.hand}';`);
+    const small = (v) => PV.patternModel(v).sections.find((x) => x.state === "now").small;
+    let v = await getView(m.projectId);
+    assert.equal(v.row_gauge, null);
+    assert.doesNotMatch(small(v).join(" "), /so far/);
+    v = (await saved(m.projectId, "row-gauge", { rows_per_inch: 7 })).view;
+    assert.deepEqual([v.row_gauge, small(v).includes("About 2.9 in so far at your row gauge.")], [7, true], JSON.stringify(small(v)));
+    v = (await saved(m.projectId, "row-gauge", { rows_per_inch: null })).view;
+    assert.equal(v.row_gauge, null);
+    assert.doesNotMatch(small(v).join(" "), /so far/);
+  });
+
+  await test("S2C db 4 Log sitting with the Hand still open: what the sheet says it saves is what the server saves (corrected rounds left out), and nothing in Top decreases is ticked or linked", async () => {
+    clearTimer();
+    const m = await mittensAt20(); // rounds 16 to 20 came from a correction
+    let v = await getView(m.projectId);
+    for (let i = 0; i < 2; i++) v = (await saved(m.projectId, "row", tapNext(v))).view;
+    const server = psql(`SELECT coalesce(string_agg(craft_row::text, ',' ORDER BY craft_row), '') FROM task_checklist_items WHERE craft_part_id='${m.m1}' AND is_done AND craft_tick_is_correction('${a.id}', id);`);
+    assert.equal(v.row_states.filter((x) => x.corrected).map((x) => x.row).join(","), server, "the screen knows the same corrections as the server");
+    assert.equal(server.split(",").length, 5);
+    const part = v.active_part, { rows: can, total } = A.loggableRows(v.row_states, part);
+    const top = Number(psql(`SELECT from_row FROM craft_segments WHERE id='${m.segs.top}';`));
+    assert.ok(can.every((x) => x.row < top) && total < top);
+    const from = can.filter((x) => x.done && x.corrected)[0].row - 1, form = { from, to: total, quarter: 0, note: "", key: `sit-${randomUUID()}`, minutesTouched: true, partway: false };
+    const plan = A.sittingPlan(can, total, form.from, form.to);
+    assert.equal(plan.link.length, 2, "two rounds were knitted");
+    assert.deepEqual([plan.tick, plan.untick, A.partwayRow(can, total, form.to)], [[], [], null]);
+    const res = await post(m.projectId, "sittings", A.logSittingBody(part, null, form, 25));
+    assert.equal(res.status, 201, JSON.stringify(res.body).slice(0, 300));
+    assert.deepEqual([res.body.result.saved_rows, res.body.result.in_progress_row ?? null], [plan.link, null]);
+    assert.equal(shows(res.body.view).number, "22", "the count is untouched");
+    assert.equal(doneIn(m.m1, m.segs.top), 0);
+  });
+
+  await test("S2C db 5 the task panel's place: any of the project's craft tasks gives the counter's own place and link; the open Hand's measuring step is named until Mark reached; a plain task and another person's task give nothing", async () => {
+    const m = await mittensAt20();
+    const ask = async (taskId, who = a) => { const r = await taskCraftRoute.GET(req(who, "GET", `/api/tasks/${taskId}/craft`), { params: Promise.resolve({ id: taskId }) }); assert.equal(r.status, 200); return r.json(); };
+    const taskOf = (segId) => psql(`SELECT task_id FROM craft_segments WHERE id='${segId}';`), hand = taskOf(m.segs.hand);
+    const step = psql(`SELECT id FROM task_checklist_items WHERE task_id='${hand}' AND craft_part_id IS NULL AND text LIKE 'Check: hand 3 in%';`);
+    const place = { project_id: m.projectId, craft: "knit", line: "Fake Mittens · Hand · Repeats completed 20" };
+    assert.deepEqual(await ask(hand), { resume: place, measure_step_ids: [step] });
+    const elsewhere = await ask(taskOf(m.segs.top));
+    assert.deepEqual(elsewhere.resume, place, "the project's place, whichever of its tasks is open");
+    assert.ok(!elsewhere.measure_step_ids.includes(step));
+    await saved(m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
+    const after = await ask(hand);
+    assert.deepEqual([after.resume.line, after.measure_step_ids], ["Fake Mittens · Top decreases · Round 1 of 6", []]);
+    const plain = randomUUID();
+    psql(`INSERT INTO tasks (id, user_id, title) VALUES ('${plain}', '${a.id}', 'Fake plain task');`);
+    assert.deepEqual(await ask(plain), { resume: null, measure_step_ids: [] });
+    const b = await user("craft-slice2-app-b");
+    assert.deepEqual(await ask(hand, b), { resume: null, measure_step_ids: [] }, "another person's task");
   });
 } finally {
   clearTimer();

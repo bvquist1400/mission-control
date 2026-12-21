@@ -82,7 +82,7 @@ await test("one pane or two: the stylesheet hides a pane exactly where CRAFT_TWO
     const two = mediaMatches(CRAFT_TWO_COLUMN_QUERY, screen);
     const hidden = applied(screen, ".ck-pane[data-hidden]").get("visibility") === "hidden";
     assert.equal(hidden, !two, label(screen));
-    assert.equal(applied(screen, ".ck-right-bar").get("display") === "flex", !two, `${label(screen)}: the pattern's × bar`);
+    assert.equal(applied(screen, ".ck-tabs .ck-ico").get("display") === "inline-flex", !two, `${label(screen)}: the pattern's ×`);
     assert.equal(applied(screen, ".ck-left .ck-phone").get("display") === "inline-flex", !two, `${label(screen)}: the Pattern button`);
   }
 });
@@ -206,7 +206,7 @@ await test("watchTwoColumn: turning two-column scrolls a scrolled page to the to
 });
 await test("CraftScreen hooks watchTwoColumn once on mount", () => {
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(screen, /import \{ watchTwoColumn \} from "@\/lib\/craft\/layout";/);
+  assert.match(screen, /import \{ [^}]*\bwatchTwoColumn \} from "@\/lib\/craft\/layout";/);
   assert.match(screen, /useEffect\(\(\) => watchTwoColumn\(window\), \[\]\);/);
 });
 

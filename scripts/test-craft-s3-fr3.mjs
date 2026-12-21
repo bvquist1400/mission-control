@@ -158,7 +158,9 @@ await test("Screen: a check before the current round is the cue (\"Before this r
   const html = renderToStaticMarkup(createElement(CraftScreen, { view: C.buildCraftView(mittenOneNow()) }));
   assert.deepEqual(counter(html).cue, { kind: "check", title: "Before this round", text: "Check: cuff 4 in from cast-on? Then switch to US 7", button: "Done" });
   assert.match(html, /<div class="ck-section"><button type="button" aria-label="[^"]*: parts">/);
-  assert.match(html, /aria-label="Work on this part: Cuff"|aria-label="Change total: Cuff"/);
+  // Slice 2 Part C: the Parts list left the pattern pane; "Work on this part" and "Change total…" are in the Parts sheet (the piece's name, ⋯ Parts…).
+  const mitten1 = C.buildCraftView(mittenOneNow());
+  assert.match(renderToStaticMarkup(createElement(PartsSheet, { open: true, onClose() {}, view: mitten1, send, onChangeTotal() {} })), /aria-label="Work on this part: Cuff"|aria-label="Change total: Cuff"/);
   const at16 = renderToStaticMarkup(createElement(CraftScreen, { view: C.buildCraftView(mitten({ castOnDone: true, cuffDone: 31, gussetDone: 15, active: "gusset" })) }));
   assert.match(at16, /<li class="craft-next-check">Before Round 17: Check: 48 sts, 13 between BOR and marker<\/li>/);
   assert.doesNotMatch(html + at16, /Claude|Anthropic|OpenAI|ChatGPT/);

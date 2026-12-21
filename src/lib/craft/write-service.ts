@@ -877,6 +877,7 @@ export async function writeAddBack(client: Client, userId: string, projectId: st
   const words: Record<string, string> = {
     not_cut: "Nothing to add back: the timer didn't cut this sitting.", already_added: "Those minutes were already added back.",
     already_undone: "That was already undone.", sitting_gone: "That sitting was deleted since.", later_change: "A later change is still in effect. Undo that first.",
+    too_long: "With those minutes the sitting would be over 24 hours.", changed_since: "That sitting was changed since, so this can't be undone.",
   };
   throw new CraftWriteError(409, `${words[String(result.reason)] ?? "Not saved."} Nothing was changed.`, String(result.reason ?? "refused"), { result });
 }

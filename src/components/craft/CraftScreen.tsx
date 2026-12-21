@@ -4,7 +4,7 @@ import type { CraftProjectOption, CraftView } from "@/lib/craft";
 import { CraftScreenMenu, type CraftMenuAction } from "@/components/craft/CraftScreenMenu";
 import { CraftHeader, LastChangeDialog, MatchDialog, ProjectsDialog, type CraftMode } from "@/components/craft/CraftChrome";
 import { CraftCounter, type Notice } from "@/components/craft/CraftCounter";
-import { CraftDetails, CraftPaceView } from "@/components/craft/CraftDetails";
+import { CraftDetails, CraftPaceView, tabButtonId, type DetailsTab } from "@/components/craft/CraftDetails";
 import {
   AddRowsSheet, BandCloseSheet, ChangeTotalSheet, CheckFirstSheet, ConvertSheet, CounterUndoSheet, FixCountSheet, LogSittingSheet, MarkReachedSheet, NoteSheet, PartsSheet,
   RaiseUndoSheet, ReachConfirmSheet, RelabelSheet, SwitchBackSheet, UndoRowsSheet, type BandCheck, type Send, type SendReply,
@@ -18,7 +18,7 @@ import { RavelryCardSheet, RavelryLinkSheet, RavelrySendSheet, hereFor, ravelryC
 import { linkForPart, type RavelryState } from "@/lib/ravelry/types";
 import { GearSheet, type GearFocus } from "@/components/craft/CraftGear";
 import { percentFor } from "@/lib/ravelry/progress";
-import { watchTwoColumn } from "@/lib/craft/layout";
+import { CRAFT_TWO_COLUMN_QUERY, watchTwoColumn } from "@/lib/craft/layout";
 import { reachRefusalText, reachedText, type ReachPlan } from "@/lib/craft/counter";
 import { reachedRepeatsText, type CraftPosition } from "@/lib/craft/measured";
 import { arrivalText, carryAfter, counterModel, dayClockSeconds, noticeMs, type CueAction } from "@/lib/craft/counter-view";
@@ -61,6 +61,8 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   const [awake, setAwake] = useState<boolean | null>(null);
   // Phone: the pattern covers the counter. Both panes stay mounted, so the count, the timer, open lines and both scrolls keep.
   const [reading, setReading] = useState(false);
+  // The right pane's tab. All three stay mounted, so a line opened by hand is still open on the way back.
+  const [tab, setTab] = useState<DetailsTab>("pattern");
   const [sheet, setSheet] = useState<SheetName | null>(null);
   // 084: Mark reached with shaping left asks first ("One decrease remaining. …").
   const [reachAsk, setReachAsk] = useState<{ partId: string; segmentId: string; name: string; message: string } | null>(null);
@@ -240,6 +242,15 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     setMode(next); setReading(false); hush();
     window.history.pushState(null, "", next === "pace" ? `${window.location.pathname}?view=pace` : window.location.pathname);
   }
+  const patternPane = useRef<HTMLElement | null>(null);
+  /** A tab of the right pane; on a phone the pane opens over the counter first. A different tab starts at its top. */
+  function showTab(next: DetailsTab, focus = false) {
+    if (next !== tab) patternPane.current?.scrollTo(0, 0);
+    setTab(next);
+    if (!window.matchMedia(CRAFT_TWO_COLUMN_QUERY).matches) setReading(true);
+    // From the ⋯ menu the cursor goes to the tab, once the menu has closed and handed it back.
+    if (focus) setTimeout(() => document.getElementById(tabButtonId(next))?.focus({ preventScroll: true }), 0);
+  }
   const wantsAwake = awake ?? running;
   const screenOn = useWakeLock(wantsAwake);
   function toggleAwake() {
@@ -335,6 +346,27 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     if (finishing) takeBack(finishing);
     else if (reachedUndo) setSheet("undo-reached");
     else openUndo("undo");
+  }
+
+  // ── Add back (rule 6) ──────────────────────────────────────────────────────
+  type Sitting = Screen["recent_sittings"][number];
+  /** Already so on the server (a retry of a tap that did land, or another screen's): the fresh view shows it, no alarm. */
+  const alreadySo = (reason: string, words: string) => ({ onNotOk: (reply: SendReply) => {
+    if (reply.status !== 409) return false;
+    void refresh();
+    if (reply.body?.reason !== reason) return false;
+    say(words); return true;
+  } });
+  function addBack(sitting: Sitting) {
+    if (!sitting.cut) return;
+    const time = minutesText(sitting.cut.minutes), label = `add-back-${sitting.id}`;
+    void act(label, "add-back", { action: "add", session_id: sitting.id }, { ...alreadySo("already_added", `${time} added back`), onOk: (reply) => {
+      const changeId = (reply.body?.result as { change_id?: string } | undefined)?.change_id;
+      say(`${time} added back`, changeId ? { button: { label: "Undo", onClick: () => undoAddBack(label, changeId, time) } } : {});
+    } });
+  }
+  function undoAddBack(label: string, changeId: string, time: string) {
+    void act(label, "add-back", { action: "undo", change_id: changeId }, { ...alreadySo("already_undone", `${time} taken off again`), onOk: () => say(`${time} taken off again`) });
   }
 
   // ── The cue ────────────────────────────────────────────────────────────────
@@ -453,7 +485,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     { label: "Undo last change…", icon: "undo", note: view.last_change ? `${view.last_change.title} · ${view.last_change.text}` : null, disabled: !view.last_change, onSelect: () => setSheet("last-change") },
     ...(hasRows || (part && !part.finished) ? [{ label: `Undo ${word}s…`, icon: "undo" as const, onSelect: () => openUndo("undo") }] : []),
     { label: "Add a note…", icon: "pen", onSelect: () => setSheet("note") },
-    { label: "Yarn & tools", icon: "needle", onSelect: () => setGearFocus("yarn") },
+    { label: "Yarn & tools", icon: "needle", onSelect: () => showTab("gear", true) },
     ...(ravelryOpen ? [{ label: "Ravelry…", icon: "yarn" as const, onSelect: openRavelry }] : []),
     { label: screenOn ? "Allow screen sleep" : "Keep screen awake", icon: "star", onSelect: toggleAwake },
     { label: "Projects", icon: "stack", onSelect: () => setSheet("projects") },
@@ -480,20 +512,22 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
       <CraftHeader mode={mode} onMode={showMode} onProjects={() => setSheet("projects")}
         menu={mode === "pace" ? null : <CraftScreenMenu projectId={view.project.id} projectName={view.project.name} canRemove={view.can_remove} partCount={view.parts.length} blockers={view.remove_blockers} actions={actions} setup={setup} />} />
       {mode === "pace" ? (
-        <CraftPaceView view={view} estimate={estimate} projectId={projectId} reload={paceKey} onOpenPace={() => setSheet("pace")} onAddRows={addRows} onLog={part ? () => setSheet("log") : null} />
+        <CraftPaceView view={view} estimate={estimate} projectId={projectId} reload={paceKey} onOpenPace={() => setSheet("pace")} onAddRows={addRows} onLog={part ? () => setSheet("log") : null}
+          locked={busy !== null || offline} busy={busy} onAddBack={addBack}
+          onUndoAddBack={(sitting) => { if (sitting.cut?.change_id) undoAddBack(`add-back-${sitting.id}`, sitting.cut.change_id, minutesText(sitting.cut.minutes)); }} />
       ) : (
         <div className="ck-panes">
           <CraftCounter model={model} view={view} offset={offset} carry={carrySeconds} busy={busy} offline={offline} hidden={reading} notice={notice}
             onDismiss={() => { hush(); setUnsent(null); }} onRetry={retry} awake={screenOn} ravelry={ravelryOpen} notes={rowNotes} undoFinish={Boolean(finishing || reachedUndo || hasRows)} patternRef={patternButton}
             on={{ projects: () => setSheet("projects"), parts: () => setSheet("parts"), timer: () => { void toggleTimer(); }, awake: toggleAwake, cue, next: nextRow, undo: undoFinish, count: setCount,
-              note: () => setSheet("note"), pattern: () => setReading(true), ravelry: openRavelry }} />
-          <CraftDetails view={view} estimate={estimate} busy={busy} hidden={!reading} ravelryLink={ravelryLink} ravelryBusy={ravelryBusy} lastSend={lastSend} closeRef={closeButton}
-            on={{ close: () => setReading(false), pickPart: (partId) => { void act(`part-${partId}`, "part", { part_id: partId, expected_part_id: part?.id ?? null }); }, total: openTotal,
-              checks: (label, ids) => { void markChecks(label, ids); }, deleteNote: (id) => { void act("note", "notes", { id }, { method: "DELETE" }); }, gear: setGearFocus,
-              ravelryLink: () => setRavelrySheet("link"), ravelrySend: () => setRavelrySheet("send"), ravelryCard: () => setRavelrySheet("card"), ravelryAgain: () => setRavelrySheet("again"), ravelryUnlink: () => { void unlinkRavelry(); } }} />
+              note: () => setSheet("note"), pattern: () => showTab("pattern"), ravelry: openRavelry }} />
+          <CraftDetails view={view} busy={busy} hidden={!reading} tab={tab} ravelryLink={ravelryLink} ravelryOpen={ravelryOpen} lastSend={lastSend} offline={offline} send={send} closeRef={closeButton} paneRef={patternPane}
+            on={{ close: () => setReading(false), tab: showTab, checks: (label, ids) => { void markChecks(label, ids); }, addNote: () => setSheet("note"),
+              deleteNote: (id) => { void act("note", "notes", { id }, { method: "DELETE" }); }, gear: setGearFocus,
+              ravelryLink: () => setRavelrySheet("link"), ravelrySend: () => setRavelrySheet("send"), ravelry: openRavelry }} />
         </div>
       )}
-      {mode === "pace" && notice && <div className="ck-pace-note" role={notice.tone === "fail" ? "alert" : "status"}><span>{notice.text}</span>{notice.button && <button type="button" onClick={notice.button.onClick}>{notice.button.label}</button>}{notice.href && <a href={notice.href} target="_blank" rel="noopener noreferrer">View ↗</a>}{notice.sticky && <button type="button" onClick={hush}>Dismiss</button>}</div>}
+      {mode === "pace" && <PaceNote offline={offline} retry={retry} notice={notice} onDismiss={() => { hush(); setUnsent(null); }} />}
 
       {sheet === "projects" && <ProjectsDialog projects={view.projects ?? []} currentId={projectId} currentName={view.project.name} onClose={close} />}
       {sheet === "match" && offer && <MatchDialog offer={offer} onPick={match} onClose={close} />}
@@ -561,5 +595,19 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
         onSaved={(next, summary) => { accept(next as Screen); say(`✓ Saved. ${summary}`); }} />}
       {part && <BandCloseSheet key={check?.segment_id ?? "none"} check={check} onClose={() => setCheck(null)} part={part} send={send} />}
     </main>
+  );
+}
+
+/** Pace's one line at the foot, with the counter's own words: offline, a write that got no answer, or what just happened. */
+function PaceNote({ offline, retry, notice, onDismiss }: { offline: boolean; retry: (() => void) | null; notice: Notice | null; onDismiss: () => void }) {
+  if (offline) return <div className="ck-pace-note" role="status"><span>Offline · not saved</span>{retry && <button type="button" onClick={retry}>Retry</button>}</div>;
+  if (retry) return <div className="ck-pace-note" role="alert"><span>Not saved. The connection dropped.</span><button type="button" onClick={retry}>Retry</button><button type="button" onClick={onDismiss}>Dismiss</button></div>;
+  if (!notice) return null;
+  return (
+    <div className="ck-pace-note" role={notice.tone === "fail" ? "alert" : "status"}><span>{notice.text}</span>
+      {notice.button && <button type="button" onClick={notice.button.onClick}>{notice.button.label}</button>}
+      {notice.href && <a href={notice.href} target="_blank" rel="noopener noreferrer">View ↗</a>}
+      {notice.sticky && <button type="button" onClick={onDismiss}>Dismiss</button>}
+    </div>
   );
 }

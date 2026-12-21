@@ -1,10 +1,10 @@
 /** Server-only reads using the caller's client, with RLS and explicit owner filters. */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
-import { buildCraftProjectList, buildCraftView, type CraftCounterChange, type CraftInput, type CraftProjectListInput, type CraftScreenView } from "@/lib/craft";
+import { buildCraftProjectList, buildCraftView, craftResumeOf, type CraftCounterChange, type CraftInput, type CraftProjectListInput, type CraftScreenView } from "@/lib/craft";
 import type { ReachPlan } from "@/lib/craft/counter";
 import { UNDOABLE, type LoggedChange } from "@/lib/craft/last-change";
-import type { CraftSections } from "@/lib/craft/measured";
+import { openMeasureSteps, type CraftSections, type MeasuredSegment } from "@/lib/craft/measured";
 import { chunks, pagedSelect } from "@/lib/supabase/batch";
 import { loadRavelryState } from "@/lib/ravelry/state";
 
@@ -150,14 +150,16 @@ async function loadOneCraftView(client: SupabaseClient<Database>, userId: string
     task_titles.push(...await pagedSelect<NonNullable<CraftInput["task_titles"]>[number]>((from, to) => client.from("tasks").select("id, title")
       .eq("user_id", userId).in("id", ids).order("id").range(from, to)));
   }
-  const [counter_changes, recent] = await Promise.all([counterChanges(client, userId, id), recentChanges(client, userId, id)]);
+  const finishedLinks = new Set(session_items.filter((link) => !link.in_progress).map((link) => link.checklist_item_id));
+  const [counter_changes, recent, corrected_ids, added_back] = await Promise.all([counterChanges(client, userId, id), recentChanges(client, userId, id),
+    correctedIds(client, userId, id, new Set(items.filter((item) => item.is_done && !finishedLinks.has(item.id)).map((item) => item.id))), addedBack(client, userId, id)]);
   const section_starts = await sectionStarts(client, userId, id);
   // 084: Switch back is offered while a converted section of the project is still open.
   const conversions_open = segments.filter((segment) => (segment as { kind?: string }).kind === "measured" && !(segment as { reached_at?: string | null }).reached_at).length;
   const moved_notes = await movedNotes(client, userId, id, segments, notes);
   const input = { project: projectResult.data, craft_project: craftResult.data, parts, segments, items,
     sessions, session_items, sitting_details, timer: timerResult.data, server_now: now.toISOString(), remove_blockers,
-    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts, conversions_open, moved_notes, ...recent };
+    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts, conversions_open, moved_notes, corrected_ids, added_back, ...recent };
   const first = buildCraftView(input);
   if (!first.active_part || first.active_part.finished) return first;
   // 083: the Mark reached cue for the screen's part, from the database's own rule (craft_reach_preview); 084: its sections'
@@ -277,6 +279,41 @@ async function recentChanges(client: SupabaseClient<Database>, userId: string, p
   return { recent_changes, last_next_at: last.data?.created_at ?? null };
 }
 
+const missingLog = (error: { code?: string }) => ["PGRST205", "42P01", "42703"].includes(error.code ?? "");
+/**
+ * Slice 2 Part C: craft_tick_is_correction (084) for the ticked rows in no sitting (`open`): the ones whose latest tick in
+ * the change log was a correction. Log sitting leaves them out, as the save does. Corrections are few, so they are read
+ * first, and later taps only for the rows they ticked. Before 084 (no such columns): none.
+ */
+async function correctedIds(client: SupabaseClient<Database>, userId: string, projectId: string, open: ReadonlySet<string>): Promise<string[]> {
+  type Tick = { created_at: string; id: string; ticked_ids: string[] | null };
+  if (!open.size) return [];
+  const read = (correction: boolean) => client.from("craft_counter_changes").select("id, created_at, ticked_ids").eq("user_id", userId).eq("project_id", projectId)
+    .eq("correction", correction).is("undone_at", null);
+  let corrections: Tick[];
+  try { corrections = await pagedSelect<Tick>((from, to) => read(true).order("created_at").order("id").range(from, to)); }
+  catch (error) { if (missingLog(error as { code?: string })) return []; throw error; }
+  const latest = new Map<string, Tick>();
+  const later = (a: Tick, b: Tick | undefined) => !b || a.created_at > b.created_at || (a.created_at === b.created_at && a.id > b.id);
+  for (const tick of corrections) for (const id of tick.ticked_ids ?? []) if (open.has(id) && later(tick, latest.get(id))) latest.set(id, tick);
+  for (const ids of chunks([...latest.keys()])) {
+    const taps = await pagedSelect<Tick>((from, to) => read(false).overlaps("ticked_ids", ids).order("created_at").order("id").range(from, to));
+    for (const tap of taps) for (const id of tap.ticked_ids ?? []) if (latest.has(id) && later(tap, latest.get(id))) latest.delete(id);
+  }
+  return [...latest.keys()];
+}
+
+/** Slice 2 Part C: the project's Add backs not undone (084). Before 084 (no such columns): none. */
+async function addedBack(client: SupabaseClient<Database>, userId: string, projectId: string): Promise<NonNullable<CraftInput["added_back"]>> {
+  const { data, error } = await client.from("craft_counter_changes").select("id, details").eq("user_id", userId).eq("project_id", projectId)
+    .eq("kind", "add_back").is("undone_at", null).order("created_at", { ascending: false }).order("id").limit(200);
+  if (error) { if (missingLog(error)) return []; throw error; }
+  return (data ?? []).flatMap((row) => {
+    const details = row.details as { session_id?: string; minutes_after?: number } | null;
+    return details?.session_id ? [{ change_id: row.id, session_id: details.session_id, minutes_after: typeof details.minutes_after === "number" ? details.minutes_after : null }] : [];
+  });
+}
+
 /** 083: each section's stored start and numbering (before 083: none, so every section is counted in the section). */
 async function sectionStarts(client: SupabaseClient<Database>, userId: string, projectId: string): Promise<NonNullable<CraftInput["section_starts"]>> {
   const rows = await pagedSelect<NonNullable<CraftInput["section_starts"]>[number]>((from, to) => client.from("craft_section_starts")
@@ -293,4 +330,55 @@ async function removeBlockers(client: SupabaseClient<Database>, userId: string, 
     throw error;
   }
   return Array.isArray(data) ? data.map(String) : null;
+}
+
+/** Slice 2 Part C: what the task panel shows for a task holding a craft section or rows (nothing for any other task). */
+export interface TaskCraft {
+  resume: { project_id: string; craft: string; line: string } | null;
+  /** The measuring steps on this task whose section is still open: marked reached on the counter, never ticked by hand. */
+  measure_step_ids: string[];
+}
+export async function loadTaskCraft(client: SupabaseClient<Database>, userId: string, taskId: string): Promise<TaskCraft> {
+  const none: TaskCraft = { resume: null, measure_step_ids: [] };
+  const [ownSegment, ownRow] = await Promise.all([
+    client.from("craft_segments").select("part_id").eq("user_id", userId).eq("task_id", taskId).order("id").limit(1).maybeSingle(),
+    client.from("task_checklist_items").select("craft_part_id").eq("user_id", userId).eq("task_id", taskId).not("craft_part_id", "is", null).order("id").limit(1).maybeSingle(),
+  ]);
+  if (ownSegment.error) throw ownSegment.error;
+  if (ownRow.error) throw ownRow.error;
+  const partId = ownSegment.data?.part_id ?? ownRow.data?.craft_part_id ?? null;
+  if (!partId) return none;
+  const own = await client.from("craft_parts").select("project_id").eq("user_id", userId).eq("id", partId).maybeSingle();
+  if (own.error) throw own.error;
+  if (!own.data) return none;
+  const projectId = own.data.project_id;
+  const [project, craft, parts, section_starts, plain] = await Promise.all([
+    client.from("projects").select("id, name").eq("user_id", userId).eq("id", projectId).maybeSingle(),
+    client.from("craft_projects").select("craft, gear, active_part_id").eq("user_id", userId).eq("project_id", projectId).maybeSingle(),
+    pagedSelect<Tables["craft_parts"]["Row"]>((from, to) => client.from("craft_parts").select("*").eq("user_id", userId).eq("project_id", projectId).order("id").range(from, to)),
+    sectionStarts(client, userId, projectId),
+    pagedSelect<NonNullable<CraftInput["plain_items"]>[number]>((from, to) => client.from("task_checklist_items").select("id, task_id, text, is_done, sort_order")
+      .eq("user_id", userId).eq("task_id", taskId).is("craft_part_id", null).order("id").range(from, to)),
+  ]);
+  if (project.error) throw project.error;
+  if (craft.error) throw craft.error;
+  if (!project.data || !craft.data) return none;
+  const items: CraftInput["items"] = [], segments: CraftInput["segments"] = [];
+  for (const ids of chunks(parts.map((part) => part.id))) {
+    const [rows, own] = await Promise.all([
+      pagedSelect<CraftInput["items"][number]>((from, to) => client.from("task_checklist_items").select("id, craft_part_id, craft_row, text, is_done, completed_at, task_id, sort_order")
+        .eq("user_id", userId).in("craft_part_id", ids).order("id").range(from, to)),
+      pagedSelect<Tables["craft_segments"]["Row"]>((from, to) => client.from("craft_segments").select("*").eq("user_id", userId).in("part_id", ids).order("id").range(from, to)),
+    ]);
+    items.push(...rows); segments.push(...own);
+  }
+  const task_titles: NonNullable<CraftInput["task_titles"]> = [];
+  for (const ids of chunks([...new Set(items.map((item) => item.task_id).filter((id): id is string => Boolean(id)))])) {
+    task_titles.push(...await pagedSelect<{ id: string; title: string }>((from, to) => client.from("tasks").select("id, title").eq("user_id", userId).in("id", ids).order("id").range(from, to)));
+  }
+  const onTask = segments.filter((segment) => segment.task_id === taskId) as MeasuredSegment[];
+  return {
+    resume: craftResumeOf({ project: project.data, craft_project: craft.data, parts, segments, items, task_titles, section_starts }),
+    measure_step_ids: [...openMeasureSteps(items as Parameters<typeof openMeasureSteps>[0], plain, onTask)],
+  };
 }

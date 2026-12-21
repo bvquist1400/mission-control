@@ -22,16 +22,9 @@
 .craft-inside > section { padding: 20px 0; border-bottom: 1px solid var(--stroke); }
 .craft-inside h2 { font-size: 22px; font-weight: 700; margin-bottom: 12px; }
 .craft-inside p { font-size: 14px; overflow-wrap: anywhere; }
-.craft-parts li, .craft-bands li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--stroke); font-size: 14px; }
-.craft-parts li > span, .craft-bands li > span:last-child { text-align: right; font-family: var(--font-plex-mono); font-size: 12px; }
-.craft-parts [aria-current], .craft-bands [aria-current] { color: var(--accent-text); font-weight: 600; }
-.craft-bands small { display: block; font-size: 12px; }
-.craft-strip { display: flex; gap: 3px; margin: 16px 0; }
-.craft-strip > span { min-width: 3px; height: 10px; border: 1px solid var(--stroke); background: var(--panel); }
-.craft-strip [data-state="done"] { background: var(--accent); }
-.craft-strip [data-state="current"] { background: var(--panel-muted); border: 2px solid var(--accent-text); }
-.craft-peek { border-left: 3px solid var(--accent-text); background: var(--panel); padding: 12px; margin-top: 16px; }
-.craft-peek h3 { font-size: 18px; font-weight: 700; }
+.craft-parts li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--stroke); font-size: 14px; }
+.craft-parts li > span { text-align: right; font-family: var(--font-plex-mono); font-size: 12px; }
+.craft-parts [aria-current] { color: var(--accent-text); font-weight: 600; }
 .craft-next { list-style: decimal; padding-left: 24px; }
 .craft-next li { padding: 8px 0; font-size: 14px; overflow-wrap: anywhere; }
 .craft-sittings li { border-bottom: 1px solid var(--stroke); padding: 12px 0; }

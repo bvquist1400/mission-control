@@ -454,17 +454,26 @@ const nums083 = (html) => html
   .replace(/ title="([^":]*): \d+–\d+, /g, ' title="$1: #–#, ').replace(/<(span|p)>(rows|rounds) \d+–\d+/g, "<$1>$2 #–#");
 /** One section of the pattern side by its heading ("Parts", "Bands", "Next rows"), from the pin or from the screen now. */
 const sectionOf = (html, heading) => html.match(new RegExp(`<section><h2>${heading}</h2>[\\s\\S]*?</section>`))?.[0] ?? null;
-await test("Before/after: the blanket and scarf screens' Parts, Bands and Next rows render byte for byte as at ca00c76, now in the pattern pane", () => {
+// Slice 2 Part C: Parts is the Parts sheet's list, Bands are the pattern's sections (same names and states, in order), and Next rows is
+// the same list inside the current section. The rows and the parts still have to match the pin byte for byte.
+const { PartsList } = await import("../src/components/craft/CraftSheets.tsx");
+const oneList = (html, cls) => html.match(new RegExp(`<(ul|ol) class="${cls}[^"]*">[\\s\\S]*?</\\1>`))?.[0] ?? null;
+const bandsOf = (html) => [...html.matchAll(/<li data-state="(\w+)"[^>]*><span>(?:✓ )?([^<]*)<\/span>/g)].map((m) => [m[2], { done: "done", current: "now", upcoming: "later" }[m[1]]]);
+const patternOf = (html) => [...html.matchAll(/<details class="ck-sec" data-state="(\w+)"[\s\S]*?<span class="ck-sec-name">([^<]*)</g)].map((m) => [m[2], m[1]]);
+await test("Before/after: the blanket and scarf screens' Parts, Bands and Next rows render as at ca00c76: the Parts sheet, the pattern's sections, and the current section's rows", () => {
   const pinned = JSON.parse(readFileSync(new URL("./fixtures/craft/screen-s1a.snapshot.json", import.meta.url), "utf8"));
   const now = pinnedInputs();
   assert.deepEqual(Object.keys(now), Object.keys(pinned));
   for (const [name, html] of Object.entries(pinned)) {
     const after = renderScreen(now[name]);
     assert.match(after, MENU, `${name}: menu`);
-    for (const heading of ["Parts", "Bands", "Next rows"]) {
-      assert.ok(sectionOf(html, heading), `${name}: ${heading} is in the pin`);
-      assert.equal(nums083(s3fr3(sectionOf(rightPane(after), heading) ?? "(missing)")), nums083(sectionOf(html, heading)), `${name}: ${heading} changed`);
-    }
+    for (const heading of ["Parts", "Bands", "Next rows"]) assert.ok(sectionOf(html, heading), `${name}: ${heading} is in the pin`);
+    const parts = renderToStaticMarkup(createElement(PartsList, { view: buildCraftView(now[name]), busy: null, onPick() {}, onChangeTotal() {} }));
+    assert.equal(nums083(s3fr3(oneList(parts, "craft-parts") ?? "(missing)")), nums083(oneList(sectionOf(html, "Parts"), "craft-parts")), `${name}: Parts changed`);
+    assert.equal(nums083(oneList(rightPane(after), "craft-next") ?? "(none)"), nums083(oneList(sectionOf(html, "Next rows"), "craft-next") ?? "(none)"), `${name}: Next rows changed`);
+    // A piece with no bands lists its rows under their own heading instead.
+    const bands = bandsOf(sectionOf(html, "Bands"));
+    if (bands.length) assert.deepEqual(patternOf(rightPane(after)).slice(0, bands.length), bands, `${name}: the sections are the bands`);
   }
 });
 await test("SSR gaps: the craft screen says round 22 of 24 (counted in the section, no part-wide ticked count beside it), and lists 29–31 next", () => {
