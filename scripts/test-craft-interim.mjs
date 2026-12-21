@@ -134,9 +134,10 @@ await test("One numbering (Astra): the Round done button, upcoming rows and the 
 /** The "Next rows" list on the inside screen: each row's displayed number, its section prefix and its words. */
 const nextList = (html) => {
   const list = html.match(/<ol class="craft-next">([\s\S]*?)<\/ol>/)?.[1] ?? "";
-  return [...list.matchAll(/<li(?: class="([^"]*)")?>([\s\S]*?)<\/li>/g)].filter((x) => !/craft-next-check/.test(x[1] ?? "")).map((x) => {
-    const span = x[2].match(/^<span>(?:([^<]*?) · )?(?:round|row) (\d+)<\/span><p>([^<]*)<\/p>$/i);
-    if (span) return { n: Number(span[2]), section: span[1] ?? null, words: span[3] };
+  return [...list.matchAll(/<li((?: [a-z-]+="[^"]*")*)>([\s\S]*?)<\/li>/g)].filter((x) => !/craft-next-check/.test(x[1] ?? "")).map((x) => {
+    // Slice 1 fix round 1 (item 9): a new section's name is on a line of its own above its first row, not in the label.
+    const span = x[2].match(/^(?:<b class="craft-then-sec">([^<]*)<\/b>)?<span>(?:([^<]*?) · )?(?:round|row) (\d+)<\/span><p>([^<]*)<\/p>$/i);
+    if (span) return { n: Number(span[3]), section: span[1] ?? span[2] ?? null, words: span[4] };
     // The old list: the row's raw words, whose leading "Rnd N" is the only number it shows.
     const raw = x[2].match(/^(?:Row|Rnd|Round)\s+(\d+)/i);
     return { n: raw ? Number(raw[1]) : null, section: null, words: x[2], raw: true };
@@ -169,9 +170,10 @@ await test("One numbering, whole counter screen (fix round 1): Next rows shows t
     }
     assert.equal(new Set(list.filter((x) => x.section !== null).map((x) => x.section)).size <= 1, true, `${name}: other sections are named`);
   }
-  // Across a section the row names its section, as the upcoming list does; the <ol> draws no marker of its own.
+  // Across a section the list names the new section, as the upcoming list does; the <ol> draws no marker of its own.
+  // Slice 1 fix round 1 (item 9): the name is on its own line above the section's first row, once.
   const html = render(buildCraftView(mitten({ handTicked: 19 })));
-  assert.deepEqual(nextList(html).map((x) => [x.section, x.n]), [[null, 20], [null, 21], ["Top decreases", 1], ["Top decreases", 2], ["Top decreases", 3]]);
+  assert.deepEqual(nextList(html).map((x) => [x.section, x.n]), [[null, 20], [null, 21], ["Top decreases", 1], [null, 2], [null, 3]]);
   assert.match(readFileSync(fileURLToPath(new URL("../src/components/craft/craft-clay.css", import.meta.url)), "utf8"), /\.craft-inside \.craft-next \{[^}]*list-style: none/, "the <ol> has no second, different number");
 });
 /** Hand kept as the pattern's numbers: labels Rnd 18–38 on the Hand's 21 rows, the stored choice 'pattern' from 18 (fix round 2, item 1). */

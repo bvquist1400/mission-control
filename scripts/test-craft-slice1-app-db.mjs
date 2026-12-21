@@ -449,8 +449,8 @@ await test("S1R1 F1 (A5) Next, the toast's Undo, Mark reached: the reached Hand 
 await test("S1R1 F2 (A5) Fix count 15 → 20 → 15, then Mark reached: no ghost rounds (Pace: Top 6 + 27 + 26)", async () => {
   const m = seedMittens(a.id);
   await convertRouted(a, m.projectId, [m.segs.hand]);
-  let r = await fixTo(m.projectId, m.m1, (await getView(a, m.projectId)).place, 20); age(m.projectId);
-  r = await fixTo(m.projectId, m.m1, r.body.view.place, 15); age(m.projectId);
+  const r = await fixTo(m.projectId, m.m1, (await getView(a, m.projectId)).place, 20); age(m.projectId);
+  await fixTo(m.projectId, m.m1, r.body.view.place, 15); age(m.projectId);
   await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
   assert.equal((await estimateOf(m.projectId)).rows_left, 6 + 27 + 26);
 });

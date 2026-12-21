@@ -371,7 +371,8 @@ await test("fix round 2 (Astra 3): the Duo's left header is compacted in craft-c
   assert.match(inner, /\.craft-pf \{ margin-top: 8px;/);
   assert.equal(css.slice(0, start).includes("(min-width: 600px)"), false, "no other two-column rule in the earlier Clay blocks");
   // Independent scrolling is the Duo block's, untouched here.
-  assert.doesNotMatch(inner, /overflow|height:\s*100|position: sticky/, "scrolling and pinning stay as craft.css sets them");
+  // (Slice 1 fix round 1: overflow-wrap, which only lets long words break, is not scrolling.)
+  assert.doesNotMatch(inner, /overflow(?!-wrap)|height:\s*100|position: sticky/, "scrolling and pinning stay as craft.css sets them");
   assert.match(inner, /\.craft-pf-now \{[^}]*font-size: 24px/);
 });
 
