@@ -44,6 +44,10 @@ const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)')
 const up084 = readFileSync(new URL("../supabase/migrations/084_craft_structure.sql", import.meta.url), "utf8");
 const down084 = readFileSync(new URL("../supabase/rollbacks/084_craft_structure.down.sql", import.meta.url), "utf8");
 const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t";
+// Craft slice 2 (085) sits on 084: it comes off before 084 and goes back after it.
+const up085 = readFileSync(new URL("../supabase/migrations/085_craft_quiet_timer.sql", import.meta.url), "utf8");
+const down085 = readFileSync(new URL("../supabase/rollbacks/085_craft_quiet_timer.down.sql", import.meta.url), "utf8");
+const has085 = () => psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,uuid,uuid,integer,text)') IS NOT NULL;") === "t";
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const asyncSql = (sql, dbUser = "postgres") => new Promise(resolve => { const child = spawn("docker", ["exec", "-i", container, "psql", "-U", dbUser, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"]); let stdout = "", stderr = ""; child.stdout.on("data", c => stdout += c); child.stderr.on("data", c => stderr += c); child.on("close", code => resolve({ code, stdout, stderr })); child.stdin.end(sql); });
 // Interactive sessions make the reviewed lock order reproducible, without timing luck.
@@ -539,6 +543,8 @@ ROLLBACK;`, target === "auth user" ? "supabase_admin" : "postgres");
         const fingerprint = () => psql(`SELECT md5(coalesce(string_agg(row_to_json(s)::text,',' ORDER BY s.id),'')) FROM work_sessions s; SELECT md5(coalesce(string_agg((to_jsonb(i)-'craft_part_id'-'craft_row')::text,',' ORDER BY i.id),'')) FROM task_checklist_items i; SELECT md5(coalesce(string_agg((id::text||coalesce(actual_minutes::text,'')),',' ORDER BY id),'')) FROM tasks;`);
         const before = fingerprint();
         // 084 comes off before the others are read: it renames 074's craft_rows (the 073 probe below) while applied.
+        const had085 = has085();
+        if (had085) psql(down085);
         const had084 = has084();
         if (had084) psql(down084);
         const had072 = psql("SELECT to_regprocedure('craft_setup_project(uuid,uuid,jsonb,text)') IS NOT NULL") === "t";
@@ -567,6 +573,7 @@ ROLLBACK;`, target === "auth user" ? "supabase_admin" : "postgres");
         if (had078) psql(up078);
         if (had083) psql(up083);
         if (had084) psql(up084);
+        if (had085) psql(up085);
     });
 }
 finally {

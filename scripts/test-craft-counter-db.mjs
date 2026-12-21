@@ -63,7 +63,10 @@ try {
     // 074's buttons through the 8-argument craft_rows.
     let r = await rpc(a, "craft_rows", { p_part_id: m.m1, p_expected_row: 43, p_to_row: null, p_mode: "done" }); assert.equal(r.status, "ok", JSON.stringify(r)); await check("074 done");
     r = await rpc(a, "craft_rows", { p_part_id: m.m1, p_expected_row: 44, p_to_row: 43, p_mode: "undo_one" }); assert.equal(r.status, "ok", JSON.stringify(r)); await check("074 undo_one");
-    r = await rpc(a, "craft_rows", { p_part_id: m.m1, p_expected_row: 43, p_to_row: 45, p_mode: "fix" }); assert.equal(r.status, "ok", JSON.stringify(r)); await check("074 fix");
+    // Slice 2 (085): the old part-wide Fix count is refused in plain words and changes nothing; two Row dones stand in.
+    r = await rpc(a, "craft_rows", { p_part_id: m.m1, p_expected_row: 43, p_to_row: 45, p_mode: "fix" }); assert.deepEqual([r.status, r.reason], ["refused", "fix_retired"], JSON.stringify(r)); await check("074 fix (refused)");
+    for (const at of [43, 44]) { r = await rpc(a, "craft_rows", { p_part_id: m.m1, p_expected_row: at, p_to_row: null, p_mode: "done" }); assert.equal(r.status, "ok", JSON.stringify(r)); }
+    await check("074 done x2");
     r = await rpc(a, "craft_rows", { p_part_id: m.m1, p_expected_row: 45, p_to_row: 43, p_mode: "undo" }); assert.equal(r.status, "ok", JSON.stringify(r)); await check("074 undo");
     age(m.projectId);
     // Slice 1 taps on a listed section.

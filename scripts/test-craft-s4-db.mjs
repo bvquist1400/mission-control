@@ -36,11 +36,15 @@ const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)')
 const up084 = readFileSync(new URL("../supabase/migrations/084_craft_structure.sql", import.meta.url), "utf8");
 const down084 = readFileSync(new URL("../supabase/rollbacks/084_craft_structure.down.sql", import.meta.url), "utf8");
 const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t";
+// Craft slice 2 (085) sits on 084: it comes off before 084 and goes back after it.
+const up085 = readFileSync(new URL("../supabase/migrations/085_craft_quiet_timer.sql", import.meta.url), "utf8");
+const down085 = readFileSync(new URL("../supabase/rollbacks/085_craft_quiet_timer.down.sql", import.meta.url), "utf8");
+const has085 = () => psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,uuid,uuid,integer,text)') IS NOT NULL;") === "t";
 // The S1-era tests below take 075 off and back on; 084 patches 075's planner and setup writer, so it comes off with
 // 075 and goes back after it (083 stays on, as it did before 084).
-let off084 = false;
-const down075Under084 = () => { if (has084()) { psql(down084); off084 = true; } psql(down075); };
-const up075Under084 = () => { psql(up075); if (off084) { psql(up084); off084 = false; } };
+let off084 = false, off085 = false;
+const down075Under084 = () => { if (has085()) { psql(down085); off085 = true; } if (has084()) { psql(down084); off084 = true; } psql(down075); };
+const up075Under084 = () => { psql(up075); if (off084) { psql(up084); off084 = false; } if (off085) { psql(up085); off085 = false; } };
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 function connection(label) {
   const child = spawn("docker", ["exec", "-i", container, "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"]);
@@ -212,6 +216,7 @@ INSERT INTO craft_yarns (user_id, project_id, part_id, name) VALUES ('${a.id}','
     assert.deepEqual([m, bl, gs].map((p) => projectState(p.projectId)), before, "every craft row, link, tick, unit and sitting is as 074 left it (075's one new column aside)");
     // 084 goes back on only now: it adds its own columns (each section's word and flat), proven in test-craft-structure-db.mjs.
     if (off084) { psql(up084); off084 = false; await waitForRpc(true); }
+    if (off085) { psql(up085); off085 = false; await waitForRpc(true); }
     // FR2: 075 records how each old part is numbered, from its rows: every S1C-made part reads its labels as row numbers.
     assert.equal(psql(`SELECT string_agg(DISTINCT row_numbering, ',') FROM craft_parts WHERE project_id IN ('${m.projectId}','${bl.projectId}','${gs.projectId}');`), "label");
     // And they keep working under 075: Row done on the cuff, the screens read them.
@@ -773,6 +778,8 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) VALUES ('$
     const sigs = ["craft_setup_fingerprint(uuid,uuid)", "craft_setup_plan(uuid,uuid)", "craft_setup_project(uuid,uuid,jsonb,text)"];
     const data = () => psql("SELECT count(*) FROM craft_parts; SELECT count(*) FROM task_checklist_items WHERE unit_count IS NOT NULL; SELECT count(*) FROM craft_sitting_details;");
     const kept = data();
+    const had085 = has085();
+    if (had085) psql(down085);
     const had084 = has084();
     if (had084) psql(down084);
     const had083 = has083();
@@ -795,12 +802,14 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) VALUES ('$
     assert.ok(has075());
     if (had083) psql(up083);
     if (had084) psql(up084);
+    if (had085) psql(up085);
     assert.equal(psql("SELECT has_function_privilege('authenticated','craft_reset_project(uuid,uuid,jsonb,text)','EXECUTE') AND NOT has_function_privilege('anon','craft_reset_project(uuid,uuid,jsonb,text)','EXECUTE');"), "t");
     await waitForRpc(true);
   });
 } finally {
   if (!has075()) { try { psql(up075); } catch (e) { failed++; console.error("restore 075 failed", e.message); } }
   if (off084) { try { psql(up084); } catch (e) { failed++; console.error("restore 084 failed", e.message); } }
+  if (off085) { try { psql(up085); } catch (e) { failed++; console.error("restore 085 failed", e.message); } }
   for (const id of users) psql(`DELETE FROM craft_timers WHERE user_id='${id}'; DELETE FROM work_sessions WHERE user_id='${id}'; DELETE FROM projects WHERE user_id='${id}';`);
   for (const id of users.reverse()) {
     const { error } = await admin.auth.admin.deleteUser(id);

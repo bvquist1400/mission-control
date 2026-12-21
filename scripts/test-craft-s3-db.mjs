@@ -35,6 +35,10 @@ const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)')
 const up084 = readFileSync(new URL("../supabase/migrations/084_craft_structure.sql", import.meta.url), "utf8");
 const down084 = readFileSync(new URL("../supabase/rollbacks/084_craft_structure.down.sql", import.meta.url), "utf8");
 const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t";
+// Craft slice 2 (085) sits on 084: it comes off before 084 and goes back after it.
+const up085 = readFileSync(new URL("../supabase/migrations/085_craft_quiet_timer.sql", import.meta.url), "utf8");
+const down085 = readFileSync(new URL("../supabase/rollbacks/085_craft_quiet_timer.down.sql", import.meta.url), "utf8");
+const has085 = () => psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,uuid,uuid,integer,text)') IS NOT NULL;") === "t";
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function connection(label) {
@@ -357,7 +361,9 @@ try {
     const id2 = r2.body.result.session_id;
     assert.equal(links(id2), "Blanket:63~");
     assert.equal((await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "undo", expected_row: 63, to_row: 61 })).status, 200);
-    assert.equal((await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 61, to_row: 65 })).status, 200);
+    // Slice 2 (085): the old part-wide Fix count is refused; rows 61–64 are ticked from the task list instead (no sitting).
+    assert.deepEqual(await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 61, to_row: 65 }).then((r) => [r.status, r.body.reason]), [409, "fix_retired"]);
+    psql(`UPDATE task_checklist_items SET is_done = true, completed_at = now() WHERE craft_part_id='${part}' AND craft_row BETWEEN 61 AND 64;`);
     assert.deepEqual([links(id), links(id2)], ["Blanket:61,Blanket:62", "Blanket:63~"], "Fix count and Undo leave speed alone");
     // Row 63 is ticked now (Fix count); a later sitting can't be partway through it, but it stays in progress in its sitting.
     assert.equal(current(part), 65);
@@ -558,11 +564,12 @@ try {
     await rowDone(a, s, part, 61, 61);
     assert.equal(timerRow(a.id).last_done_seconds, 4000);
     psql(`UPDATE craft_timers SET banked_seconds = 4100 WHERE user_id='${a.id}';`);
-    assert.equal((await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 62, to_row: 64 })).status, 200);
-    assert.equal(timerRow(a.id).last_done_seconds, 4100);
+    // Slice 2 (085): the old part-wide Fix count is refused and leaves it as it was.
+    assert.deepEqual(await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 62, to_row: 64 }).then((r) => [r.status, r.body.reason]), [409, "fix_retired"]);
+    assert.equal(timerRow(a.id).last_done_seconds, 4000);
     const other = blanket(a.id, 60);
     await rowDone(a, other, other.parts[0], 61, 61);
-    assert.equal(timerRow(a.id).last_done_seconds, 4100, "a Row done on another project leaves this timer alone");
+    assert.equal(timerRow(a.id).last_done_seconds, 4000, "a Row done on another project leaves this timer alone");
     clearTimer(a.id);
   });
 
@@ -585,15 +592,16 @@ try {
     r = await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "undo_one", to_row: 60, expected_row: 62 });
     assert.deepEqual([r.status, r.body.reason], [409, "stale"]);
     assert.equal(stored(), 3500, "nothing unticked: kept");
-    // Fix count forward only (61 → 63) stores it again.
+    // Slice 2 (085): the old part-wide Fix count is refused and leaves it; Row done (61, 62) stores it again.
     set("NULL");
-    r = await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 61, to_row: 63 });
-    assert.deepEqual([r.status, r.body.result.ticked, r.body.result.unticked], [200, [61, 62], []]);
-    assert.ok(stored() >= 3598, `Fix count forward stores it, got ${stored()}`);
-    // Fix count backward (63 → 62) clears it.
-    r = await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 63, to_row: 62 });
+    assert.deepEqual(await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 61, to_row: 63 }).then((r) => [r.status, r.body.reason]), [409, "fix_retired"]);
+    assert.equal(stored(), null, "a refused Fix count changes nothing");
+    await rowDone(a, s, part, 61, 62);
+    assert.ok(stored() >= 3598, `Row done stores it, got ${stored()}`);
+    // The toast's Undo (63 → 62) clears it.
+    r = await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "undo_one", expected_row: 63, to_row: 62 });
     assert.deepEqual([r.status, r.body.result.unticked], [200, [62]]);
-    assert.equal(stored(), null, "Fix count back clears it");
+    assert.equal(stored(), null, "Undo back clears it");
     // Undo rows (sheet) clears it.
     set(3500);
     r = await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "undo", expected_row: 62, to_row: 61 });
@@ -849,6 +857,8 @@ try {
     const kept = sessions();
     const finished = psql("SELECT count(*) FROM work_session_items WHERE NOT in_progress;");
     assert.notEqual(psql("SELECT count(*) FROM work_session_items WHERE in_progress;"), "0", "there are in-progress links to drop");
+    const had085 = has085();
+    if (had085) psql(down085);
     const had084 = has084();
     if (had084) psql(down084);
     const had083 = has083();
@@ -875,6 +885,7 @@ try {
     psql(up075);
     if (had083) psql(up083);
     if (had084) psql(up084);
+    if (had085) psql(up085);
     for (const fn of [...NEW_FUNCTIONS, ...replacedNow()]) assert.equal(psql(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), "t", fn);
   });
 } finally {

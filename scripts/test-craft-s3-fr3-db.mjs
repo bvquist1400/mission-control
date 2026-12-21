@@ -264,8 +264,11 @@ try {
     assert.deepEqual(gv.due_checks.map((c) => [C.checkBeforeText(c), c.text]), [["Before Round 17:", GUSSET_CHECK]]);
     psql(`UPDATE task_checklist_items SET is_done = false WHERE id IN ('${g.items["gus:15"]}','${g.items["gus:16"]}');`);
     assert.deepEqual((await getView(a, g.projectId)).due_checks, [], "on round 15 the check isn't due yet");
-    const fix = await post(rowRoute, a, g.projectId, "row", { part_id: g.gusset, mode: "fix", expected_row: 15, to_row: 18 });
-    assert.equal(fix.status, 200);
+    // Slice 2 (085): the old part-wide Fix count is refused; rounds 15–17 are ticked from the task list instead.
+    const refused = await post(rowRoute, a, g.projectId, "row", { part_id: g.gusset, mode: "fix", expected_row: 15, to_row: 18 });
+    assert.deepEqual([refused.status, refused.body.reason], [409, "fix_retired"]);
+    psql(`UPDATE task_checklist_items SET is_done = true, completed_at = now() WHERE id IN ('${g.items["gus:15"]}','${g.items["gus:16"]}','${g.items["gus:17"]}');`);
+    const fix = { body: { view: await getView(a, g.projectId) } };
     assert.equal(fix.body.view.active_part.current_row, 18);
     // FR4: passed, it is no longer a card that Row done asks about; it shows on the "earlier steps not ticked" list.
     assert.deepEqual(fix.body.view.due_checks, []);

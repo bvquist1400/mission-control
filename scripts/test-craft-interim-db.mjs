@@ -26,12 +26,16 @@ const psqlRaw = (path) => psql(readFileSync(new URL(path, root), "utf8"));
 // Craft slice 1 (084) sits on 083: applying or rolling back 083 under it takes 084 off first, and 084 goes back on
 // when 083 is applied again (so every test here runs on 083 + 084 as shipped, and 083's own steps run on 083).
 const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t";
-let off084 = false;
+// Craft slice 2 (085) sits on 084 the same way: off before it, back on after it.
+const has085 = () => psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,uuid,uuid,integer,text)') IS NOT NULL;") === "t";
+let off084 = false, off085 = false;
 const psqlFile = (path) => {
   if (!/083_craft_interim/.test(path)) return psqlRaw(path);
+  if (has085()) { psqlRaw("supabase/rollbacks/085_craft_quiet_timer.down.sql"); off085 = true; }
   if (has084()) { psqlRaw("supabase/rollbacks/084_craft_structure.down.sql"); off084 = true; }
   psqlRaw(path);
   if (off084 && path.startsWith("supabase/migrations/")) { psqlRaw("supabase/migrations/084_craft_structure.sql"); off084 = false; }
+  if (off085 && !off084 && path.startsWith("supabase/migrations/")) { psqlRaw("supabase/migrations/085_craft_quiet_timer.sql"); off085 = false; }
 };
 let passed = 0, failed = 0;
 const only = process.env.CRAFT_INTERIM_ONLY ? new RegExp(process.env.CRAFT_INTERIM_ONLY) : null;
@@ -632,7 +636,9 @@ try {
     const lc = await applyChoices(a, m, [secOf(lp, m, "top"), "fix"]);
     assert.equal((await relabel(a, m, { action: "undo", change_id: changeIdOf(lc) })).status, 200);
     assert.equal((await post(totalRoute, a, m.projectId, "total", { part_id: m.m1, total: 55, expected_total: 54, text: "k2tog" })).status, 200);
-    assert.equal((await post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "fix", expected_row: 43, to_row: 40 })).status, 200);
+    // Slice 2 (085): the old part-wide Fix count is retired (refused, nothing changed); Undo takes the count back instead.
+    assert.deepEqual(await post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "fix", expected_row: 43, to_row: 40 }).then((r) => [r.status, r.body.reason]), [409, "fix_retired"]);
+    assert.equal((await post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "undo", expected_row: 43, to_row: 40 })).status, 200);
     const frog = await post(frogRoute, a, m.projectId, "frog", { part_id: m.m1, expected_row: 40, from_row: 38, to_row: 39, idempotency_key: randomUUID() });
     assert.ok([200, 201].includes(frog.status), JSON.stringify(frog.body).slice(0, 200));
     assert.equal(starts(m), s, "starts unchanged");
@@ -660,7 +666,9 @@ try {
     };
     await step("Round done", () => post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "done", expected_row: 43 }));
     await step("Undo", () => post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "undo_one", expected_row: 44, to_row: 43 }));
-    await step("Fix count", () => post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "fix", expected_row: 43, to_row: 42 }));
+    // Slice 2 (085): the old part-wide Fix count is retired (refused, nothing changed); Undo takes the count back instead.
+    assert.deepEqual(await post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "fix", expected_row: 43, to_row: 42 }).then((r) => [r.status, r.body.reason]), [409, "fix_retired"]);
+    await step("Undo to 42", () => post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "undo", expected_row: 43, to_row: 42 }));
     await step("Ripped back", () => post(frogRoute, a, m.projectId, "frog", { part_id: m.m1, expected_row: 42, from_row: 41, to_row: 41, idempotency_key: randomUUID() }));
     await step("Round done x2", async () => { await post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "done", expected_row: 41 }); return post(rowRoute, a, m.projectId, "row", { part_id: m.m1, mode: "done", expected_row: 42 }); });
     await step("raise", () => post(totalRoute, a, m.projectId, "total", { part_id: m.m1, total: 55, expected_total: 54, text: "break yarn, draw through" }));
@@ -1145,6 +1153,8 @@ try {
   // ── S8 ──────────────────────────────────────────────────────────────────────
   await test("S8 rollback: craft_set_total stays exactly 083's (never 074's), lowering stays refused, the new functions go, the stored changes and starts are kept; re-apply brings Undo back; rolling back twice is safe", async () => {
     // 083's own rollback proof runs on 083: 084 (whose rollback is proven in test-craft-structure-db.mjs) is off for it.
+    const had085 = has085();
+    if (had085) psqlRaw("supabase/rollbacks/085_craft_quiet_timer.down.sql");
     const had084 = has084();
     if (had084) { psqlRaw("supabase/rollbacks/084_craft_structure.down.sql"); await schemaReloaded(a); }
     try {
@@ -1193,7 +1203,9 @@ try {
     assert.equal(u.status, 200, JSON.stringify(u.body).slice(0, 200));
     assert.equal(u.body.view.active_part.section.name, "Hand");
     } finally {
-      if (had084) { psqlRaw("supabase/migrations/084_craft_structure.sql"); await schemaReloaded(a); }
+      if (had084) psqlRaw("supabase/migrations/084_craft_structure.sql");
+      if (had085) psqlRaw("supabase/migrations/085_craft_quiet_timer.sql");
+      if (had084) await schemaReloaded(a);
     }
   });
 } finally {

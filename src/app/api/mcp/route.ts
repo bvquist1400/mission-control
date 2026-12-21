@@ -1299,7 +1299,7 @@ function createMcpServer(): McpServer {
   });
   const sectionChangesSchema = z.object({
     row_word: z.enum(['row', 'round']).optional().describe('This section\'s word'),
-    flat: z.boolean().optional().describe('Worked flat (right side / wrong side alternate) or in the round'),
+    flat: mcpBoolean().optional().describe('Worked flat (right side / wrong side alternate) or in the round'),
     start_side: z.enum(['rs', 'ws']).nullable().optional().describe('Flat: the side of the section\'s first row (null = carried from the section before)'),
     kind: z.enum(['fixed', 'measured']).optional().describe('fixed = a set number of listed rows; measured = repeat until a measurement (Mark reached ends it)'),
     measure_text: z.string().nullable().optional().describe('Measured: the measurement in the pattern\'s words, e.g. "hand 3 in above the thumb gap"'),

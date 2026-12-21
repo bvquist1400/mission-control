@@ -43,8 +43,19 @@ const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)')
 const up084 = readFileSync(new URL("../supabase/migrations/084_craft_structure.sql", import.meta.url), "utf8");
 const down084 = readFileSync(new URL("../supabase/rollbacks/084_craft_structure.down.sql", import.meta.url), "utf8");
 const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t";
+// Craft slice 2 (085) sits on 084: it comes off before 084 and goes back after it.
+const up085 = readFileSync(new URL("../supabase/migrations/085_craft_quiet_timer.sql", import.meta.url), "utf8");
+const down085 = readFileSync(new URL("../supabase/rollbacks/085_craft_quiet_timer.down.sql", import.meta.url), "utf8");
+const has085 = () => psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,uuid,uuid,integer,text)') IS NOT NULL;") === "t";
 let had083 = false;
 let had084 = false;
+let had085 = false;
+// Ravelry 2a: 078 adds craft_yarns.yards_needed_min to 071's table (and craft_gear_commits): it comes off before the
+// 071 rollback and goes back at the end, so the stack keeps the column (and the local types generator matches).
+const up078 = readFileSync(new URL("../supabase/migrations/078_craft_yarn_yards_min.sql", import.meta.url), "utf8");
+const down078 = readFileSync(new URL("../supabase/rollbacks/078_craft_yarn_yards_min.down.sql", import.meta.url), "utf8");
+const has078 = () => psql("SELECT to_regclass('public.craft_gear_commits') IS NOT NULL;") === "t";
+let had078 = false;
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function connection(label) {
@@ -176,6 +187,8 @@ let rights071, functions071;
 try {
   // FR1 (F5): the 071 state is captured from a FRESH 071 apply (071 down, 071 up), never from after 072's down.
   await test("072 applies on top of a fresh 071; the 071 rights are captured from that fresh apply", () => {
+    had085 = has085();
+    if (had085) psql(down085);
     had084 = has084();
     if (had084) psql(down084);
     had083 = has083();
@@ -184,6 +197,8 @@ try {
     if (has074()) psql(down074);
     if (has073()) psql(down073);
     if (functionNames().includes("craft_setup_project")) psql(down072);
+    had078 = has078();
+    if (had078) psql(down078);
     psql(down071); psql(up071);
     rights071 = rights(); functions071 = functionNames();
     assert.equal(functions071, "craft_check_ownership,craft_checklist_clear_deleted_part");
@@ -197,6 +212,7 @@ try {
     // as shipped; they come off again only for the two 072 rollback tests at the end.
     if (had083) psql(up083);
     if (had084) psql(up084);
+    if (had085) psql(up085);
   });
   await test("072 functions: SECURITY INVOKER, EXECUTE for authenticated and service_role only (not anon, not PUBLIC)", () => {
     for (const fn of FUNCTIONS) {
@@ -699,6 +715,7 @@ try {
   await test("072 down returns the schema to 071 (functions and rights), keeps craft rows; 072 re-applies", () => {
     const data = () => psql(`SELECT count(*) FROM craft_parts; SELECT count(*) FROM task_checklist_items WHERE craft_part_id IS NOT NULL;`);
     const kept = data();
+    if (has085()) psql(down085);
     if (has084()) psql(down084);
     if (has083()) psql(down083);
     if (has075()) psql(down075);
@@ -743,13 +760,17 @@ try {
     psql(up075);
     assert.equal(psql("SELECT has_table_privilege('service_role','craft_parts','SELECT') AND NOT has_table_privilege('service_role','craft_parts','TRUNCATE');"), "t", "the stack is left with 072 applied over a fresh 071");
     // The two 072 rollback tests are done: 083 and 084 go back on (the stack ends as it started).
+    if (had078) psql(up078);
     if (had083) psql(up083);
     if (had084) psql(up084);
-    had083 = had084 = false;
+    if (had085) psql(up085);
+    had078 = had083 = had084 = had085 = false;
   });
 } finally {
+  if (had078) psql(up078);
   if (had083) psql(up083);
   if (had084) psql(up084);
+  if (had085) psql(up085);
   for (const id of users.reverse()) {
     const { error } = await admin.auth.admin.deleteUser(id);
     if (error) { failed++; console.error("cleanup failed", error.message); }

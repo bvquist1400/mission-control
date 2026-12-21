@@ -672,6 +672,9 @@ UPDATE task_checklist_items SET completed_at = now() - interval '${lastTapAgoMin
   // ── 084 reads every project as it read before ───────────────────────────
   await test("Backfill: every pre-084 section reads as before (fixed, its piece's word, flat for rows, no measured fields) and keeps its updated_at", async () => {
     // Real 083 rows: roll 084 back, seed, apply 084 again (the last test, so the reload doesn't race the others).
+    // Craft slice 2 (085) sits on 084: off before it, back on after it.
+    const had085 = psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,uuid,uuid,integer,text)') IS NOT NULL;") === "t";
+    if (had085) psql(readFileSync(new URL("supabase/rollbacks/085_craft_quiet_timer.down.sql", root), "utf8"));
     psql(readFileSync(new URL("supabase/rollbacks/084_craft_structure.down.sql", root), "utf8"));
     let m, stamps;
     const stampsOf = (ids) => psql(`SELECT string_agg(s.id || '=' || s.updated_at, ',' ORDER BY s.id) FROM craft_segments s WHERE s.part_id IN ('${ids.join("','")}');
@@ -683,6 +686,7 @@ UPDATE task_checklist_items SET completed_at = now() - interval '${lastTapAgoMin
       stamps = stampsOf([m.m1, m.m2, m.m3]);
     } finally {
       psql(readFileSync(new URL("supabase/migrations/084_craft_structure.sql", root), "utf8"));
+      if (had085) psql(readFileSync(new URL("supabase/migrations/085_craft_quiet_timer.sql", root), "utf8"));
     }
     assert.equal(psql(`SELECT string_agg(DISTINCT kind || ':' || row_word || ':' || flat || ':' || repeat_rows || ':' || (measure_text IS NULL) || ':' || (reached_at IS NULL), ',') FROM craft_segments WHERE part_id IN ('${m.m1}','${m.m2}');`), "fixed:round:false:1:true:true");
     assert.equal(psql(`SELECT string_agg(DISTINCT kind || ':' || row_word || ':' || flat, ',') FROM craft_segments WHERE part_id = '${m.m3}';`), "fixed:row:true", "a piece in rows gives its sections the word and flat");

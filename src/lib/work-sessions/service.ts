@@ -254,7 +254,12 @@ interface LoadedProject {
   tasks: TaskRow[];
   items: ItemRow[];
   sessions: WorkSessionView[];
+  /** Slice 2 (Pace P3): every open measured section with rows still left (left ≥ 1), whether or not any are unsaved. */
+  openSections: OpenMeasuredSection[];
 }
+
+/** An open measured section and the rows it still counts as left (rule 8b), from `openSectionsOf`. */
+export interface OpenMeasuredSection { segment_id: string; part_id: string; left: number }
 
 async function loadProjectData(supabase: SupabaseClient, userId: string, projectId: string): Promise<LoadedProject> {
   const project = await loadProject(supabase, userId, projectId);
@@ -269,12 +274,14 @@ async function loadProjectData(supabase: SupabaseClient, userId: string, project
   ]);
   if (sectionsResult.error) throw sectionsResult.error;
   const items = await loadItems(supabase, userId, tasks.map((task) => task.id));
+  const open = await openMeasuredItems(supabase, userId, projectId, items);
   return {
     project,
     sections: (sectionsResult.data ?? []) as LoadedProject["sections"],
     tasks,
-    items: [...items, ...(await openMeasuredItems(supabase, userId, projectId, items))],
+    items: [...items, ...open.items],
     sessions,
+    openSections: open.sections,
   };
 }
 
@@ -289,16 +296,19 @@ let warnedNoMeasured = false;
  * section's last row. Fix round 1: where Convert took listed rounds away, the k-th round still to come copies the k-th
  * of those (a section with nothing knitted has no last row to copy); else the repeat line's stitch type and the
  * section's first stitch count. Computed on every read, never stored; their ids start with "open:".
+ * Slice 2 (Pace P3): also returns every open section with rows left (left ≥ 1), so a section whose rows left are all
+ * saved but unticked (8 estimated, 8 knitted, the 8th undone) still reads "At least" (it adds no "open:" row).
  */
-async function openMeasuredItems(supabase: SupabaseClient, userId: string, projectId: string, items: ItemRow[]): Promise<ItemRow[]> {
+async function openMeasuredItems(supabase: SupabaseClient, userId: string, projectId: string, items: ItemRow[]): Promise<{ items: ItemRow[]; sections: OpenMeasuredSection[] }> {
+  const none = { items: [] as ItemRow[], sections: [] as OpenMeasuredSection[] };
   // Fix round 1 (Codex P2-2, Fable P2-3): the project's pieces, not only those with a saved row: a converted section with
   // nothing knitted yet can be a piece's only work, and it still counts its rounds.
   const partsResult = await supabase.from("craft_parts").select("id, total_rows, stitch_count").eq("user_id", userId).eq("project_id", projectId);
   const missing = (error: { code?: string } | null) => error && ["42703", "42P01", "PGRST204", "PGRST205"].includes(error.code ?? "");
-  if (missing(partsResult.error)) return [];
+  if (missing(partsResult.error)) return none;
   if (partsResult.error) throw partsResult.error;
   const parts = (partsResult.data ?? []) as Array<{ id: string; total_rows: number; stitch_count: number | null }>;
-  if (!parts.length) return [];
+  if (!parts.length) return none;
   const [segmentsResult, conversionsResult] = await Promise.all([
     supabase.from("craft_segments").select("id, part_id, task_id, name, from_row, to_row, kind, reached_at, estimate_repeats, repeat_rows, start_stitches")
       .eq("user_id", userId).in("part_id", parts.map((part) => part.id)).eq("kind", "measured").is("reached_at", null),
@@ -307,12 +317,12 @@ async function openMeasuredItems(supabase: SupabaseClient, userId: string, proje
   if (missing(segmentsResult.error)) {
     if (!warnedNoMeasured) console.error("craft_segments has no measured columns (migration 084 not applied); no open measured sections");
     warnedNoMeasured = true;
-    return [];
+    return none;
   }
   if (segmentsResult.error) throw segmentsResult.error;
   if (conversionsResult.error && !missing(conversionsResult.error)) throw conversionsResult.error;
   const segments = (segmentsResult.data ?? []) as (MeasuredSegment & { start_stitches?: number | null })[];
-  if (!segments.length) return [];
+  if (!segments.length) return none;
   const linesResult = await supabase.from("craft_repeat_lines").select("segment_id, line, stitch_type").eq("user_id", userId).in("segment_id", segments.map((segment) => segment.id));
   if (linesResult.error && !missing(linesResult.error)) throw linesResult.error;
   // The rows Convert took away, per section in their order: the k-th round still to come costs what the k-th taken away
@@ -327,8 +337,10 @@ async function openMeasuredItems(supabase: SupabaseClient, userId: string, proje
   const lineType = new Map(((linesResult.data ?? []) as Array<{ segment_id: string; line: number; stitch_type: string | null }>)
     .filter((line) => line.line === 1 && line.stitch_type).map((line) => [line.segment_id, line.stitch_type as string]));
   const out: ItemRow[] = [];
+  const sections: OpenMeasuredSection[] = [];
   for (const part of parts) {
     for (const open of openSectionsOf(part, items.map((item) => ({ craft_part_id: item.craft_part_id ?? null, craft_row: item.craft_row ?? null, is_done: item.is_done })), segments)) {
+      if (open.left >= 1) sections.push({ segment_id: open.segment_id, part_id: part.id, left: open.left });
       if (open.unsaved <= 0 || !open.task_id) continue;
       const mine = items.filter((item) => item.craft_part_id === part.id && item.craft_row !== null && item.craft_row !== undefined
         && item.craft_row >= open.from_row && item.craft_row <= open.to_row).sort((a, b) => (a.craft_row as number) - (b.craft_row as number));
@@ -350,7 +362,7 @@ async function openMeasuredItems(supabase: SupabaseClient, userId: string, proje
       }
     }
   }
-  return out;
+  return { items: out, sections };
 }
 
 async function loadOtherProjectRates(
@@ -420,12 +432,12 @@ export async function loadProjectPaceInput(
   userId: string,
   projectId: string,
   today: string
-): Promise<{ project: { id: string; name: string }; input: PaceInput }> {
+): Promise<{ project: { id: string; name: string }; input: PaceInput; openSections: OpenMeasuredSection[] }> {
   requireUuid(projectId, "project_id");
   if (!isDateOnly(today)) bad("today must be YYYY-MM-DD");
   const data = await loadProjectData(supabase, userId, projectId);
   const otherRates = await loadOtherProjectRates(supabase, userId, data.project.unit_label, projectId);
-  return { project: { id: data.project.id, name: data.project.name }, input: paceInputFrom(data, today, otherRates) };
+  return { project: { id: data.project.id, name: data.project.name }, input: paceInputFrom(data, today, otherRates), openSections: data.openSections };
 }
 
 export interface ProjectForecastResult {

@@ -26,7 +26,7 @@ export async function getCraftPace(client: SupabaseClient<Database>, userId: str
   const projects: CraftPaceEntry[] = [];
   for (const craft of crafts) {
     try {
-      const [{ project, input }, parts] = await Promise.all([
+      const [{ project, input, openSections }, parts] = await Promise.all([
         loadProjectPaceInput(client as unknown as SupabaseClient, userId, craft.project_id, today),
         pagedSelect<EstimatePart>((from, to) => client.from("craft_parts").select("id, name, sort_order, row_word, total_rows, stitch_count")
           .eq("user_id", userId).eq("project_id", craft.project_id).order("id").range(from, to)),
@@ -40,14 +40,14 @@ export async function getCraftPace(client: SupabaseClient<Database>, userId: str
         }
       }
       // 084 (rule 8b): an open measured section's rounds still to come are rows left here too (the same rows the forecast counts).
-      const openRows = new Map<string, number>();
       for (const item of input.items) {
         if (!item.id.startsWith(OPEN_ROW_ID_PREFIX) || !item.craft_part_id || typeof item.craft_row !== "number") continue;
         rows.push({ item_id: item.id, part_id: item.craft_part_id, row: item.craft_row, is_done: false, completed_at: null });
-        const segmentId = item.id.slice(OPEN_ROW_ID_PREFIX.length).split(":")[0];
-        openRows.set(segmentId, (openRows.get(segmentId) ?? 0) + 1);
       }
-      const openPartIds = [...new Set(rows.filter((row) => row.item_id.startsWith(OPEN_ROW_ID_PREFIX)).map((row) => row.part_id))];
+      // Slice 2 (Pace P3): open sections come from openSectionsOf (left ≥ 1), not from the "open:" rows, which a section
+      // whose rows left are all saved but unticked doesn't have ("8 estimated, knit 8, Undo the 8th" is still "At least").
+      const openRows = new Map(openSections.map((open) => [open.segment_id, open.left]));
+      const openPartIds = [...new Set(openSections.map((open) => open.part_id))];
       const estimate = buildCraftEstimate({ pace: input, parts, rows, active_part_id: craft.active_part_id, open_part_ids: openPartIds });
       projects.push({ project_id: craft.project_id, name: project.name, estimate: openRows.size ? await untilItMeasures(client, userId, estimate, parts, rows, openRows) : estimate, error: null });
     } catch (failure) {

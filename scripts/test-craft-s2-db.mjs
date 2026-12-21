@@ -39,6 +39,10 @@ const has083 = () => psql("SELECT to_regprocedure('craft_reach(uuid,uuid,text)')
 const up084 = readFileSync(new URL("../supabase/migrations/084_craft_structure.sql", import.meta.url), "utf8");
 const down084 = readFileSync(new URL("../supabase/rollbacks/084_craft_structure.down.sql", import.meta.url), "utf8");
 const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t";
+// Craft slice 2 (085) sits on 084: it comes off before 084 and goes back after it.
+const up085 = readFileSync(new URL("../supabase/migrations/085_craft_quiet_timer.sql", import.meta.url), "utf8");
+const down085 = readFileSync(new URL("../supabase/rollbacks/085_craft_quiet_timer.down.sql", import.meta.url), "utf8");
+const has085 = () => psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,uuid,uuid,integer,text)') IS NOT NULL;") === "t";
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function connection(label) {
@@ -95,7 +99,7 @@ const detailRoute = await import("../src/app/api/craft/[projectId]/route.ts");
 const { loadSetupSnapshot } = await import("../src/lib/craft/setup-service.ts");
 const { planCraftSetup, craftSetupPayload } = await import("../src/lib/craft/setup.ts");
 const { getProjectPace, getProjectForecast, logWorkSession } = await import("../src/lib/work-sessions/service.ts");
-const { fixCountPlan, setTotalPlan, sittingPlan } = await import("../src/lib/craft/actions.ts");
+const { setTotalPlan, sittingPlan } = await import("../src/lib/craft/actions.ts");
 
 const lit = (t) => `$lit$${t}$lit$`;
 const ctx = (projectId) => ({ params: Promise.resolve({ projectId }) });
@@ -231,21 +235,20 @@ try {
     assert.deepEqual([r.body.result.unticked, r.body.result.current_row], [[57, 58], 57]);
     r = await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "undo", expected_row: 57, to_row: 60 });
     assert.equal(r.status, 400);
-    const plan = fixCountPlan(rowStates(part), 157, 65);
+    // Slice 2 (085): the old part-wide Fix count is retired: refused in plain words, nothing changed.
+    const before = doneRows(part);
     r = await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 57, to_row: 65 });
-    assert.equal(r.status, 200);
-    assert.deepEqual(r.body.result.ticked, plan.tick);
-    assert.equal(r.body.result.current_row, plan.next);
-    assert.deepEqual(r.body.result.ticked, [57, 58, 59, 60, 61, 62, 63, 64]);
-    r = await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 65, to_row: 61 });
-    assert.deepEqual([r.body.result.unticked, r.body.result.current_row], [[61, 62, 63, 64], 61]);
+    assert.deepEqual([r.status, r.body.reason, r.body.error], [409, "fix_retired", "Fix count works on one section now. Use Fix count… in the ⋯ menu. Nothing was changed."]);
+    assert.equal(doneRows(part), before);
+    assert.equal(current(part), 57);
   });
 
   await test("Fix count only touches rows between the old and new row: a row ticked ahead (by chat) stays ticked", async () => {
     const s = blanket(a.id), [part] = s.parts;
     psql(`UPDATE task_checklist_items SET is_done = true WHERE id='${s.items["Blanket:70"]}';`);
-    const r = await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 59, to_row: 62 });
-    assert.deepEqual(r.body.result.ticked, [59, 60, 61]);
+    // Slice 2 (085): the old part-wide Fix count is refused; three Row dones take the count to 62 instead.
+    assert.deepEqual(await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 59, to_row: 62 }).then((r) => [r.status, r.body.reason]), [409, "fix_retired"]);
+    for (const row of [59, 60, 61]) assert.equal((await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "done", expected_row: row })).status, 200);
     assert.match(doneRows(part), /,70$/);
     const back = await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "undo", expected_row: 62, to_row: 60 });
     assert.deepEqual(back.body.result.unticked, [60, 61]);
@@ -655,7 +658,10 @@ try {
     const s = blanket(a.id, 60), [part] = s.parts;
     await startTimerAgo(a, s, part, 25);
     assert.equal(timerRow(a.id).start_row, 61);
-    assert.equal((await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 61, to_row: 59 })).status, 200);
+    // Slice 2 (085): the old part-wide Fix count is refused (the timer is untouched); Undo back to 59 lowers it instead.
+    assert.deepEqual(await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "fix", expected_row: 61, to_row: 59 }).then((r) => [r.status, r.body.reason]), [409, "fix_retired"]);
+    assert.deepEqual([timerRow(a.id).start_row, timerRow(a.id).version], [61, 1]);
+    assert.equal((await post(rowRoute, a, s.projectId, "row", { part_id: part, mode: "undo", expected_row: 61, to_row: 59 })).status, 200);
     assert.deepEqual([timerRow(a.id).start_row, timerRow(a.id).version], [59, 2]);
     await rowDone(a, s, part, 59, 59);
     const view = await getView(a, s.projectId);
@@ -941,6 +947,8 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) SELECT '${
   await test("073 down returns the schema to 072 exactly (every craft function's body and grants, craft_timers' columns) on a fresh 072 capture; craft rows and sittings stay; 073 re-applies", () => {
     const keep = () => psql("SELECT md5(coalesce(string_agg(to_jsonb(s)::text, ',' ORDER BY s.id), '')) FROM work_sessions s; SELECT md5(coalesce(string_agg(to_jsonb(d)::text, ',' ORDER BY d.session_id), '')) FROM craft_sitting_details d; SELECT md5(coalesce(string_agg((to_jsonb(i) - 'is_done' - 'completed_at')::text, ',' ORDER BY i.id), '')) FROM task_checklist_items i;");
     // 084 comes off first: its rollback drops its sitting-detail columns, so the rows are compared from there.
+    const had085 = has085();
+    if (had085) psql(down085);
     const had084 = has084();
     if (had084) psql(down084);
     const rows = keep();
@@ -964,6 +972,7 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) SELECT '${
     psql(up075);
     if (had083) psql(up083);
     if (had084) psql(up084);
+    if (had085) psql(up085);
     for (const fn of functions073Now()) assert.equal(psql(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), "t", fn);
   });
 } finally {

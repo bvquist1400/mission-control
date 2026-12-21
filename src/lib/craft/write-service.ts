@@ -75,6 +75,8 @@ const view = (client: Client, userId: string, projectId: string) => loadCraftVie
 type RpcResult = { status: string; [key: string]: unknown };
 
 const STALE_ROW = "Not saved: the count changed on another screen. The screen now shows the latest.";
+/** 085: the old part-wide Fix count is retired (the route and craft_rows say the same words). */
+export const FIX_RETIRED_TEXT = "Fix count works on one section now. Use Fix count… in the ⋯ menu. Nothing was changed.";
 
 // ── Row done / Undo / Fix count / band close ─────────────────────────────────
 /**
@@ -97,20 +99,23 @@ function screenPosition(value: unknown): { section_key: string; done: number } {
  * section's count) carry the tap's one-time `client_key` and the screen's `position`. The same key again answers the
  * first reply (`duplicate`); a second tap from the same screen, or one within 3 seconds, is `ignored` and counts nothing
  * (200, never an error); a position the server no longer has is 409 `stale` with the fresh view. 073/074's modes (done,
- * undo, undo_one, fix, close) are unchanged.
+ * undo, undo_one, close) are unchanged. 085 (slice 2): the old part-wide Fix count (`fix`) is retired: refused 409
+ * `fix_retired` in plain words before anything is read (085's craft_rows refuses it too). Fix count… is `correct`.
  */
 export async function writeRows(client: Client, userId: string, projectId: string, raw: unknown) {
   const body = record(raw);
   if (body.mode === "next" || body.mode === "correct") return writeCount(client, userId, projectId, body);
   onlyKeys(body, ["part_id", "mode", "expected_row", "to_row", "segment_id"]);
-  const partId = uuid(body.part_id, "part_id");
   const mode = body.mode;
+  // 085: retired before any read, whatever else the body says (nothing is changed).
+  if (mode === "fix") throw new CraftWriteError(409, FIX_RETIRED_TEXT, "fix_retired");
+  const partId = uuid(body.part_id, "part_id");
   // S3 (074) F2: undo_one is the Row done toast's Undo (exactly one row; refused when rows after it are ticked).
-  if (mode !== "done" && mode !== "undo" && mode !== "undo_one" && mode !== "fix" && mode !== "close") bad("mode must be next, correct, done, undo, undo_one, fix or close");
+  if (mode !== "done" && mode !== "undo" && mode !== "undo_one" && mode !== "close") bad("mode must be next, correct, done, undo, undo_one or close");
   const expected = mode === "close" ? optional(body.expected_row, (v) => int(v, "expected_row", 1, 100_000)) : int(body.expected_row, "expected_row", 1, 100_000);
-  const withRow = mode === "undo" || mode === "undo_one" || mode === "fix";
+  const withRow = mode === "undo" || mode === "undo_one";
   const toRow = withRow ? int(body.to_row, "to_row", 1, 100_000) : null;
-  if (!withRow && body.to_row !== undefined && body.to_row !== null) bad("to_row is only for undo, undo_one and fix");
+  if (!withRow && body.to_row !== undefined && body.to_row !== null) bad("to_row is only for undo and undo_one");
   const segmentId = mode === "close" ? uuid(body.segment_id, "segment_id") : null;
   if (mode !== "close" && body.segment_id !== undefined && body.segment_id !== null) bad("segment_id is only for close");
   await partIn(client, userId, projectId, partId);
@@ -209,6 +214,60 @@ export async function writeTimer(client: Client, userId: string, projectId: stri
     not_running: "The timer isn't running.",
   };
   throw new CraftWriteError(409, words[result.status] ?? "Not saved.", result.status, { result, view: fresh });
+}
+
+// ── The quiet timer (085, rule 6) ───────────────────────────────────────────
+const QUIET_ACTIONS = ["start", "pause", "settle"] as const;
+/**
+ * POST /api/craft/[id]/quiet-timer: { action: start | pause | settle, client_key, part_id?, expected_version? }.
+ * One call to 085's craft_timer_quiet: start (a running timer elsewhere, or a paused one, is saved first), pause (the
+ * sitting is saved now, or cut at the last tap + break time) and settle (saved only when past the break time; the
+ * screen sends it on load and when it is visible again). `client_key` is the tap's one-time key: a retry sends the same
+ * one and gets the first reply (`duplicate`). Replies `{ result, view }`: result.saved is the sitting saved (or null),
+ * result.timer the timer (or null; it can be another project's), result.today_minutes this project's minutes today.
+ * Pause with nothing running here is 200 with status `none`; a pause from an out-of-date screen is 409 `stale`.
+ */
+export async function writeQuietTimer(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  onlyKeys(body, ["action", "client_key", "part_id", "expected_version"]);
+  if (!QUIET_ACTIONS.includes(body.action as (typeof QUIET_ACTIONS)[number])) bad(`action must be one of ${QUIET_ACTIONS.join(", ")}`);
+  if (typeof body.client_key !== "string" || !body.client_key.trim() || body.client_key.trim().length > 180) bad("client_key must be 1 to 180 characters");
+  const key = (body.client_key as string).trim();
+  const partId = optional(body.part_id, (v) => uuid(v, "part_id"));
+  const version = optional(body.expected_version, (v) => int(v, "expected_version", 0, 2_000_000_000));
+  if (partId) await partIn(client, userId, projectId, partId);
+  else await craftProjectIn(client, userId, projectId);
+  const { data, error } = await client.rpc("craft_timer_quiet", {
+    p_user_id: userId, p_action: body.action as string, p_project_id: projectId, p_client_key: key,
+    ...(partId ? { p_part_id: partId } : {}), ...(version !== null ? { p_expected_version: version } : {}),
+  });
+  if (error) {
+    // Two identical retries at once: the sitting's key is taken by the other; the screen sends it again and gets that reply.
+    if (error.code === "23505") throw new CraftWriteError(409, "Not saved: the timer was busy. Try again.", "busy");
+    rpcFailure(error);
+  }
+  const result = data as RpcResult;
+  const fresh = await view(client, userId, projectId);
+  if (result.status === "ok" || result.status === "none") return { result, view: fresh, duplicate: result.duplicate === true };
+  throw new CraftWriteError(409, result.status === "stale" ? "Not saved: the timer changed on another screen. The screen now shows it." : "Not saved.",
+    String(result.status), { result, view: fresh });
+}
+
+// ── Row gauge (085) ─────────────────────────────────────────────────────────
+/**
+ * POST /api/craft/[id]/row-gauge: { rows_per_inch: number | null }. The project's row gauge (rows or rounds per inch,
+ * more than 0 and at most 1000; null clears it), so a measured section's cue reads "about 16 in so far".
+ */
+export async function writeRowGauge(client: Client, userId: string, projectId: string, raw: unknown) {
+  const body = record(raw);
+  onlyKeys(body, ["rows_per_inch"]);
+  if (body.rows_per_inch === undefined) bad("rows_per_inch is required (a number, or null to clear it)");
+  const gauge = body.rows_per_inch;
+  if (gauge !== null && (typeof gauge !== "number" || !Number.isFinite(gauge) || gauge <= 0 || gauge > 1000)) bad("rows_per_inch must be more than 0 and at most 1000, or null");
+  await craftProjectIn(client, userId, projectId);
+  const { data, error } = await client.rpc("craft_set_row_gauge", { p_user_id: userId, p_project_id: projectId, p_rows_per_inch: gauge as number });
+  if (error) rpcFailure(error);
+  return { result: data as RpcResult, view: await view(client, userId, projectId) };
 }
 
 // ── Log sitting ─────────────────────────────────────────────────────────────

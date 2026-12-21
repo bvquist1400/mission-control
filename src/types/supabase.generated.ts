@@ -5016,6 +5016,14 @@ export type Database = {
         Args: { p_minutes: number; p_project_id: string; p_user_id: string }
         Returns: Json
       }
+      craft_set_row_gauge: {
+        Args: {
+          p_project_id: string
+          p_rows_per_inch: number
+          p_user_id: string
+        }
+        Returns: Json
+      }
       craft_set_total: {
         Args: {
           p_expected_total: number
@@ -5125,6 +5133,17 @@ export type Database = {
           p_running_since: string
         }
         Returns: number
+      }
+      craft_timer_quiet: {
+        Args: {
+          p_action: string
+          p_client_key?: string
+          p_expected_version?: number
+          p_part_id?: string
+          p_project_id: string
+          p_user_id: string
+        }
+        Returns: Json
       }
       craft_timer_state: {
         Args: { p_now: string; p_user_id: string }

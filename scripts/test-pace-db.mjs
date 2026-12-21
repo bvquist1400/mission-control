@@ -71,6 +71,15 @@ let craft083WasRemoved = false;
 const CRAFT_084_MIGRATION = readFileSync(new URL("../supabase/migrations/084_craft_structure.sql", import.meta.url), "utf8");
 const CRAFT_084_ROLLBACK = readFileSync(new URL("../supabase/rollbacks/084_craft_structure.down.sql", import.meta.url), "utf8");
 let craft084WasRemoved = false;
+// Craft slice 2 (085) sits on 084: removed before it, restored after it.
+const CRAFT_085_MIGRATION = readFileSync(new URL("../supabase/migrations/085_craft_quiet_timer.sql", import.meta.url), "utf8");
+const CRAFT_085_ROLLBACK = readFileSync(new URL("../supabase/rollbacks/085_craft_quiet_timer.down.sql", import.meta.url), "utf8");
+let craft085WasRemoved = false;
+// Ravelry 2a (078) adds craft_yarns.yards_needed_min to 071's table: removed before 071 and restored after it, so the
+// stack keeps the column for the suites (and the local types generator) after this one.
+const CRAFT_078_MIGRATION = readFileSync(new URL("../supabase/migrations/078_craft_yarn_yards_min.sql", import.meta.url), "utf8");
+const CRAFT_078_ROLLBACK = readFileSync(new URL("../supabase/rollbacks/078_craft_yarn_yards_min.down.sql", import.meta.url), "utf8");
+let craft078WasRemoved = false;
 // S3 FR1 (Fable 4): PACE_TEST_ON_074=1 runs every test on 074's work_session_create / work_session_update
 // bodies and its work_session_items.in_progress column (the "074 layer"), laid over each 059 apply, since
 // the craft schema that 074 sits on is rolled back for this suite. Without it the suite runs on 059's bodies.
@@ -338,6 +347,10 @@ function psqlConnection(label) {
 try {
   craftWasPresent = psql("SELECT to_regclass('public.craft_projects') IS NOT NULL;") === "t";
   if (craftWasPresent) {
+    if (psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,uuid,uuid,integer,text)') IS NOT NULL;") === "t") {
+      psql(CRAFT_085_ROLLBACK);
+      craft085WasRemoved = true;
+    }
     if (psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,text,jsonb,integer)') IS NOT NULL;") === "t") {
       psql(CRAFT_084_ROLLBACK);
       craft084WasRemoved = true;
@@ -361,6 +374,10 @@ try {
     if (psql("SELECT to_regprocedure('craft_setup_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t") {
       psql(CRAFT_SETUP_ROLLBACK);
       craftSetupWasRemoved = true;
+    }
+    if (psql("SELECT to_regclass('public.craft_gear_commits') IS NOT NULL;") === "t") {
+      psql(CRAFT_078_ROLLBACK);
+      craft078WasRemoved = true;
     }
     psql(CRAFT_ROLLBACK);
     craftWasRemoved = true;
@@ -1228,6 +1245,10 @@ try {
       psql(CRAFT_MIGRATION);
       craftWasRemoved = false;
     }
+    if (craft078WasRemoved) {
+      psql(CRAFT_078_MIGRATION);
+      craft078WasRemoved = false;
+    }
     if (craftSetupWasRemoved) {
       psql(CRAFT_SETUP_MIGRATION);
       craftSetupWasRemoved = false;
@@ -1251,6 +1272,10 @@ try {
     if (craft084WasRemoved) {
       psql(CRAFT_084_MIGRATION);
       craft084WasRemoved = false;
+    }
+    if (craft085WasRemoved) {
+      psql(CRAFT_085_MIGRATION);
+      craft085WasRemoved = false;
     }
   });
   globalThis.fetch = realFetch;
