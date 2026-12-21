@@ -2,6 +2,7 @@
 // Craft S2, offline: the pure previews (Row done, Undo, Fix count, Log sitting, Change total), the timer numbers,
 // the view model's timer / rows / band checks, the write routes' refusals before any database work, and the
 // S1C carry-overs that live in TypeScript (c: Remove's 40P01/55P03 → 409; d: one explicit section order). No network.
+import { counter, menuLines } from "./fixtures/craft/counter-html.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -258,14 +259,14 @@ await test("FR1 Undo toast (Fable F2 / R3, pure): Row done 59 with rows 60–63 
   assert.deepEqual(A.toastUndo(gap, 31, 21, 29), { kind: "one", body: { mode: "undo_one", to_row: 21, expected_row: 29 } }, "a gap is not a ticked row");
   assert.deepEqual(A.toastUndo(states(3, 2), 3, 3, 4).kind, "one", "the last row");
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  // S3: openUndo sets the row and opens the Undo sheet in its "Wrong count" mode.
-  assert.match(src, /if \(t\.undo\.kind === "sheet"\) \{ openUndo\("undo", t\.undo\.to\); return; \}/);
-  assert.match(src, /const openUndo = \(mode: "undo" \| "rip", to\?: number\) => \{ setUndoTo\(to\); setUndoMode\(mode\); setSheet\("undo"\); \};/);
-  assert.match(src, /void act\("undo", "row", \{ part_id: t\.partId, \.\.\.t\.undo\.body \}\)/);
+  // S3: openUndo sets the row and opens the Undo sheet in its "Wrong count" mode. Slice 2: lib/craft/last-change.ts makes the
+  // same choice from the server's newest change (test:craft-slice2-app); the screen opens the sheet for it.
+  assert.match(src, /case "rows-sheet": openUndo\("undo", request\.to\); return;/);
+  assert.match(src, /const openUndo = \(kind: "undo" \| "rip", to\?: number\) => \{ setUndoTo\(to\); setUndoMode\(kind\); setSheet\("undo"\); \};/);
 });
 await test("FR1 Delete note (Astra follow-up): the screen's Delete sends DELETE { id } to /notes", () => {
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(src, /void act\("note", "notes", \{ id: note\.id \}, undefined, undefined, "DELETE"\)/);
+  assert.match(src, /void act\("note", "notes", \{ id \}, \{ method: "DELETE" \}\)/);
   assert.match(src, /const reply = await send\(kind, body, method\)/);
 });
 await test("FR1 Change total (Fable R9, pure): new rows copy the last row's stitches and type when the part has no stitch count; else the part's count; the sheet says so", () => {
@@ -355,56 +356,48 @@ registerHooks({ load(url, context, nextLoad) {
 } });
 const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
 const screen = (data) => renderToStaticMarkup(createElement(CraftScreen, { view: buildCraftView(data) }));
-const timerCard = (html) => html.match(/<div class="craft-timer"[\s\S]*?(?=<div class="craft-actions">|<div class="craft-failure"|<div class="craft-actions-more">|<section class="craft-today")/)?.[0] ?? "";
-await test("Screen: a running timer shows the server's elapsed time, the time it started, Pause and ± time; the Auto-Lock tip until the screen lock is held", () => {
+await test("Screen: a running timer shows today's time with the server's elapsed time, and Pause; nothing says the screen is held on until it is", () => {
   const v = scarfInput(); v.timer = timer();
-  const html = screen(v), card = timerCard(html);
-  assert.match(card, /data-state="running"/);
-  assert.match(card, /aria-label="Timer 32:00">32:00</);
-  assert.match(card, /Since 12:20 PM/);
-  assert.match(card, />Pause<\/button>/);
-  assert.match(card, />± time<\/button>/);
-  assert.match(card, /Tip: set Auto-Lock to Never while you craft\./);
-  assert.doesNotMatch(html, /screen on</, "\"screen on\" only while the lock is held (never in the server render)");
+  const html = screen(v), c = counter(html);
+  assert.deepEqual([c.clock, c.timer], ["32:00", "Pause timer"]);
+  assert.match(html, /aria-pressed="false" aria-label="Keep screen awake"/, "pressed only while the lock is held (never in the server render)");
 });
-await test("Screen: paused says when it stopped (\"stopped 20 min ago\") with Resume; a long run asks Was it left on?; idle says Not timing with Start", () => {
+await test("Screen: a paused or idle timer keeps today's time and offers Start; an hour or more has its hours", () => {
   const v = scarfInput(); v.timer = timer({ running_since: null, paused_at: "2026-11-08T17:40:00Z" });
-  let card = timerCard(screen(v));
-  assert.match(card, /Paused · stopped 20 min ago/);
-  assert.match(card, />Resume<\/button>/);
+  let c = counter(screen(v));
+  assert.equal(c.timer, "Start timer");
+  assert.notEqual(c.clock, "00:00", "the time on it is still shown");
   v.timer = timer({ running_since: "2026-11-08T12:00:00Z", banked_seconds: 0, adjust_seconds: 0 });
-  card = timerCard(screen(v));
-  assert.match(card, /6 h on the timer\. Was it left on\?/);
-  assert.match(card, />Stopped earlier…<\/button>/);
-  card = timerCard(screen(scarfInput()));
-  assert.match(card, /data-state="idle"/);
-  assert.match(card, /Not timing/);
-  assert.match(card, />Start<\/button>/);
+  assert.deepEqual([counter(screen(v)).clock, counter(screen(v)).timer], ["6:00:00", "Pause timer"]);
+  c = counter(screen(scarfInput()));
+  assert.deepEqual([c.clock, c.timer], ["00:00", "Start timer"]);
 });
-await test("Screen: another project's unsaved timer is named on the idle timer card", () => {
+await test("Screen: another project's running timer never shows as this one's (Start saves it by itself; the message then names it)", () => {
   const v = blanketInput(); v.timer = timer({ project_id: "scarf-project" }); v.timer_project = { id: "scarf-project", name: "Mom's Scarf" };
-  assert.match(timerCard(screen(v)), /Mom&#x27;s Scarf&#x27;s timer is running \(32 min not saved\)/);
+  assert.deepEqual([counter(screen(v)).clock, counter(screen(v)).timer], ["00:00", "Start timer"]);
+  assert.equal(buildCraftView(v).other_timer.project_name, "Mom's Scarf");
+  assert.match(readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8"), /const other = view\.other_timer\?\.project_name \?\? null;/);
 });
-await test("Screen: Row done is the big button with the next existing row (gaps skipped); Undo rows…, Fix count… and Note under it; rounds say round", () => {
+await test("Screen: Next is the big button (gaps skipped in the count); Undo rounds…, Fix count…, Ripped back… and the note in the ⋯ menu; rounds say round", () => {
   const gap = input([part("Cuff", 31, { row_word: "round" })], rows("Cuff", 31, 20).filter((r) => r.craft_row < 22 || r.craft_row > 28).map((r) => ({ ...r, text: `Rnd ${r.craft_row}` })));
-  const html = screen(gap);
-  // 083: counted among the existing rows (22–28 are gone), so round 29 is the 22nd.
-  assert.match(html, /<button type="button" class="craft-done"><span>✓ Round done<\/span><small>round 21 → 22<\/small><\/button>/);
-  // S3: Ripped back… sits next to Fix count.
-  assert.match(html, /<div class="craft-actions-more"><button type="button">Undo rounds…<\/button><button type="button">Fix count…<\/button><button type="button">Ripped back…<\/button><button type="button">Note<\/button><\/div>/);
+  const html = screen(gap), c = counter(html);
+  // 083: counted among the existing rows (22–28 are gone).
+  assert.deepEqual([c.primary, c.number, c.of], ["Next round", "21", "of 24 rounds"]);
+  const lines = menuLines(html);
+  for (const label of ["Undo rounds…", "Fix count…", "Ripped back…", "Add a note…"]) assert.ok(lines.includes(label), label);
   const last = input([part("Body", 3)], rows("Body", 3, 2));
-  assert.match(screen(last), /<small>row 3 \(last\)<\/small>/);
+  assert.equal(counter(screen(last)).primary, "Finish row");
 });
-await test("Screen: a pending band check is a button (\"Tree 2 is finished · Count is 195?\"); notes on the current row show in the pattern card and in Notes with Delete", () => {
+await test("Screen: a pending band check is the cue (\"Tree 2 is finished · Count is 195?\", Confirm); notes on the current row show under the instruction and in Notes with Delete", () => {
   const v = blanketInput();
   v.band_tasks = v.segments.map((s) => ({ id: s.task_id, status: s.to_row <= 52 ? "Done" : "Planned", title: s.name }));
   v.count_items = [{ id: "c4", task_id: "task-4", text: "Count the last row: 195 stitches", is_done: false, sort_order: 20 }];
   v.items.forEach((row) => { if (row.craft_part_id === "Blanket" && row.craft_row <= 71) row.is_done = true; });
   v.notes = [{ id: "n1", part_id: "Blanket", row: 72, text: "extra dc in the turning chain", session_id: null, created_at: "2026-11-08T17:00:00Z" }];
   const html = screen(v);
-  assert.match(html, /<button type="button" class="craft-check"><strong>Tree 2 is finished<\/strong><span>Count is 195\? Confirm to close the band<\/span><\/button>/);
+  assert.deepEqual(counter(html).cue, { kind: "band", title: "Tree 2 is finished", text: "Count is 195? Confirm to close it.", button: "Confirm" });
   // 083: the card names the row by its section number (row 72 is Waffle 3's first); the Notes list keeps the row's own number.
-  assert.match(html, /<ul class="craft-pf-notes" aria-label="Notes on row 1"><li>extra dc in the turning chain<\/li><\/ul>/);
+  assert.deepEqual([counter(html).number, counter(html).notes], ["1", ["extra dc in the turning chain"]]);
   assert.match(html, /<h2>Notes<\/h2>[\s\S]*Row 72 · 2026-11-08[\s\S]*aria-label="Delete note: extra dc in the turning chain">Delete<\/button>/);
 });
 await test("Screen copy: plain words, no vendor names; the header has no Read only label", () => {
@@ -415,34 +408,36 @@ await test("Screen copy: plain words, no vendor names; the header has no Read on
     assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), "utf8"), /Claude|Anthropic|OpenAI|ChatGPT/, file);
   }
 });
-await test("Screen wiring: every write goes to /api/craft/<id>/<row|timer|sittings|total|notes>; replies' view replaces the screen; re-read on show and every 30 s; Wake Lock re-asked on visibilitychange and resize", () => {
+await test("Screen wiring: every write goes to /api/craft/<id>/<row|quiet-timer|sittings|total|notes>; replies' view replaces the screen; re-read on show and every 30 s; Wake Lock re-asked on visibilitychange and resize", () => {
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
   assert.match(src, /fetch\(`\/api\/craft\/\$\{projectId\}\/\$\{kind\}`/);
   assert.match(src, /if \(json && typeof json === "object" && "view" in json\) accept\(json\.view as Screen\)/);
   assert.match(src, /setInterval\(\(\) => \{ void refresh\(\); \}, VIEW_REFRESH_MS\)/);
   assert.match(src, /addEventListener\("visibilitychange", onVisibility\)/);
-  assert.match(src, /setTimeout\(\(\) => setToast\(\(t\) => \(t\?\.id === id \? null : t\)\), UNDO_TOAST_MS\)/);
+  assert.match(src, /setTimeout\(\(\) => setNotice\(\(now\) => \(now\?\.id === id \? null : now\)\), noticeMs\(text, /);
   const wake = readFileSync(new URL("../src/components/craft/useWakeLock.ts", import.meta.url), "utf8");
   assert.match(wake, /document\.addEventListener\("visibilitychange", request\)/);
   assert.match(wake, /window\.addEventListener\("resize", request\)/);
   assert.match(wake, /request\("screen"\)/);
   const sheets = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
-  for (const title of ["Log sitting", "Fix count", "Add a note", "Fix the time", "New day", "Another timer has time"]) assert.ok(sheets.includes(`title="${title}"`), title);
+  for (const title of ["Log sitting", "Fix count", "Add a note"]) assert.ok(sheets.includes(`title="${title}"`), title);
   assert.match(sheets, /<form onSubmit=\{submit\}>/, "Enter saves");
   assert.equal(A.VIEW_REFRESH_MS, 30_000);
-  assert.equal(A.UNDO_TOAST_MS, 5000);
+  assert.equal(A.UNDO_TOAST_MS, 8500); // slice 2: the mock's
 });
 await test("CSS (S2): tokens only, nothing under 12px, a sticky action bar above the home bar, 44px+ touch targets, focus shown on the hidden radios, reduced motion", () => {
   const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8");
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i);
   assert.doesNotMatch(css, /font-size:\s*(\d|1[01])(\.\d+)?px/);
-  assert.match(css, /\.craft-s2 \{ position: sticky; bottom: 0;[^}]*env\(safe-area-inset-bottom\)/);
-  assert.match(css, /\.craft-done \{[^}]*min-height: 64px;/);
+  const front = readFileSync(new URL("../src/components/craft/craft-counter.css", import.meta.url), "utf8");
+  assert.match(front, /\.ck-foot \{ position: sticky; bottom: 0;/);
+  assert.match(front, /\.ck-foot \{ padding-bottom: max\(8px, env\(safe-area-inset-bottom\)\); \}/);
+  assert.match(front, /\.ck-actions button \{ min-height: 68px;/);
   assert.match(css, /\.craft-stepper button \{ min-height: 56px;/);
   assert.match(css, /\.craft-stepper input:not\(\[type="checkbox"\]\)[^{]*\{[^}]*font-size: 30px;/);
   assert.match(css, /label:has\(input:focus-visible\)/);
-  assert.match(css, /@media \(prefers-reduced-motion: no-preference\) \{ \.craft-toast/);
-  assert.match(css, /@media \(pointer: coarse\) \{ \.craft-actions-more button \{ min-height: 44px; \} \}/);
+  assert.match(front, /@media \(prefers-reduced-motion: reduce\) \{ \.ck, \.ck \* \{ transition: none; animation: none; \} \}/);
+  assert.match(front, /:where\(button, a\) \{ [^}]*min-height: 44px;/, "every button of the counter starts at 44px");
 });
 
 console.log(`\nCraft S2: ${passed} passed, ${failed} failed`);

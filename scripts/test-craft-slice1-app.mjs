@@ -4,6 +4,7 @@
 // Fix count by section, the ⋯ menu (Change total gone; Convert and Switch back there), Row done's one-time key and place,
 // Ravelry under 100 while a section is open, and the Clay-only CSS. No network, no database: the database half is
 // test-craft-slice1-app-db.mjs. 084's new module loads softly, so on b07837d each test fails on its own.
+import { counter, menuLines } from "./fixtures/craft/counter-html.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -37,7 +38,7 @@ const Sheets = await import("../src/components/craft/CraftSheets.tsx");
 const src = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 const render = (view) => renderToStaticMarkup(createElement(CraftScreen, { view }));
-const card = (html) => text(html.match(/<section class="craft-pf"[^>]*>([\s\S]*?)<\/section>/)?.[0] ?? "");
+
 
 /**
  * Mitten 1 after Convert: Cuff 1–10 and Thumb gusset 11–27 ticked; Hand 28–48 measured (estimate 21), `handTicked`
@@ -138,13 +139,11 @@ await test("A reached measured section's rows are never current, and the next se
 });
 
 await test("Today's screen, measured: 'Repeats completed' and the count, no 'of'; the measuring cue with Mark reached; nothing upcoming from the next section", () => {
-  const html = render(buildCraftView(converted()));
-  const c = card(html);
-  assert.match(c, /Repeats completed 15/);
-  assert.doesNotMatch(c, / of \d/);
-  assert.match(c, /Measure 3 in Above the thumb gap Mark reached/);
-  assert.doesNotMatch(c, /Top decreases/, "the next section isn't shown as upcoming");
-  assert.match(html, /<small>round 16 → 17<\/small>|round 16 → 17/);
+  const c = counter(render(buildCraftView(converted())));
+  assert.deepEqual([c.eyebrow, c.number, c.of, c.bar], ["Repeats completed", "15", null, null]);
+  assert.deepEqual(c.cue, { kind: "measure", title: "Measure 3 in", text: "Above the thumb gap", button: "Mark reached" });
+  assert.doesNotMatch(JSON.stringify(c), /Top decreases/, "the next section isn't shown as upcoming");
+  assert.deepEqual([c.primary, c.minusOff, c.plusOff], ["Next round", false, false]);
 });
 
 await test("The line in the repeat and the next shaping show only when the section has them (exact words)", () => {
@@ -160,11 +159,12 @@ await test("The line in the repeat and the next shaping show only when the secti
   const input = converted({ handTicked: 15, repeatRows: 2 });
   input.sections = { part_id: "m1", open: true, position: { part_id: "m1", current_row: 43, section_key: "s:hand", done: 15, kind: "measured", virtual: true }, sections: [{ segment_id: "hand", section_key: "s:hand", ...facts, name: "Hand", kind: "measured", open: true }] };
   const v = buildCraftView(input);
-  const c = card(render(v));
-  assert.match(c, /Round 2 of 2 · Wrong side/);
-  assert.match(c, /purl/);
-  assert.match(c, /Next decrease on round 32 \(in 5\) · Decrease 4 of 10 · 54 stitches/);
-  const plain = card(render(buildCraftView(converted())));
+  const c = counter(render(v));
+  // Slice 2: the line, the side and the shaping are one line under the count; the stitches are with the needles.
+  assert.equal(c.of, "Round 2 of 2 · Wrong side · Next decrease on round 32 (in 5) · Decrease 4 of 10");
+  assert.equal(c.instruction, "Purl");
+  assert.deepEqual(c.meta, ["54 stitches"]);
+  const plain = JSON.stringify(counter(render(buildCraftView(converted()))));
   assert.doesNotMatch(plain, /of 2|decrease/i);
 });
 
@@ -181,20 +181,21 @@ await test("Fix count is by section: its sentence names the section only, and th
 
 await test("Row done sends Next with a one-time key and the screen's place; Undo in a measured section is a correction by one", () => {
   const s = src("src/components/craft/CraftScreen.tsx");
-  assert.match(s, /\{ part_id: partId, mode: "next", client_key: newIdempotencyKey\(\), position: place \}/);
-  assert.match(s, /mode: "correct", to_row: prev\.done, client_key: newIdempotencyKey\(\)/);
+  assert.match(s, /key = newIdempotencyKey\(\);[\s\S]{0,500}\{ part_id: partId, mode: "next", client_key: key, position: view\.place \}/);
+  // Slice 2: the correction an Undo sends comes from the logged change (lib/craft/last-change.ts); its behaviour is in test:craft-slice2-app.
+  assert.match(s, /request\.body\.mode === "correct" \? \{ \.\.\.request\.body, client_key: undoKey\(changeId\) \}/);
   assert.match(s, /ignored === "too_soon"/);
 });
 
 await test("The ⋯ menu: Change total is gone (Parts keeps the raise); Convert this project… is there, Switch back while a section is converted, and Undo added rounds… after a raise", () => {
-  const s = src("src/components/craft/CraftScreen.tsx");
-  const start = s.indexOf("actions={part ? [");
-  const menu = s.slice(start, s.indexOf("\"Add a note…\"", start));
-  assert.ok(menu.length > 200, "the ⋯ menu's items");
-  assert.doesNotMatch(menu, /Change total/);
-  assert.match(menu, /"Convert this project…"/);
-  assert.match(menu, /view\.conversions_open > 0 \? \[\{ label: `Switch back to listed \$\{word\}s…`/);
-  assert.match(menu, /Undo added \$\{word\}s…/);
+  const view = buildCraftView(converted());
+  const lines = (extra = {}) => menuLines(render({ ...view, ...extra }));
+  assert.equal(lines().some((label) => /Change total/.test(label)), false);
+  assert.ok(lines().includes("Convert this project…"));
+  assert.equal(lines({ conversions_open: 0 }).includes("Switch back to listed rounds…"), false);
+  assert.ok(lines({ conversions_open: 1 }).includes("Switch back to listed rounds…"));
+  assert.equal(lines().includes("Undo added rounds…"), false);
+  assert.ok(lines({ counter_undo: { ...view.counter_undo, raise: { id: "r", kind: "raise", part_id: "m1", created_at: "2026-12-19T17:00:00Z" } } }).includes("Undo added rounds…"));
   assert.match(src("src/components/craft/CraftSheets.tsx"), /Change total…/, "the Parts list keeps its Change total…");
 });
 
@@ -221,27 +222,27 @@ const lastRule = (css, selector) => {
 
 await test("S1R1 B9 a row of the next section names it on its own line above the row; the row's column says only \"Round 1\"", () => {
   const html = render(buildCraftView(lastOfHand()));
-  const pf = html.match(/<section class="craft-pf"[^>]*>([\s\S]*?)<\/section>/)?.[0] ?? "";
-  assert.match(pf, /<li data-section-start=""><b class="craft-then-sec">Top decreases<\/b><span>round 1<\/span><p>/);
-  assert.match(pf, /<\/li><li><span>round 2<\/span><p>/, "the name shows once, above the section's first row");
-  assert.doesNotMatch(pf, /<span>[^<]*Top decreases[^<]*<\/span>/, "the section name is not in the short label column");
+  const list = html.match(/<ol class="craft-next">([\s\S]*?)<\/ol>/)?.[0] ?? "";
+  assert.match(list, /<li class="craft-next-row" data-section-start=""><b class="craft-then-sec">Top decreases<\/b><span>round 1<\/span><p>/);
+  assert.match(list, /<\/li><li class="craft-next-row"><span>round 2<\/span><p>/, "the name shows once, above the section's first row");
+  assert.doesNotMatch(list, /<span>[^<]*Top decreases[^<]*<\/span>/, "the section name is not in the short label column");
   const css = clay();
-  assert.match(lastRule(css, ".craft-pf-then li {"), /grid-template-columns:\s*minmax\(64px,\s*max-content\)\s*minmax\(0,\s*1fr\)/);
-  assert.match(css, /\.craft-pf-then li > \.craft-then-sec,[^{]*\{[^}]*grid-column:\s*1 \/ -1;[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(lastRule(css, ".craft-inside .craft-next li.craft-next-row {"), /grid-template-columns:\s*minmax\(64px,\s*max-content\)\s*minmax\(0,\s*1fr\)/);
+  assert.match(css, /\.craft-next-row > \.craft-then-sec\s*\{[^}]*grid-column:\s*1 \/ -1;[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere/);
 });
 
-await test("S1R1 B10 in two columns the Parts button sits in the part card's own line (not over the name or the stitch count)", () => {
-  const css = clay();
-  const block = css.slice(css.indexOf("@media (min-width: 600px), (horizontal-viewport-segments: 2)"));
-  assert.match(block, /\.craft-main \.craft-front \.craft-parts-open \{[^}]*position:\s*static;[^}]*margin-left:\s*auto/);
+await test("S1R1 B10 the way to Parts sits in the piece's own line (not over the name or the stitch count)", () => {
   const html = render(buildCraftView({ ...converted(), parts: [...converted().parts, { ...converted().parts[0], id: "m2", name: "Mitten 2", sort_order: 1 }] }));
-  assert.match(html, /<div class="craft-part">[\s\S]*?<h3>Mitten 1<\/h3><p>36 stitches<\/p>[\s\S]*?class="craft-parts-open"/, "the button follows the name and stitch count in the same card");
+  assert.match(html, /<div class="ck-section"><button type="button" aria-label="Mitten 1: parts">Mitten 1<\/button>/, "the piece's name is the button");
+  assert.ok(menuLines(html).includes("Parts…"), "and the ⋯ menu has it");
 });
 
 await test("S1R1 B11 the Measure cue wraps: Mark reached drops under the words when the column is narrow", () => {
-  const css = clay();
-  assert.match(lastRule(css, ".craft-cue {"), /flex-wrap:\s*wrap/);
-  assert.match(lastRule(css, ".craft-cue p {"), /flex:\s*1 1 140px/);
+  const css = src("src/components/craft/craft-counter.css");
+  const narrow = css.slice(css.indexOf("@media (max-width: 850px)"), css.indexOf("@media (min-width: 600px) and (max-width: 1050px)"));
+  assert.match(narrow, /\.ck-cue \{[^}]*flex-wrap:\s*wrap/);
+  assert.match(narrow, /\.ck-cue p \{ flex-basis: 100%; \}/);
+  assert.match(css, /\.ck-cue b \{[^}]*overflow-wrap: anywhere;/);
 });
 
 await test("S1R1 B12 a long section name in Undo rows… and Ripped back wraps inside the sheet", () => {
@@ -254,12 +255,15 @@ await test("S1R1 B13 Convert's two-line section name is the first line inside it
   assert.match(lastRule(clay(), ".craft-relabel-sec legend {"), /float:\s*left;\s*width:\s*100%/);
 });
 
-await test("CSS: the new pieces are in craft-clay.css with Clay's tokens only; craft.css untouched", () => {
+await test("CSS: the new pieces are in Clay's own files with Clay's tokens only", () => {
   const css = src("src/components/craft/craft-clay.css");
-  for (const cls of ["craft-pf-measured", "craft-pf-line", "craft-pf-shaping", "craft-reach-ask", "craft-convert-move"]) assert.match(css, new RegExp(`\\.${cls}`));
+  for (const cls of ["craft-reach-ask", "craft-convert-move"]) assert.match(css, new RegExp(`\\.${cls}`));
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i);
   assert.deepEqual([...new Set([...css.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)].map((m) => m[1]).filter((t) => !/^--(clay|font)-/.test(t)))], []);
-  assert.equal(src("src/components/craft/craft.css").includes("craft-pf-measured"), false);
+  // Slice 2: the counter's own file; the app palette's names are only set there (to Clay's) for the pattern pane's older pieces.
+  const counterCss = src("src/components/craft/craft-counter.css");
+  assert.doesNotMatch(counterCss, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i);
+  assert.deepEqual([...new Set([...counterCss.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)].map((m) => m[1]).filter((t) => !/^--(clay|font|ck)-/.test(t)))], ["--stroke"]);
 });
 
 
@@ -293,37 +297,17 @@ function sleeveView(done) {
   });
 }
 
-await test("S1R2 8 (Astra) the sleeve's table on the card: 0, 27, 31 (decrease due: Round 32, its instruction, 54 → 52), 32 (ordinary again, next decrease on round 40), 72 and 75; the stitch count shows once", () => {
-  const count = (words, re) => (words.match(re) ?? []).length;
-  const at = (done) => text(render(sleeveView(done)));
-  let w = at(0);
-  assert.match(w, /Repeats completed 0/);
-  assert.match(w, /Knit around/);
-  assert.match(w, /Next decrease on round 8 \(in 8\) · Decrease 1 of 10 · 60 stitches/);
-  assert.equal(count(w, /\bstitches\b/g), 1, "0 done: one count");
-  w = at(27);
-  assert.match(w, /Knit around/);
-  assert.match(w, /Next decrease on round 32 \(in 5\) · Decrease 4 of 10 · 54 stitches/);
-  assert.equal(count(w, /\bstitches\b/g), 1, "27 done: 54 once, never the part's 60 above it");
-  w = at(31);
-  assert.match(w, /Round 32 · Decrease round · Decrease 4 of 10 · 54 → 52 stitches/);
-  assert.match(w, /k1, k2tog, knit to last 3, ssk, k1/);
-  assert.doesNotMatch(w, /Knit around/, "the ordinary line is not shown on a decrease round");
-  assert.equal(count(w, /\bstitches\b/g), 1, "31 done: one count");
-  w = at(32);
-  assert.match(w, /Knit around/);
-  assert.doesNotMatch(w, /k1, k2tog/);
-  assert.match(w, /Next decrease on round 40 \(in 8\) · Decrease 5 of 10 · 52 stitches/);
-  assert.equal(count(w, /\bstitches\b/g), 1);
-  w = at(72);
-  assert.match(w, /Shaping done · 10 of 10 · 40 stitches/);
-  assert.match(w, /Measure 18 in/);
-  assert.match(w, /Knit around/);
-  assert.equal(count(w, /\bstitches\b/g), 1);
-  w = at(75);
-  assert.match(w, /Repeats completed 75/);
-  assert.match(w, /Measure 18 in/);
-  assert.match(w, /Mark reached/);
+await test("S1R2 8 (Astra) the sleeve's table on the counter: 0, 27, 31 (decrease due: its instruction, 54 → 52), 32 (ordinary again, next decrease on round 40), 72 and 75; the stitch count shows once", () => {
+  const at = (done) => counter(render(sleeveView(done)));
+  const row = (done) => { const c = at(done); return [c.number, c.instruction, c.of, c.meta[0]]; };
+  assert.deepEqual(row(0), ["0", "Knit around", "Next decrease on round 8 (in 8) · Decrease 1 of 10", "60 stitches"]);
+  assert.deepEqual(row(27), ["27", "Knit around", "Next decrease on round 32 (in 5) · Decrease 4 of 10", "54 stitches"]);
+  assert.deepEqual(row(31), ["31", "K1, k2tog, knit to last 3, ssk, k1", "Decrease round · Decrease 4 of 10", "54 → 52 stitches"]);
+  assert.deepEqual(row(32), ["32", "Knit around", "Next decrease on round 40 (in 8) · Decrease 5 of 10", "52 stitches"]);
+  assert.match(at(72).of, /Shaping done · 10 of 10/);
+  assert.deepEqual([at(72).meta[0], at(72).cue.title, at(72).instruction], ["40 stitches", "Measure 18 in", "Knit around"]);
+  assert.deepEqual([at(75).eyebrow, at(75).number, at(75).cue.title, at(75).cue.button], ["Repeats completed", "75", "Measure 18 in", "Mark reached"]);
+  for (const done of [0, 27, 31, 32, 72]) assert.equal((JSON.stringify(at(done)).match(/\bstitches\b/g) ?? []).length, 1, `${done} done: one count`);
   // The words alone.
   const f31 = sleeveFacts(31);
   assert.equal(M.shapingText(f31, "round"), "Round 32 · Decrease round · Decrease 4 of 10 · 54 → 52 stitches");
@@ -348,7 +332,10 @@ await test("S1R2 2 (Astra must-fix) a one-section piece reached at 0 stays: fini
   assert.doesNotMatch(text(html), /No parts yet|so it is hidden/);
   assert.match(text(html), /Finished/);
   assert.doesNotMatch(text(html), /All rows ticked · 0 of 0/, "no '0 of 0 rounds ticked' line for a piece with nothing saved");
-  assert.match(html, /class="craft-menu-item"[^>]*>Undo Mark reached…<\/button>/);
+  assert.ok(menuLines(html).includes("Undo Mark reached…"));
+  // Slice 2 (carried from slice 1): nothing was knitted, so there is nothing to undo, fix or rip back.
+  for (const label of ["Undo rounds…", "Fix count…", "Ripped back…"]) assert.equal(menuLines(html).includes(label), false, label);
+  assert.deepEqual([counter(html).cue.title, counter(html).primary, counter(html).primaryOff], ["Marked reached · nothing was knitted.", "Undo finish", false]);
   // A piece with no rows and nothing reached or open is still hidden (S4's hidden empty piece).
   const empty = buildCraftView({ ...input, segments: [{ ...input.segments[0], kind: "fixed", reached_at: null }], counter_changes: [] });
   assert.equal(empty.parts.length, 0);
@@ -409,12 +396,13 @@ await test("S1R2 7 (Astra) a long section name is given once in Undo rows… and
   assert.match(shortUndo, /unticks Hand rounds 14–15/);
 });
 
-await test("S1R2 10 (Astra) the Mark reached toast has its room reserved: a spacer the toast's height sits above the foot, and the Now card is scrolled clear of it", () => {
-  const s = src("src/components/craft/CraftScreen.tsx");
-  assert.match(s, /className="craft-toast-room"/);
-  assert.match(s, /ref=\{reachToastRef\}/);
-  assert.match(s, /reachRoom/);
-  assert.match(lastRule(clay(), ".craft-toast-room {"), /flex:\s*none/);
+await test("S1R2 10 (Astra) a message never covers the instruction: it takes the footnote's own place, inside the counter's foot", () => {
+  const s = src("src/components/craft/CraftCounter.tsx");
+  const foot = s.slice(s.indexOf('<div className="ck-footnote">'));
+  assert.match(foot, /className="ck-announce"/);
+  assert.equal(s.slice(0, s.indexOf('<div className="ck-footnote">')).includes("ck-announce"), false);
+  const css = src("src/components/craft/craft-counter.css");
+  assert.doesNotMatch(css.match(/\.ck-announce \{[^}]*\}/)[0], /position/, "in the flow, never floating");
 });
 
 console.log(`\nCraft slice 1 app: ${passed} passed, ${failed} failed`);

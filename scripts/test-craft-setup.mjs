@@ -2,6 +2,7 @@
 // Craft S1C offline checks: planCraftSetup, the fingerprint, gaps on the craft screen, the
 // before/after S1A render pin, the setup screen and Remove menu renders, and the real routes
 // over a fake client. No network, no database.
+import { counter, rightPane } from "./fixtures/craft/counter-html.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -370,7 +371,7 @@ const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
 const { CraftSetupScreen, partFacts, sendCreate } = await import("../src/components/craft/CraftSetupScreen.tsx");
 const { CraftScreenMenu, REMOVE_KEEPS, sendRemove } = await import("../src/components/craft/CraftScreenMenu.tsx");
 const renderScreen = (data) => renderToStaticMarkup(createElement(CraftScreen, { view: buildCraftView(data) }));
-const MENU = /<div class="craft-menu">.*?<\/div><\/div>/;
+const MENU = /<div class="craft-menu">.*?<\/dialog><\/div>/;
 
 // The mittens as they are on the craft screen today (set up by S1C before S4's one-part-per-section rule): per mitten
 // Cuff, Hand (thumb gusset + hand), Top decreases, Thumb, rows numbered by their labels.
@@ -411,8 +412,8 @@ await test("FR1 active part (F2): a finished stored part gives way to the first 
   assert.equal(listOf(cuffDone).progress, "round 1 of 17"); // 083: the section's own place
   assert.equal(craftProjectOptionLabel(listOf(cuffDone)), `${fixture.project.name} · round 1 of 17`);
   const html = renderToStaticMarkup(createElement(CraftScreen, { view: v }));
-  assert.match(html, /<h3>Mitten 1 · Hand<\/h3>/);
-  assert.match(html, /<span class="craft-pf-num">1<\/span><span class="craft-pf-of">of 17<\/span>/); // 083: of the section (Thumb gusset, 17)
+  assert.equal(counter(html).part, "Mitten 1 · Hand");
+  assert.deepEqual([counter(html).number, counter(html).of], ["1", "of 17 rounds"]); // 083: of the section (Thumb gusset, 17)
   // A stored part that is not finished still wins, even with an earlier unfinished part.
   const stored = mittensView(); stored.craft_project.active_part_id = "p2";
   assert.equal(buildCraftView(stored).active_part.name, "Mitten 1 · Top decreases");
@@ -433,24 +434,13 @@ await test("FR1 view model (F1): can_remove comes from the server's remove_block
 });
 
 
-// S2 (073) changes exactly three places on these screens: the header's "Read only" label becomes the (empty until
-// held) "screen on" chip, and the timer placeholder becomes the timer card plus the action bar (Log sitting, Row
-// done, Undo/Fix/Note). Everything else must still render byte for byte as at ca00c76.
-const S1_TIMER = '<div class="craft-timer"><span aria-hidden="true">--:--</span><p>Timer arrives in the next update</p></div>';
-const S2_BLOCK = /<div class="craft-s2">[\s\S]*?(?=<section class="craft-today")/;
+// Slice 2 redrew everything around the counter (the header, the front and the timer); the pattern side kept its contents.
+// Each of its sections must still render byte for byte as at ca00c76, apart from the changes since, listed below.
 // S3 FR3 adds the Parts button by the part's name and, in the inside Parts list, each part's "Work on this part" /
 // "Change total…" buttons and "on the screen" (these fixtures have no checks, so nothing else may change).
-const s3fr3 = (html) => html.replace(/<button type="button" class="craft-parts-open"[^>]*>Parts<\/button>/, "")
+const s3fr3 = (html) => html
   .replace('<ul class="craft-parts craft-parts-act">', '<ul class="craft-parts">').replace(/<div class="craft-part-buttons">[\s\S]*?<\/div>/g, "")
   .replace(/ · on the screen<\/span>/g, "</span>");
-// Craft estimates E2 adds the inside screen's Pace section first (on the server, before the estimate is read, it says
-// "Working out the pace…"); the front's Today box only appears once the estimate is read, so the S1 "Today" line stays.
-const e2 = (html) => html.replace(/<section class="cp-section" aria-label="Pace">[\s\S]*?<\/section>/, "");
-// Duo layout (Baseline 343e8c6f) adds the craft-main class and the craft-foot wrapper around the timer bar and the links
-// under it (one column: no box). The wrapper's closing tag goes with S2_BLOCK, so dropping its opening tag balances it.
-const duo = (html) => html.replace('<main class="craft-screen craft-main">', '<main class="craft-screen">').replace('<div class="craft-foot"><div class="craft-s2">', '<div class="craft-s2">');
-// Ravelry 2a adds a small "Edit" after the needles line under the project name (it opens the Needles & yarn sheet).
-const gear2a = (html) => html.replace(/ <button type="button" class="rv-go" aria-label="Edit the needles line">Edit<\/button><\/p>/, "</p>");
 // Craft interim fix (083): the big number, the next rows, the parts list place and the band ranges are the section's own
 // (Tree 2's row 7 of 19, not row 59 of 157), and a row in no band names its section. Every number in those places is
 // masked on both sides, so everything else still has to match the pin byte for byte.
@@ -459,36 +449,37 @@ const nums083 = (html) => html
   // the pin has the raw words (<li>Row 59</li>). Both read as the words here (a bare label's digits masked); test:craft's blanket test and test:craft-interim pin the numbers.
   .replace(/<li class="craft-next-row"><span>(?:[^<]*? · )?(?:row|round) \d+<\/span><p>([^<]*)<\/p><\/li>/g, "<li>$1</li>")
   .replace(/<li>(Row|Round) \d+<\/li>/g, "<li>$1 #</li>")
-  .replace(/<span class="craft-pf-num">\d+<\/span>/g, '<span class="craft-pf-num">#</span>').replace(/<span class="craft-pf-of">of \d+/g, '<span class="craft-pf-of">of #')
-  .replace(/<span>(row|round) \d+<\/span>/g, "<span>$1 #</span>").replace(/<p( class="craft-pf-now")?>(Row|Round) \d+<\/p>/g, "<p$1>$2 #</p>")
+  .replace(/<span>(row|round) \d+<\/span>/g, "<span>$1 #</span>")
   .replace(/<span>(?:[^<]* · )?(Row|Round) \d+(?: of \d+)?( · ridge \d+)?<\/span>/g, "<span>$1 #$2</span>")
-  .replace(/ title="([^":]*): \d+–\d+, /g, ' title="$1: #–#, ').replace(/<(span|p)>(rows|rounds) \d+–\d+/g, "<$1>$2 #–#")
-  .replace("<strong>No band for this row</strong>", "<strong>Border</strong>")
-  // Fix round 2 (Astra 2): the Now card's band names the section only; ca00c76's part-wide "N of M rows ticked" beside it is gone.
-  .replace(/(<p class="craft-pf-band"><strong>(?!All rows ticked)[^<]*<\/strong>) · \d+ of \d+ (?:rows|rounds) ticked/g, "$1");
-await test("Before/after: the blanket and scarf screens render byte for byte as at ca00c76, apart from the header menu and S2's screen-on chip, timer card and action bar", () => {
+  .replace(/ title="([^":]*): \d+–\d+, /g, ' title="$1: #–#, ').replace(/<(span|p)>(rows|rounds) \d+–\d+/g, "<$1>$2 #–#");
+/** One section of the pattern side by its heading ("Parts", "Bands", "Next rows"), from the pin or from the screen now. */
+const sectionOf = (html, heading) => html.match(new RegExp(`<section><h2>${heading}</h2>[\\s\\S]*?</section>`))?.[0] ?? null;
+await test("Before/after: the blanket and scarf screens' Parts, Bands and Next rows render byte for byte as at ca00c76, now in the pattern pane", () => {
   const pinned = JSON.parse(readFileSync(new URL("./fixtures/craft/screen-s1a.snapshot.json", import.meta.url), "utf8"));
   const now = pinnedInputs();
   assert.deepEqual(Object.keys(now), Object.keys(pinned));
   for (const [name, html] of Object.entries(pinned)) {
     const after = renderScreen(now[name]);
     assert.match(after, MENU, `${name}: menu`);
-    assert.match(after, S2_BLOCK, `${name}: S2 controls`);
-    const s1 = s3fr3(e2(duo(gear2a(after))).replace(MENU, "").replace('<span class="craft-awake"></span>', '<span class="craft-readonly">Read only</span>').replace(S2_BLOCK, S1_TIMER));
-    assert.equal(nums083(s1), nums083(html), `${name} changed outside the S2 controls`);
+    for (const heading of ["Parts", "Bands", "Next rows"]) {
+      assert.ok(sectionOf(html, heading), `${name}: ${heading} is in the pin`);
+      assert.equal(nums083(s3fr3(sectionOf(rightPane(after), heading) ?? "(missing)")), nums083(sectionOf(html, heading)), `${name}: ${heading} changed`);
+    }
   }
 });
 await test("SSR gaps: the craft screen says round 22 of 24 (counted in the section, no part-wide ticked count beside it), and lists 29–31 next", () => {
   const html = renderScreen(gapPart());
   // 083: counted in the section (rows 22–28 are gone, so round 29 is its 22nd of 24) and the words without "Rnd N".
-  assert.match(html, /<span class="craft-pf-num">22<\/span><span class="craft-pf-of">of 24<\/span>/);
-  assert.doesNotMatch(html.match(/<section class="craft-pf"[\s\S]*?<\/section>/)[0], /rounds? ticked/); // fix round 2 (Astra 2): the Now card's band no longer carries the part-wide count
-  assert.match(html, /<li><span>round 23<\/span><p>knit<\/p><\/li><li><span>round 24<\/span>/);
+  assert.deepEqual([counter(html).number, counter(html).of], ["22", "of 24 rounds"]);
+  assert.doesNotMatch(JSON.stringify(counter(html)), /rounds? ticked/); // fix round 2 (Astra 2): no part-wide count beside it
+  assert.match(html, /<li class="craft-next-row"><span>round 23<\/span><p>knit<\/p><\/li><li class="craft-next-row"><span>round 24<\/span>/);
 });
-await test("SSR menu: a labelled disclosure (closed) with Remove from craft screen; the sheet says what stays", () => {
+const REMOVE_ITEM = /<button type="button" class="craft-menu-item[^"]*"><span>Remove from craft screen<\/span>/;
+await test("SSR menu: a labelled dialog (closed) with Remove from craft screen; the sheet says what stays", () => {
   const html = renderToStaticMarkup(createElement(CraftScreenMenu, { projectId: "p1", projectName: "Mittens", canRemove: true, partCount: 8, blockers: [] }));
-  assert.match(html, /aria-label="Craft screen menu" aria-expanded="false" aria-controls="([^"]+)">⋯<\/button><div id="\1" class="craft-menu-panel" hidden="">/);
-  assert.match(html, /<button type="button" class="craft-menu-item">Remove from craft screen<\/button>/);
+  assert.match(html, /aria-label="Craft screen menu"[^>]* aria-haspopup="dialog" aria-expanded="false">/);
+  assert.match(html, /<dialog class="ck-dialog" aria-labelledby="([^"]+)"><div[^>]*><div[^>]*><h2 id="\1">Counter options<\/h2>/); // no "open": closed until asked
+  assert.match(html, REMOVE_ITEM);
   assert.equal(REMOVE_KEEPS, "Your ticks, stitch counts and sittings stay.");
   const source = readFileSync(new URL("../src/components/craft/CraftScreenMenu.tsx", import.meta.url), "utf8");
   assert.match(source, /<Modal open=\{confirming\} onClose=\{close\} title="Remove from craft screen\?">/);
@@ -502,12 +493,12 @@ await test("FR1 Remove (F1): the menu offers Remove only when the server allows 
   assert.equal(menu.removeGoes(1), "Removes the craft screen setup for this project: 1 part and its row links.");
   assert.equal(`${menu.removeGoes(8)} ${REMOVE_KEEPS}`, "Removes the craft screen setup for this project: 8 parts and their row links. Your ticks, stitch counts and sittings stay.");
   const kept = renderToStaticMarkup(createElement(CraftScreenMenu, { projectId: "p1", projectName: "Scarf", canRemove: false, partCount: 1, blockers: ["links", "instructions", "quarters", "ridges"] }));
-  assert.doesNotMatch(kept, /Remove from craft screen<\/button>/);
+  assert.doesNotMatch(kept, REMOVE_ITEM);
   assert.match(kept, /<p class="craft-menu-note">Remove from craft screen isn’t offered here: this project has links, instructions, quarter rows and ridge counts that Set up can’t make again\.<\/p>/);
   // On the real screen: the scarf (S1 setup, no answer or blockers) has no Remove; the mittens after Create do.
-  assert.doesNotMatch(renderScreen(pinnedInputs().scarf), /Remove from craft screen<\/button>/);
-  assert.doesNotMatch(renderScreen(Object.assign(pinnedInputs().scarf, { remove_blockers: ["links", "instructions", "quarters", "ridges"] })), /Remove from craft screen<\/button>/);
-  assert.match(renderScreen(mittensView(undefined, { remove_blockers: [] })), /<button type="button" class="craft-menu-item">Remove from craft screen<\/button>/);
+  assert.doesNotMatch(renderScreen(pinnedInputs().scarf), REMOVE_ITEM);
+  assert.doesNotMatch(renderScreen(Object.assign(pinnedInputs().scarf, { remove_blockers: ["links", "instructions", "quarters", "ridges"] })), REMOVE_ITEM);
+  assert.match(renderScreen(mittensView(undefined, { remove_blockers: [] })), REMOVE_ITEM);
   const source = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
   assert.match(source, /<CraftScreenMenu projectId=\{view\.project\.id\} projectName=\{view\.project\.name\} canRemove=\{view\.can_remove\} partCount=\{view\.parts\.length\} blockers=\{view\.remove_blockers\}/);
 });

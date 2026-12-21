@@ -175,7 +175,8 @@ await test("FR5 4 \"Mark all done\" with 51 earlier steps sends them (limit 500 
   assert.match(ws, /raws\.length > CRAFT_CHECK_IDS_MAX\) bad\(/);
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
   assert.match(screen, /for \(const batch of checkBatches\(ids\)\) if \(!\(await act\(label, "check", \{ item_ids: batch \}\)\)\.ok\) return;/);
-  assert.match(screen, /<EarlierSteps checks=\{earlierChecks\} busy=\{busy\} onDone=\{\(label, ids\) => \{ void markChecks\(label, ids\); \}\} \/>/);
+  assert.match(screen, /checks: \(label, ids\) => \{ void markChecks\(label, ids\); \}/);
+  assert.match(readFileSync(new URL("../src/components/craft/CraftDetails.tsx", import.meta.url), "utf8"), /<EarlierSteps checks=\{\[\.\.\.elsewhere, \.\.\.view\.earlier_checks\]\} busy=\{busy\} onDone=\{on\.checks\} \/>/);
   const sql = readFileSync(new URL("../supabase/migrations/074_craft_progress.sql", import.meta.url), "utf8");
   assert.match(sql, /cardinality\(v_ids\) NOT BETWEEN 1 AND 500 THEN/);
 });
@@ -189,10 +190,9 @@ await test("FR5 5 the before/after choice comes right under the total (above the
   assert.ok(at(/New rounds after it/) < at(/id="craft-total-text"/), "before the text field");
   const s = C.buildCraftView(scarf({ n: 455, done: 300, steps: [[120, "Re-time at 15 in"], [250, "Join skein 2"]] }));
   const screen = renderToStaticMarkup(createElement(CraftScreen, { view: s }));
-  assert.ok(screen.indexOf('class="craft-pf"') > 0 && screen.indexOf('class="craft-pf"') < screen.indexOf('class="craft-earlier"'), "Now first, then the earlier steps");
-  assert.ok(screen.indexOf('class="craft-earlier"') < screen.indexOf('class="craft-s2"'), "and both above the sticky bar");
+  assert.ok(screen.indexOf('class="ck-instruction"') > 0 && screen.indexOf('class="ck-instruction"') < screen.indexOf('class="craft-earlier"'), "Now first, then the earlier steps");
+  assert.ok(screen.indexOf('class="craft-earlier"') < screen.indexOf("<h2>Parts</h2>"), "and they lead the pattern pane, which has no pinned bar over it");
   const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8");
-  assert.match(css, /\.craft-front \.craft-earlier, \.craft-front \.craft-pf, \.craft-front \.craft-due-checks \{ scroll-margin-bottom: 196px;/);
   assert.match(css, /\.craft-total-form \.craft-field, \.craft-total-form \.craft-toggle \{ scroll-margin-bottom: 220px; \}/);
   const sheets = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
   assert.match(sheets, /box\.current\?\.scrollIntoView\(\{ block: "nearest", behavior: "smooth" \}\)/);

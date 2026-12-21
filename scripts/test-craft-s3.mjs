@@ -2,6 +2,7 @@
 // Craft S3, offline: rows in progress ("Partway through row N"), "Ripped back", the S2 review follow-ups
 // F2/F3/F5/F6 in TypeScript, the view model's in-progress rows, rip-back sittings and history, and the
 // rendered screen and sheets. No network, fake data only.
+import { menuLines } from "./fixtures/craft/counter-html.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -138,8 +139,8 @@ await test("F3: the confirmation names the rows the server saved, not the previe
     "Saved Cuff rounds 29–31 and Hand rounds 1–2, 52 min.");
   assert.equal(A.savedSittingText({ status: "duplicate", saved_rows: [61], minutes: 9 }, "row", "Blanket", parts), "Already saved: row 61, 9 min.");
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(screen, /onSaved=\{\(reply\) => \{ setSheet\(null\); onSittingSaved\(reply\); \}\}/);
-  assert.match(screen, /confirm\(savedSittingText\(result,/);
+  assert.match(screen, /onSaved=\{\(reply\) => \{ close\(\); onSittingSaved\(reply\); \}\}/);
+  assert.match(screen, /say\(savedSittingText\(result,/);
 });
 
 // ── F2 / F5 / F6 ──────────────────────────────────────────────────────────────
@@ -277,13 +278,13 @@ export function Modal({ open, title, children }) { return open ? jsxs("div", { r
 const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
 const { LogSittingSheet, UndoRowsSheet } = await import("../src/components/craft/CraftSheets.tsx");
 const send = async () => ({ ok: true, status: 200, body: null, error: null });
-await test("Screen: Recent sittings say \"part of row 63\" and a ripped-back sitting's reason; the Ripped back history sits under Parts; Ripped back… is in the menu row", () => {
-  const html = renderToStaticMarkup(createElement(CraftScreen, { view: buildCraftView(blanketWithSittings()) }));
+await test("Screen: Recent sittings say \"part of row 63\" and a ripped-back sitting's reason; the Ripped back history sits with them in Pace; Ripped back… is in the ⋯ menu", () => {
+  const html = renderToStaticMarkup(createElement(CraftScreen, { view: buildCraftView(blanketWithSittings()), mode: "pace" }));
   assert.match(html, /Blanket: row 61 · Blanket: row 62 · Blanket: part of row 63/);
   assert.match(html, /Blanket: part of row 61</);
   assert.match(html, /Left out of speed: ripped back rows 55–56/);
-  assert.match(html, /<h2>Parts<\/h2>[\s\S]*<div class="craft-frogs"><h3>Ripped back<\/h3><ol aria-label="Ripped back history">[\s\S]*Blanket · Tree 2 rows 3–4[\s\S]*twisted stitches[\s\S]*1 sitting left out of speed/);
-  assert.match(html, />Ripped back…<\/button>/);
+  assert.match(html, /<h2>Recent sittings<\/h2>[\s\S]*<section class="craft-frogs"><h3>Ripped back<\/h3><ol aria-label="Ripped back history">[\s\S]*Blanket · Tree 2 rows 3–4[\s\S]*twisted stitches[\s\S]*1 sitting left out of speed/);
+  assert.ok(menuLines(renderToStaticMarkup(createElement(CraftScreen, { view: buildCraftView(blanketWithSittings()) }))).includes("Ripped back…"));
   assert.doesNotMatch(html, /Claude|Anthropic|OpenAI|ChatGPT/);
 });
 await test("Log sitting sheet: the Partway through toggle is a labelled checkbox, on by default 30 min after the last Row done; the preview says \"and part of row 63\"", () => {

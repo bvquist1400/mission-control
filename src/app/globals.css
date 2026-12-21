@@ -39,6 +39,10 @@
   --clay-outline: light-dark(#dabcae, #765747);
   --clay-soft: light-dark(#796056, #d5b8a9);
   --clay-focus: light-dark(#b55f40, #e39b76);
+  /* Slice 2 (the whole counter): the mock's ink, hairline rule and leaf green. */
+  --clay-ink: light-dark(#3b2923, #faefe3);
+  --clay-rule: light-dark(#e6dbd1, #514039);
+  --clay-leaf: light-dark(#477362, #a1d2ba);
 
   /* Brand olive: primary buttons, today, selection, ticks. */
   --brand: light-dark(#4e5a27, #a9bc6a);

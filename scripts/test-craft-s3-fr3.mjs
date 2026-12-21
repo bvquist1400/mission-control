@@ -2,6 +2,7 @@
 // Craft S3 FR3, offline: checks (plain checklist steps) placed in pattern order and shown on the screen, the safe
 // Change total (drops only "(est.)" or blank rows, renumbers the rest, refuses otherwise), adding rows with text and a
 // work type, and the Parts list / sheet. Fake data shaped like the mittens (no live data). No network.
+import { counter } from "./fixtures/craft/counter-html.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -153,21 +154,19 @@ const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
 const { ChangeTotalSheet, CheckFirstSheet, PartsSheet } = await import("../src/components/craft/CraftSheets.tsx");
 const send = async () => ({ ok: true, status: 200, body: null, error: null });
 
-await test("Screen: a check card above Now (\"Before Round 1 (Thumb gusset):\", its text, a Done button); the upcoming list shows checks; Parts by the part's name", () => {
+await test("Screen: a check before the current round is the cue (\"Before this round\", its text, a Done button); the upcoming list shows checks; the part's name opens Parts", () => {
   const html = renderToStaticMarkup(createElement(CraftScreen, { view: C.buildCraftView(mittenOneNow()) }));
-  assert.match(html, /<ul class="craft-due-checks" aria-label="Checks before this row"><li class="craft-due-check"><div><small>Before Round 1 \(Thumb gusset\):<\/small><p>Check: cuff 4 in from cast-on\? Then switch to US 7<\/p><\/div><button[^>]*aria-label="Done: Check: cuff 4 in[^"]*"[^>]*>Done<\/button>/);
-  assert.ok(html.indexOf("craft-due-checks") < html.indexOf('class="craft-pf"'), "above Now");
-  assert.match(html, /class="craft-parts-open"[^>]*>Parts<\/button>/);
+  assert.deepEqual(counter(html).cue, { kind: "check", title: "Before this round", text: "Check: cuff 4 in from cast-on? Then switch to US 7", button: "Done" });
+  assert.match(html, /<div class="ck-section"><button type="button" aria-label="[^"]*: parts">/);
   assert.match(html, /aria-label="Work on this part: Cuff"|aria-label="Change total: Cuff"/);
   const at16 = renderToStaticMarkup(createElement(CraftScreen, { view: C.buildCraftView(mitten({ castOnDone: true, cuffDone: 31, gussetDone: 15, active: "gusset" })) }));
-  assert.match(at16, /<li class="craft-then-check"><span>check<\/span><p>Before Round 17: Check: 48 sts, 13 between BOR and marker<\/p><\/li>/);
-  assert.match(at16, /<li class="craft-next-check">Before Round 17: Check: 48 sts/);
+  assert.match(at16, /<li class="craft-next-check">Before Round 17: Check: 48 sts, 13 between BOR and marker<\/li>/);
   assert.doesNotMatch(html + at16, /Claude|Anthropic|OpenAI|ChatGPT/);
 });
 await test("Row done with a check showing asks first: \"Not done yet\" lists the check; Yes ticks it then the row; Not yet keeps both (source + sheet)", () => {
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(src, /if \(dueChecks\.length\) \{ setSheet\("check-first"\); return; \}/);
-  assert.match(src, /const reply = await send\("check", \{ item_ids: dueChecks\.map\(\(check\) => check\.id\) \}\);\n    if \(!reply\.ok\) return reply\.error;\n    setSheet\(null\);\n    rowDoneNow\(\);/);
+  assert.match(src, /if \(view\.due_checks\.length\) \{ setSheet\("check-first"\); return; \}/);
+  assert.match(src, /const reply = await send\("check", \{ item_ids: view\.due_checks\.map\(\(entry\) => entry\.id\) \}\);\n    if \(!reply\.ok\) return reply\.error;\n    setSheet\(null\);\n    nextRowNow\(\);/);
   const view = C.buildCraftView(mittenOneNow());
   const html = renderToStaticMarkup(createElement(CheckFirstSheet, { checks: view.due_checks, onClose: () => {}, onYes: async () => null }));
   assert.match(html, /aria-label="Not done yet"[\s\S]*<small>Before Round 1 \(Thumb gusset\):<\/small><p>Check: cuff 4 in/);
@@ -217,11 +216,13 @@ await test("Change total sheet on a finished part (Mitten 1's Cuff from the Part
   // FR4: the US 7 check sits right after Rnd 24, so the line says the new rounds go after it (the repair's pick).
   assert.match(raise, /<p class="craft-sheet-preview">Adds Rnd 25–27 · knit \(US 7\) at the end \(stockinette\), 36 stitches each\. The step “Check: cuff 4 in from cast-on\? Then switch to US 7” stays before Rnd 25\. The screen moves to this part\.<\/p>/);
 });
-await test("CSS (FR3): tokens only, nothing under 12px, check cards and Done at least 48px", () => {
+await test("CSS (FR3): tokens only, nothing under 12px, the cue and its Done are full-size targets", () => {
   const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8");
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i);
   assert.doesNotMatch(css, /font-size:\s*(\d|1[01])(\.\d+)?px/);
-  assert.match(css, /\.craft-due-check > button \{ min-width: 88px; min-height: 48px; \}/);
+  const front = readFileSync(new URL("../src/components/craft/craft-counter.css", import.meta.url), "utf8");
+  assert.match(front, /:where\(button, a\) \{ [^}]*min-height: 44px;/, "the cue's Done is a counter button: 44px or more");
+  assert.match(front, /\.ck-cue \{ [^}]*min-height: 82px;/);
 });
 
 console.log(`\nCraft S3 FR3: ${passed} passed, ${failed} failed`);

@@ -2,6 +2,7 @@
 // Craft interim fix (083), offline: the section's own number (item 3), the words shown without their "Rnd N", the Mark
 // reached and label-check texts, and the rendered Clay elements (cue, sheets, ⋯ items, raise-only Change total).
 // No network, no database: the database half is test-craft-interim-db.mjs.
+import { counter, leftPane } from "./fixtures/craft/counter-html.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -68,9 +69,22 @@ function labelled(handTicked = 2) {
     sessions: [], session_items: [], sitting_details: [], timer: null, server_now: "2026-12-19T18:00:00Z",
   };
 }
-const render = (view) => renderToStaticMarkup(createElement(CraftScreen, { view }));
-const card = (html) => html.match(/<section class="craft-pf"[^>]*>([\s\S]*?)<\/section>/)?.[0] ?? "";
-const big = (html) => [Number(card(html).match(/craft-pf-num">(\d+)</)?.[1]), Number(card(html).match(/craft-pf-of">of (\d+)/)?.[1])];
+const render = (view, mode) => renderToStaticMarkup(createElement(CraftScreen, { view, mode }));
+/** Slice 2: the counter pane; its number and "of" ("16" / "of 21 rounds"). */
+const card = (html) => leftPane(html);
+const big = (html) => { const c = counter(html); return [Number(c.number), Number(c.of?.match(/^of ([\d,]+)/)?.[1])]; };
+/** The "Next rows" list on the inside screen: each row's displayed number, its section prefix and its words. */
+const nextList = (html) => {
+  const list = html.match(/<ol class="craft-next">([\s\S]*?)<\/ol>/)?.[1] ?? "";
+  return [...list.matchAll(/<li((?: [a-z-]+="[^"]*")*)>([\s\S]*?)<\/li>/g)].filter((x) => !/craft-next-check/.test(x[1] ?? "")).map((x) => {
+    // Slice 1 fix round 1 (item 9): a new section's name is on a line of its own above its first row, not in the label.
+    const span = x[2].match(/^(?:<b class="craft-then-sec">([^<]*)<\/b>)?<span>(?:([^<]*?) · )?(?:round|row) (\d+)<\/span><p>([^<]*)<\/p>$/i);
+    if (span) return { n: Number(span[3]), section: span[1] ?? span[2] ?? null, words: span[4] };
+    // The old list: the row's raw words, whose leading "Rnd N" is the only number it shows.
+    const raw = x[2].match(/^(?:Row|Rnd|Round)\s+(\d+)/i);
+    return { n: raw ? Number(raw[1]) : null, section: null, words: x[2], raw: true };
+  });
+};
 const reachPlan = { status: "ok", part_id: "m1", part_name: "Mitten 1", row_word: "round", numbering: "straight", current_row: 43, offered: true, partway: false, reason: null,
   section: { name: "Hand", first_row: 28, last_row: 48, count: 21, ticked: 15, segment_id: "hand", task_id: "hand" },
   current: { id: "r43", row: 43, n: 16, of: 21, text: "Rnd 16 · knit" }, check: { id: "check", text: CHECK, done: false }, stop: null,
@@ -119,30 +133,17 @@ await test("Item 3: the Now card shows the words without their leading \"Rnd N\"
   const bare = mitten({ handTicked: 21 });
   for (const item of bare.items) if (item.craft_row >= 49) item.text = `Rnd ${item.craft_row + 1}`;
   const bareHtml = render({ ...buildCraftView(bare), due_checks: [] });
-  assert.equal(card(bareHtml).match(/<p class="craft-pf-now">([^<]*)<\/p>/)[1], "Round 1");
-  assert.deepEqual([...card(bareHtml).matchAll(/<li><span>round (\d+)<\/span><p>([^<]*)<\/p>/g)].slice(0, 2).map((m) => [m[1], m[2]]), [["2", "Round 2"], ["3", "Round 3"]]);
+  assert.equal(counter(bareHtml).instruction, "Round 1");
+  assert.deepEqual([...bareHtml.matchAll(/<span>round (\d+)<\/span><p>([^<]*)<\/p>/g)].slice(1, 3).map((m) => [m[1], m[2]]), [["2", "Round 2"], ["3", "Round 3"]]);
 });
-await test("One numbering (Astra): the Round done button, upcoming rows and the Now card agree for both kinds of piece", () => {
+await test("One numbering (Astra): the counter, its cue and the rows to come agree for both kinds of piece", () => {
   for (const [data, n, of, next] of [[mitten(), 16, 21, [17, 18]], [labelled(), 20, 45, [21, 22]]]) {
     const html = render(buildCraftView(data));
     assert.deepEqual(big(html), [n, of]);
-    const then = [...card(html).matchAll(/<li><span>(?:[^<·]+ · )?round (\d+)<\/span>/g)].map((m) => Number(m[1]));
-    assert.deepEqual(then.slice(0, 2), next);
-    assert.match(html, new RegExp(`<small>round ${n} → ${next[0]}</small>`));
+    assert.deepEqual(nextList(html).map((x) => x.n).slice(0, 3), [n, ...next]);
+    assert.equal(counter(html).cue.text, `${of - n} more rounds after this one.`);
   }
 });
-/** The "Next rows" list on the inside screen: each row's displayed number, its section prefix and its words. */
-const nextList = (html) => {
-  const list = html.match(/<ol class="craft-next">([\s\S]*?)<\/ol>/)?.[1] ?? "";
-  return [...list.matchAll(/<li((?: [a-z-]+="[^"]*")*)>([\s\S]*?)<\/li>/g)].filter((x) => !/craft-next-check/.test(x[1] ?? "")).map((x) => {
-    // Slice 1 fix round 1 (item 9): a new section's name is on a line of its own above its first row, not in the label.
-    const span = x[2].match(/^(?:<b class="craft-then-sec">([^<]*)<\/b>)?<span>(?:([^<]*?) · )?(?:round|row) (\d+)<\/span><p>([^<]*)<\/p>$/i);
-    if (span) return { n: Number(span[3]), section: span[1] ?? span[2] ?? null, words: span[4] };
-    // The old list: the row's raw words, whose leading "Rnd N" is the only number it shows.
-    const raw = x[2].match(/^(?:Row|Rnd|Round)\s+(\d+)/i);
-    return { n: raw ? Number(raw[1]) : null, section: null, words: x[2], raw: true };
-  });
-};
 await test("One numbering, whole counter screen (fix round 1): Next rows shows the section's own number and words, never the raw label, beside the Now card", () => {
   const gone = (data) => { // Mark reached on the hand: rounds 16–21 removed, the Check ticked.
     data.items = data.items.filter((item) => !(item.craft_row >= 43 && item.craft_row <= 48));
@@ -184,13 +185,11 @@ function kept() {
   return d;
 }
 const plain = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-await test("Item 1: a kept section shows the pattern's number everywhere on the screen (Now, upcoming, Next rows, Round done, the band), read from the stored choice only", () => {
+await test("Item 1: a kept section shows the pattern's number everywhere on the screen (the counter, its cue, Next rows), read from the stored choice only", () => {
   const v = buildCraftView(kept());
   assert.deepEqual([v.active_part.section.name, v.active_part.section.n, v.active_part.section.of, v.active_part.row_label], ["Hand", 33, 38, "Hand · Round 33 of 38"]);
   const html = render(v);
   assert.deepEqual(big(html), [33, 38]);
-  assert.deepEqual([...card(html).matchAll(/<li><span>(?:[^<·]+ · )?round (\d+)<\/span>/g)].map((m) => Number(m[1])).slice(0, 3), [34, 35, 36]);
-  assert.match(html, /<small>round 33 → 34<\/small>/);
   assert.deepEqual(nextList(html).map((x) => x.n), [33, 34, 35, 36, 37]);
   assert.doesNotMatch(card(html), /Rnd \d+/, "no second number beside the section's");
   assert.deepEqual([v.row_numbers[28].n, v.row_numbers[43].n, v.row_numbers[48].n, v.row_numbers[49].n], [18, 33, 38, 1], "other sections still count from 1");
@@ -209,7 +208,7 @@ await test("Item 1: a kept section shows the pattern's number everywhere on the 
     section_starts: [{ part_id: "sc", segment_id: "chunk", task_id: null, start_number: 119, numbering: "pattern" }] };
   const sv = buildCraftView(scarf);
   assert.deepEqual(big(render(sv)), [119, 128]);
-  assert.match(plain(card(render(sv))), /row 119 of 128|Now · row 119/i);
+  assert.deepEqual([counter(render(sv)).eyebrow, counter(render(sv)).cue.text], ["Row", "9 more rows after this one."]);
 });
 await test("Item 2: Undo rows, Fix count, Log sitting and the toasts' words name the same section and row as Now (Hand · Round 33), never the piece's row 43", () => {
   for (const [name, data, here, before] of [["kept", kept(), "Hand · Round 33", "Hand · Round 32"], ["counted", mitten(), "Hand · Round 16", "Hand · Round 15"]]) {
@@ -228,13 +227,13 @@ await test("Item 2: Undo rows, Fix count, Log sitting and the toasts' words name
     for (const html of [log, undo, fix]) assert.doesNotMatch(html, /\b(round|row) (4[0-9]|5[0-4])\b/i, `${name}: no part-wide row number (43 …) in a sheet that names sections`);
   }
 });
-await test("Item 2: the Now card's band names the section only (no \"42 of 54 rounds ticked\"); the whole-piece history is labelled", () => {
+await test("Item 2: the counter names the section only (no \"42 of 54 rounds ticked\"); the whole-piece history is labelled", () => {
   const html = render(buildCraftView(mitten()));
-  assert.match(card(html), /<p class="craft-pf-band"><strong>Hand<\/strong><\/p>/);
+  assert.equal(counter(html).section, "Hand");
   assert.doesNotMatch(card(html), /of 54 rounds ticked|rounds? ticked/);
   const finished = render(buildCraftView(mitten({ handTicked: 21 })));
   assert.doesNotMatch(card(finished), /rounds ticked/);
-  const withHistory = render(buildCraftView({ ...mitten(), sessions: [{ id: "x", session_date: "2026-12-18", created_at: "2026-12-18T21:00:00Z", minutes: 60, note: null, exclude_from_stats: false }], session_items: [] }));
+  const withHistory = render(buildCraftView({ ...mitten(), sessions: [{ id: "x", session_date: "2026-12-18", created_at: "2026-12-18T21:00:00Z", minutes: 60, note: null, exclude_from_stats: false }], session_items: [] }), "pace");
   assert.match(withHistory, /Recent sittings<\/h2><p class="craft-meta craft-wholepiece">Whole-piece history/);
 });
 await test("Item 4: \"−\" is disabled at the minimum and enabled above it; the CSS dims it", () => {
@@ -271,9 +270,10 @@ await test("Mark reached texts (Clay, item 5): toast \"Hand reached at 15 rounds
 await test("Cue (Clay): ruler icon, bold \"Measure\" with the measurement words (no \"Check:\" or \"?\"), outline \"Mark reached\" button; none without a plan", () => {
   const v = buildCraftView({ ...mitten(), reach: reachPlan });
   const html = render(v);
-  assert.match(html, /<div class="craft-cue"[^>]*><svg[^>]*><path d="M2 15 15 2l7 7L9 22zM6 11l3 3m0-6 2 2m1-5 3 3"[^>]*><\/path><\/svg><p><b>Measure<\/b><span>Hand 3 in above the thumb gap<\/span><\/p><button type="button" class="craft-cue-btn"[^>]*>[\s\S]*?Mark reached<\/button><\/div>/);
-  assert.doesNotMatch(html.match(/<div class="craft-cue"[\s\S]*?<\/div>/)[0], /Check:|\?/);
-  assert.doesNotMatch(render(buildCraftView(mitten())), /craft-cue/);
+  assert.match(html, /<div class="ck-cue"[^>]*><svg[^>]*><path d="M2 15 15 2l7 7L9 22zM6 11l3 3m0-6 2 2m1-5 3 3"[^>]*><\/path><\/svg><p><b>/);
+  assert.deepEqual(counter(html).cue, { kind: "measure", title: "Measure 3 in", text: "Above the thumb gap", button: "Mark reached" }); // slice 2: the mock's words, as 084's measured sections already had
+  assert.doesNotMatch(JSON.stringify(counter(html).cue), /Check:|\?/);
+  assert.notEqual(counter(render(buildCraftView(mitten()))).cue.kind, "measure");
   assert.equal(K.measureWords("Work until cuff measures 4 in"), "Work until cuff measures 4 in");
   assert.equal(K.measureWords("Check: hand 3 in above the thumb gap?"), "hand 3 in above the thumb gap");
 });
@@ -399,12 +399,12 @@ await test("Fix round 3 (item 3): a commit refused as stale (a section already a
   const sheets = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
   assert.match(sheets, /relabelCommitOutcome\(reply\)/, "the sheet uses the helper");
 });
-await test("CSS: the Clay tokens are light-dark() in globals.css with the brief's values; craft-clay.css only reads them; craft.css is untouched", () => {
+await test("CSS: the Clay tokens are light-dark() in globals.css with the brief's values; craft-clay.css and craft-counter.css only read them", () => {
   const globals = readFileSync(new URL("../src/app/globals.css", import.meta.url), "utf8");
   for (const [name, light, dark] of [["--clay-accent", "#98462d", "#ffb591"], ["--clay-paper", "#f7f2eb", "#271d19"], ["--clay-active", "#f9e8dd", "#50362b"]])
     assert.match(globals, new RegExp(`${name}: light-dark\\(${light}, ${dark}\\);`));
   const css = readFileSync(new URL("../src/components/craft/craft-clay.css", import.meta.url), "utf8");
-  assert.match(css, /\.craft-cue \{[^}]*background: var\(--clay-active\); color: var\(--clay-accent\)/);
+  assert.match(readFileSync(new URL("../src/components/craft/craft-counter.css", import.meta.url), "utf8"), /\.ck-cue \{[^}]*background: var\(--clay-active\); color: var\(--clay-accent\)/);
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i, "tokens only");
   // Fix round 3 (item 5): Clay's tokens only (and the app's fonts), never the app palette (--stroke, --panel, --background …).
   const tokens = [...css.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)].map((m) => m[1]);

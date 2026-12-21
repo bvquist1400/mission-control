@@ -1,23 +1,10 @@
 /*
  * Craft counter interim fix (083): the new and changed elements in Clay's design (mock-craft-v3-clay), never Plum.
- * Its own file so craft.css (pinned by test-craft-layout: e1f4988's base, then only the Duo block) stays as it was.
+ * Its own file, apart from craft.css. Slice 2's counter itself is craft-counter.css.
  * The Clay colours are light-dark() tokens in globals.css (--clay-*).
  */
-/* The measuring step on the Now card: ruler, bold "Measure" and the step's words, the outline "Mark reached" button. */
-.craft-cue { display: flex; align-items: center; gap: 14px; margin-top: 12px; padding: 14px 16px; min-height: 76px; background: var(--clay-active); color: var(--clay-accent); border-radius: 14px; font-size: 15px; }
-.craft-cue p { flex: 1; min-width: 0; }
-.craft-cue b { display: block; font-size: 16px; font-weight: 650; }
-.craft-cue span { display: block; margin-top: 2px; font-size: 14px; text-wrap: pretty; overflow-wrap: anywhere; }
-.craft-cue-i { width: 25px; height: 25px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-.craft-cue-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 15px; border: 1px solid color-mix(in srgb, var(--clay-accent) 38%, transparent); border-radius: 9px; background: var(--clay-base); color: var(--clay-accent); font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
-.craft-cue-btn .craft-cue-check { width: 19px; height: 19px; }
-.craft-cue-btn:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--clay-accent); }
-.craft-cue-btn:focus-visible, .craft-clay-primary:focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
-.craft-cue-btn:disabled, .craft-clay-primary:disabled { opacity: .45; cursor: default; }
-@media (max-width: 420px) { .craft-cue { padding: 12px; gap: 10px; } .craft-cue > .craft-cue-i { display: none; } .craft-cue b { font-size: 15px; } .craft-cue span { font-size: 13px; } .craft-cue-btn { padding: 0 10px; } }
-/* Mark reached's toast, as Clay's announce line: active-section ground, accent words. */
-.craft-toast.craft-reach-toast { background: var(--clay-active); color: var(--clay-accent); border: 1px solid color-mix(in srgb, var(--clay-accent) 30%, transparent); border-radius: 12px; }
-.craft-toast.craft-reach-toast button { border-radius: 9px; }
+.craft-clay-primary:focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
+.craft-clay-primary:disabled { opacity: .45; cursor: default; }
 /* The Mark reached / label preview and the Undo sheets. */
 .craft-reach-head { margin: 4px 0 8px; color: var(--clay-accent); font-size: 18px; font-weight: 650; }
 .craft-reach-lines { display: grid; gap: 8px; margin: 0 0 14px; padding: 12px 14px; list-style: none; background: var(--clay-paper); border-radius: 12px; font-size: 15px; line-height: 1.45; }
@@ -63,15 +50,9 @@
 .craft-relabel-sec small.craft-relabel-why, .craft-relabel-why { color: var(--clay-accent); font-weight: 600; font-size: 14px; line-height: 1.45; }
 .craft-relabel-kept { margin: 0 0 10px; padding: 10px 14px; background: var(--clay-active); color: var(--clay-accent); border-radius: 12px; font-size: 14px; line-height: 1.45; }
 .craft-meta.craft-wholepiece { margin: 0 0 8px; }
+
 /* ── Craft slice 1 (084): measured sections, Convert, Switch back, the raise's Undo, Fix count by section ───────────────
  * Clay's design (mock-craft-v3-clay: counter.png, reached.png, flat.png) on the new and changed pieces only. */
-/* The Now card of a measured section: "Repeats completed" in Clay's label style, the count in Clay's accent, no "of". */
-.craft-pf-measured .craft-pf-lab { color: var(--clay-accent); letter-spacing: .1em; }
-.craft-pf-measured .craft-pf-num { color: var(--clay-accent); }
-.craft-pf-measured .craft-pf-past { color: var(--clay-soft); font-size: 14px; }
-/* The line in the repeat ("Row 2 of 2 · Wrong side") and the next shaping: quiet lines under the band and the words. */
-.craft-pf-line { margin-top: 6px; color: var(--clay-accent); font-family: var(--font-plex-mono); font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
-.craft-pf-shaping { margin-top: 8px; padding: 8px 12px; background: var(--clay-paper); color: var(--clay-accent); border-radius: 10px; font-size: 14px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
 /* Mark reached with shaping left: the server's question, then Continue knitting · Finish anyway. */
 .craft-reach-ask { margin: 0 0 14px; padding: 12px 14px; background: var(--clay-active); color: var(--clay-accent); border-radius: 12px; font-size: 16px; line-height: 1.45; }
 /* Convert this project…: one Clay card per section, its preview under the choice, the stretch's start moved a round at a time. */
@@ -83,42 +64,6 @@
 .craft-convert-move button:focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
 /* Fix count: only this section changes. */
 .craft-fix-section .craft-clay-note strong { font-weight: 650; }
-
-
-/* ── Duo at 705 px (fix round 2, Astra 3 / C) ──────────────────────────────────────────────────────────────────────────
- * In the two-column split (the same query as craft.css's Duo block) the left column is one viewport high with the timer
- * and Round done pinned at its foot. Above that foot sat the project header, the Ravelry line, the Active part card and
- * the Today box, which left the Now card's instruction and Mark reached below the pinned controls. They are compacted
- * here (names beside their labels, tighter padding) so the instruction and Mark reached show without scrolling at 705 px
- * high; each column still scrolls on its own, exactly as craft.css's Duo block sets it. craft.css is not touched. */
-@media (min-width: 600px), (horizontal-viewport-segments: 2) {
-  .craft-main .craft-front { padding-top: 10px; }
-  .craft-main .craft-front .craft-project { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; margin-bottom: 8px; }
-  .craft-main .craft-front .craft-project h2 { font-size: 20px; line-height: 1.25; }
-  .craft-main .craft-front .craft-project .rv-line { flex: 1 1 100%; min-height: 28px; margin-top: 4px; }
-  .craft-main .craft-front .craft-part { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 8px 12px; }
-  .craft-main .craft-front .craft-part h3 { font-size: 20px; line-height: 1.3; }
-  .craft-main .craft-front .craft-part:has(.craft-parts-open) > h3 { padding-right: 0; }
-  .craft-main .craft-front .craft-part p { font-size: 13px; }
-  .craft-main .craft-front .craft-parts-open { top: 6px; right: 8px; min-height: 36px; }
-  /* Slice 1 fix round 1 (Fable O1): in two columns the Parts button sits in the card's own line, after the name and the
-   * stitch count, pushed to the right; when they leave no room it moves to a line of its own, so it never covers them. */
-  .craft-main .craft-front .craft-part:has(.craft-parts-open) { padding-right: 12px; }
-  .craft-main .craft-front .craft-parts-open { position: static; order: 9; margin-left: auto; align-self: center; }
-  .craft-main .craft-front .cp-open { min-height: 0; padding: 6px 12px 7px; }
-  .craft-main .craft-front .craft-pf { margin-top: 8px; padding: 10px 14px 12px; }
-  .craft-main .craft-front .craft-pf-band { margin-top: 5px; }
-  .craft-main .craft-front .craft-pf-now { margin-top: 8px; font-size: 24px; line-height: 1.25; }
-  .craft-main .craft-front .craft-cue { margin-top: 8px; padding: 10px 14px; min-height: 64px; }
-  .craft-main .craft-foot > .craft-s2 > .craft-timer { min-height: 52px; margin-top: 8px; padding: 6px 8px 6px 12px; }
-  .craft-main .craft-foot .craft-timer-clock { font-size: 26px; }
-  .craft-main .craft-foot .craft-timer-buttons > button { min-height: 44px; }
-  .craft-main .craft-foot .craft-actions { margin-top: 8px; }
-  .craft-main .craft-foot .craft-actions .craft-log, .craft-main .craft-foot .craft-done { min-height: 56px; }
-  .craft-main .craft-foot .craft-actions-more { margin-top: 2px; }
-  .craft-main .craft-foot > .craft-s2 { padding-bottom: 6px; }
-}
-
 /* Fix round 2: the longer section-and-round names ("Hand · Round 31") stay on one line in the Undo list; the "unticks ..." hint wraps under them on a phone. */
 .craft-choices label { flex-wrap: wrap; row-gap: 0; padding-top: 6px; padding-bottom: 6px; }
 .craft-choices label > span { white-space: nowrap; }
@@ -138,16 +83,10 @@
 /* Item 9 (Brent's iPad bug): a row of the next section names it on a line of its own above the row, in Clay's accent; the
  * name may wrap. The short "Row 264" keeps its column (wider only when the number needs it), so it never prints over the
  * row's words or into the Pace column. */
-.craft-pf-then li { grid-template-columns: minmax(64px, max-content) minmax(0, 1fr); }
-.craft-pf-then li > .craft-then-sec, .craft-inside .craft-next li.craft-next-row > .craft-then-sec {
+.craft-inside .craft-next li.craft-next-row > .craft-then-sec {
   grid-column: 1 / -1; min-width: 0; color: var(--clay-accent); font-family: var(--font-plex-mono); font-size: 12px; font-weight: 600;
   line-height: 1.4; letter-spacing: .04em; text-transform: uppercase; white-space: normal; overflow-wrap: anywhere; }
-.craft-pf-then li[data-section-start]:not(:first-child), .craft-inside .craft-next li.craft-next-row[data-section-start]:not(:first-child) { margin-top: 4px; }
-/* Item 11 (Fable O2): when the column is narrow the Mark reached button drops under the Measure words instead of squeezing
- * them to a letter a line; with room (a phone held upright, a wide screen) it stays beside them. */
-.craft-cue { flex-wrap: wrap; row-gap: 10px; }
-.craft-cue p { flex: 1 1 140px; }
-.craft-cue-btn { margin-left: auto; }
+.craft-inside .craft-next li.craft-next-row[data-section-start]:not(:first-child) { margin-top: 4px; }
 /* Item 13 (Fable O3): a section name that wraps to two lines in Convert (and Check round labels) is never crossed by its
  * box's border: the name is the first line inside the box (a floated legend is laid out like any other child), so the
  * border runs above it whatever its length. */
@@ -157,6 +96,3 @@
 /* Item 7: a long section name is said once, as a heading over its rows in Undo rows…; each choice is then "Round 7". */
 .craft-choices-sec { flex-shrink: 0; margin: 0; padding: 8px 14px 4px; border-top: 1px solid var(--clay-outline); color: var(--clay-accent); font-size: 13px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
 .craft-choices-sec + label { border-top: 0; }
-/* Item 10 (s1-j): room for the Mark reached toast, so the counter's instruction lines are never under it. The height is
- * measured and set inline; the spacer sits just above the foot (in one column the page grows by it, in two the left column). */
-.craft-toast-room { flex: none; order: 2; pointer-events: none; }

@@ -3,6 +3,7 @@
 // Save waits for text or "Same as round N", where the new rows go when a step follows the last row), the take-back of
 // rows a raise added (named, asked twice), passed checks as one quiet "earlier steps" line, Change total opening on no
 // change, check order and the step after the last row, the payload, and the renumber edges. Fake data only. No network.
+import { counter, rightPane } from "./fixtures/craft/counter-html.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -178,8 +179,7 @@ await test("FR4 2 only a check at the CURRENT row gates Row done; older passed, 
   assert.deepEqual(ids(g.due_checks), ["check-gus"]);
   assert.deepEqual(g.earlier_checks, []);
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(src, /if \(dueChecks\.length\) \{ setSheet\("check-first"\); return; \}/);
-  assert.match(src, /const dueChecks = view\.due_checks \?\? \[\];/);
+  assert.match(src, /if \(view\.due_checks\.length\) \{ setSheet\("check-first"\); return; \}/);
 });
 await test("FR4 2 the screen: one quiet line (collapsed), its list with Done on each and Mark all done; the card above Now only for the current row", () => {
   const view = C.buildCraftView(scarf({ n: 455, done: 300, steps: [[120, "Re-time at 15 in"], [250, "Join skein 2"]] }));
@@ -198,7 +198,7 @@ await test("FR4 2 the screen: one quiet line (collapsed), its list with Done on 
 });
 await test("FR4 2 \"Not yet\" lets Brent carry on: Row done ticks the row and the check stays, listed with the earlier steps (source + the sheet's words)", () => {
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(src, /onNotYet=\{\(\) => \{ setSheet\(null\); rowDoneNow\(\); \}\}/);
+  assert.match(src, /onNotYet=\{\(\) => \{ close\(\); nextRowNow\(\); \}\}/);
   const g = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 31, gussetDone: 16, active: "gusset" }));
   const html = renderToStaticMarkup(createElement(CheckFirstSheet, { checks: g.due_checks, onClose: () => {}, onYes: async () => null, onNotYet: () => {} }));
   assert.match(html, /Yes ticks the step, then round 17\. Not yet ticks round 17 only; the step stays on the list of earlier steps not ticked\./);
@@ -244,12 +244,17 @@ await test("FR4 4 (Astra 2) a step after the project's last row (\"Bind off\") i
   assert.deepEqual(done.due_checks, []);
   assert.equal(C.checkBeforeText(done.after_last_checks[0], done.active_part?.id ?? null), "After the last row:");
   const html = renderToStaticMarkup(createElement(CraftScreen, { view: done }));
-  assert.match(html, /<ul class="craft-due-checks" aria-label="After the last row"><li class="craft-due-check"><div><small>After the last row:<\/small><p>Bind off loosely<\/p><\/div><button[^>]*aria-label="Done: Bind off loosely"[^>]*>Done<\/button>/);
+  assert.deepEqual(counter(html).cue, { kind: "check", title: "After the last row", text: "Bind off loosely", button: "Done" });
   // On a two-part project the last part's step shows from the other part's screen with the part's name.
   const m = mitten({ castOnDone: true, cuffDone: 31, gussetDone: 20, active: "cuff" });
   m.plain_items.push({ id: "bind", task_id: "gusset-task", text: "Bind off", is_done: false, sort_order: 99 });
   const mv = C.buildCraftView(m);
   assert.equal(C.checkBeforeText(mv.after_last_checks[0], "cuff"), "After the last round (Thumb gusset):");
+  // Slice 2: while another piece is on the screen it waits with the earlier steps in the pattern pane (the counter's cue is that piece's own).
+  const other = structuredClone(m); other.items.forEach((i) => { if (i.craft_part_id === "cuff" && i.craft_row > 20) i.is_done = false; });
+  const ov = C.buildCraftView(other);
+  assert.deepEqual([ov.active_part.id, ov.active_part.finished, ids(ov.after_last_checks)], ["cuff", false, ["bind"]]);
+  assert.match(rightPane(renderToStaticMarkup(createElement(CraftScreen, { view: ov }))), /1 earlier step not ticked/);
 });
 
 // ── 5. Payload ───────────────────────────────────────────────────────────────────

@@ -3,6 +3,7 @@
 // section's own number, Check round labels…, the stored pattern starts and 083's rollback. S1–S8 of
 // prompts/build-craft-interim.md plus Astra's added tests. Fake data shaped like the 12/18 mittens only (no live ids).
 // Destructive only to this local stack (S8 rolls 083 back and re-applies it).
+import { counter, rightPane } from "./fixtures/craft/counter-html.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -209,34 +210,30 @@ async function schemaReloaded(who) {
   }
   throw new Error("schema cache did not reload");
 }
-/** Every number the screen shows for the current row and the next two (Astra: one numbering everywhere). */
+/** Every number the screen shows for the current row and the next two (Astra: one numbering everywhere). Slice 2: the counter's own, and the pattern pane's rows. */
 function screenNumbers(view) {
-  // One project on the screen (the switcher needs the app router, which a static render doesn't have).
-  const html = renderToStaticMarkup(createElement(CraftScreen, { view: { ...view, projects: [] } }));
-  const card = html.match(/<section class="craft-pf"[^>]*>([\s\S]*?)<\/section>/)?.[0] ?? "";
-  const big = Number(card.match(/<span class="craft-pf-num">(\d+)<\/span>/)?.[1]);
-  const of = Number(card.match(/<span class="craft-pf-of">of (\d+)/)?.[1]);
-  const then = [...card.matchAll(/<li><span>(?:[^<·]+ · )?(?:round|row) (\d+)<\/span><p>([^<]*)<\/p><\/li>/g)].map((x) => [Number(x[1]), x[2]]);
-  const button = html.match(/<small>(?:round|row) (\d+)(?: → (?:[^<\d]+ )?(\d+))?/);
-  const now = card.match(/<p class="craft-pf-now">([^<]*)<\/p>/)?.[1] ?? "";
-  // A number in the row words would be a second, different number (the 12/18 "Rnd 30" beside "ROUND 49").
-  const wordNumbers = [now, ...then.map((t) => t[1])].map((text) => text.match(/^(?:Row|Rnd|Round)\s+(\d+)/i)?.[1]).map((n) => (n === undefined ? null : Number(n)));
+  const html = renderToStaticMarkup(createElement(CraftScreen, { view }));
+  const c = counter(html);
+  const big = Number(c.number), of = Number(c.of?.match(/^of ([\d,]+)/)?.[1]);
   // The inside screen's "Next rows" list: the same rows, so the same numbers (fix round 1: it showed the raw labels).
-  const list = html.match(/<ol class="craft-next">([\s\S]*?)<\/ol>/)?.[1] ?? "";
-  const nextRows = [...list.matchAll(/<li(?: class="([^"]*)")?>([\s\S]*?)<\/li>/g)].filter((x) => !/craft-next-check/.test(x[1] ?? "")).map((x) => {
-    const span = x[2].match(/^<span>(?:[^<]*? · )?(?:round|row) (\d+)<\/span><p>([^<]*)<\/p>$/i);
+  const list = rightPane(html).match(/<ol class="craft-next">([\s\S]*?)<\/ol>/)?.[1] ?? "";
+  const nextRows = [...list.matchAll(/<li(?: class="([^"]*)")?(?: data-section-start="")?>([\s\S]*?)<\/li>/g)].filter((x) => !/craft-next-check/.test(x[1] ?? "")).map((x) => {
+    const span = x[2].match(/^(?:<b class="craft-then-sec">[^<]*<\/b>)?<span>(?:[^<]*? · )?(?:round|row) (\d+)<\/span><p>([^<]*)<\/p>$/i);
     if (span) return { n: Number(span[1]), words: span[2] };
     const raw = x[2].match(/^(?:Row|Rnd|Round)\s+(\d+)/i); // the old list: the raw words are the only number it shows
     return { n: raw ? Number(raw[1]) : null, words: x[2], raw: true };
   });
-  return { big, of, then: then.map((t) => t[0]), button: button ? [Number(button[1]), button[2] ? Number(button[2]) : null] : null, wordNumbers, nextRows, html };
+  const then = nextRows.slice(1);
+  // A number in the row words would be a second, different number (the 12/18 "Rnd 30" beside "ROUND 49").
+  const wordNumbers = [c.instruction, ...then.map((t) => t.words)].map((words) => words.match(/^(?:Row|Rnd|Round)\s+(\d+)/i)?.[1]).map((n) => (n === undefined ? null : Number(n)));
+  return { big, of, then: then.map((t) => t.n), label: html.match(/<span class="ck-sr">(?:Round|Row) (\d+) of (\d+)<\/span>/)?.slice(1).map(Number), wordNumbers, nextRows, html };
 }
 function assertOneNumbering(view, expected) {
   const s = screenNumbers(view);
   assert.equal(s.big, expected.n, "big number");
   assert.equal(s.of, expected.of, "of");
   assert.deepEqual(s.then.slice(0, 2), expected.next, "next two rows");
-  assert.deepEqual(s.button, [expected.n, expected.next[0] ?? null], "Round done button");
+  assert.deepEqual(s.label, [expected.n, expected.of], "what a screen reader hears");
   // Next rows (the whole counter screen, not only the Now card): the current row, then the next two, same numbers.
   assert.deepEqual(s.nextRows.slice(0, 3).map((r) => r.n), [expected.n, ...expected.next.slice(0, 2)], "Next rows numbers");
   assert.equal(s.nextRows.some((r) => r.raw), false, "Next rows is not the raw words");
@@ -696,11 +693,11 @@ try {
     assert.equal(plan.current.n, 16, "the cue and the preview use the same number");
     const c = await reach(a, m, { action: "commit", part_id: m.m1, fingerprint: plan.fingerprint });
     const s = assertOneNumbering(c.body.view, { n: 1, of: 6, next: [2, 3] });
-    assert.match(s.html, /<strong>Top decreases<\/strong>/);
+    assert.equal(counter(s.html).section, "Top decreases");
     const u = await reach(a, m, { action: "undo", change_id: c.body.result.change_id });
     assertOneNumbering(u.body.view, { n: 16, of: 21, next: [17, 18] });
     v = u.body.view;
-    assert.match(screenNumbers(v).html, /class="craft-cue"[\s\S]*<b>Measure<\/b><span>Hand 3 in above the thumb gap<\/span>[\s\S]*Mark reached<\/button>/);
+    assert.deepEqual(counter(screenNumbers(v).html).cue, { kind: "measure", title: "Measure 3 in", text: "Above the thumb gap", button: "Mark reached" });
   });
 
   await test("S7c one numbering on the whole screen where labels run on: a straight piece whose Hand reads Rnd 18–38 (Rnd 33 is section round 16) and a 'label' piece, after Round done, Mark reached and its Undo", async () => {

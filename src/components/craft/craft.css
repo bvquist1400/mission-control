@@ -1,66 +1,24 @@
 .craft-screen { min-height: 100dvh; width: 100%; max-width: 1080px; margin: 0 auto; padding: env(safe-area-inset-top) max(16px, env(safe-area-inset-right)) max(28px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); color: var(--foreground); }
 .craft-header { display: flex; align-items: center; gap: 12px; min-height: 64px; border-bottom: 1px solid var(--stroke); }
 .craft-header h1 { font-size: 24px; font-weight: 700; }
-/* S2: "screen on" only while the Screen Wake Lock is held; the empty span keeps the menu at the right. */
-.craft-awake { margin-left: auto; color: var(--muted-foreground); font-size: 12px; font-family: var(--font-plex-mono); }
-.craft-awake[data-on] { padding: 2px 8px; border: 1px solid var(--stroke); color: var(--accent-text); }
-.craft-columns { display: grid; grid-template-columns: minmax(0, 1fr); }
-.craft-front { min-width: 0; padding: 20px 0; }
 .craft-project { margin-bottom: 20px; }
 .craft-project h2 { font-size: 24px; font-weight: 700; overflow-wrap: anywhere; }
 .craft-project > p:not(.craft-eyebrow):not(.rv-line) { color: var(--muted-foreground); font-size: 14px; overflow-wrap: anywhere; }
-/* Project switcher (Brent 11/11, "Dropdown by the title"): an invisible native select over the title opens the device's own list. */
 .craft-switch { position: relative; display: block; width: fit-content; max-width: 100%; margin: 4px 0 2px; }
 .craft-switch h2 { padding-right: 2px; }
-.craft-switch-tail { white-space: nowrap; }
-.craft-switch-caret { display: inline-block; margin-left: 8px; color: var(--muted-foreground); font-size: 18px; font-weight: 400; line-height: 1; vertical-align: .12em; }
 .craft-switch select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; opacity: 0; font-size: 16px; cursor: pointer; appearance: none; }
-.craft-switch:hover .craft-switch-caret, .craft-switch:has(select:focus-visible) .craft-switch-caret { color: var(--accent-text); }
 .craft-switch:hover h2 { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
 .craft-switch:has(select:focus-visible) { outline: 2px solid var(--focus-ring, var(--accent-text)); outline-offset: 2px; }
 .craft-switch[data-pending] { opacity: .6; }
 @media (pointer: coarse) { .craft-switch { display: flex; align-items: center; min-height: 44px; } }
 .craft-eyebrow { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-foreground); font-family: var(--font-plex-mono); }
-.craft-part { padding: 12px 16px; border: 1px solid var(--stroke); background: var(--panel); }
-.craft-part h3 { font-size: 22px; font-weight: 700; }
-.craft-part p { font-size: 14px; color: var(--muted-foreground); }
-/* Pattern first (Brent 11/11): the current row's instructions are the biggest thing on the front. */
-.craft-pf { min-width: 0; margin-top: 14px; padding: 12px 14px 14px; border: 1px solid var(--stroke); border-left: 5px solid var(--accent); background: var(--panel); }
-.craft-pf-hd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
-.craft-pf-lab { font-family: var(--font-plex-mono); font-size: 12px; font-weight: 600; line-height: 1; letter-spacing: .08em; text-transform: uppercase; color: var(--muted-foreground); }
-.craft-pf-num { font-family: var(--font-plex-cond); font-size: 42px; font-weight: 700; line-height: .86; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.craft-pf-of { font-family: var(--font-plex-cond); font-size: 15px; font-weight: 600; line-height: 1; color: var(--muted-foreground); white-space: nowrap; }
-.craft-pf-ridge { font-family: var(--font-plex-mono); font-size: 12px; font-weight: 400; }
-.craft-pf-band { margin-top: 8px; font-family: var(--font-plex-mono); font-size: 12px; line-height: 1.3; color: var(--muted-foreground); overflow-wrap: anywhere; }
-.craft-pf-band strong { font-weight: 600; color: var(--foreground); }
 .craft-quarter { display: inline-block; margin-top: 8px; padding: 5px 8px; background: var(--accent); color: var(--on-accent); font-family: var(--font-plex-cond); font-size: 15px; font-weight: 700; line-height: 1.1; }
-.craft-pf-now { margin-top: 12px; font-size: 27px; font-weight: 600; line-height: 1.27; overflow-wrap: anywhere; text-wrap: pretty; }
-.craft-pf-then { display: flex; flex-direction: column; gap: 9px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--stroke); }
-.craft-pf-then li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; font-size: 14px; line-height: 1.38; color: var(--muted-foreground); }
-.craft-pf-then li > span { font-family: var(--font-plex-mono); font-size: 12px; font-weight: 600; line-height: 1.7; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
-.craft-pf-then li > p { min-width: 0; overflow-wrap: anywhere; }
-/* Phone width: two upcoming rows, or one while a part-row (quarter) is in progress. */
-.craft-pf-then li:nth-child(n+3), .craft-pf[data-quarter] .craft-pf-then li:nth-child(n+2) { display: none; }
-.craft-finished { margin-top: 8px; font-family: var(--font-plex-cond); font-size: 42px; font-weight: 700; line-height: 1; }
-.craft-timer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; min-height: 64px; margin-top: 14px; padding: 10px 10px 10px 14px; border: 1px solid var(--stroke); background: var(--panel); color: var(--muted-foreground); }
-.craft-timer[data-state="running"] { border-left: 5px solid var(--accent); }
-.craft-timer-main { flex: 1 1 0; min-width: 96px; display: flex; flex-direction: column; gap: 4px; }
-.craft-timer-clock { font-family: var(--font-plex-mono); font-size: 32px; font-weight: 600; line-height: 1; letter-spacing: -.02em; color: var(--foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.craft-timer[data-state="idle"] .craft-timer-clock { color: var(--muted-foreground); }
-.craft-timer-state { display: flex; align-items: center; gap: 6px; font-family: var(--font-plex-mono); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
-.craft-dot { width: 8px; height: 8px; flex-shrink: 0; border-radius: 9999px; background: var(--accent); }
-.craft-timer-buttons { display: flex; gap: 6px; flex-shrink: 0; }
-.craft-timer-buttons > button { min-height: 48px; padding-left: 12px; padding-right: 12px; }
-.craft-leftover, .craft-tip { flex-basis: 100%; }
-.craft-leftover { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-left: 3px solid var(--warning-border); background: var(--warning-soft); color: var(--foreground); }
-.craft-leftover p { flex: 1 1 100%; font-size: 14px; }
-.craft-tip { font-size: 12px; line-height: 1.4; }
 .craft-meta { font-size: 12px; color: var(--muted-foreground); }
 .craft-today { margin-top: 20px; border-top: 2px solid var(--stroke); padding-top: 16px; }
 .craft-today h3 { font-size: 18px; font-weight: 700; }
 .craft-today p { margin-top: 8px; font-family: var(--font-plex-mono); font-size: 14px; }
 .craft-today p > span { margin: 0 8px; }
-.craft-inside { display: none; min-width: 0; }
+.craft-inside { min-width: 0; }
 .craft-inside > section { padding: 20px 0; border-bottom: 1px solid var(--stroke); }
 .craft-inside h2 { font-size: 22px; font-weight: 700; margin-bottom: 12px; }
 .craft-inside p { font-size: 14px; overflow-wrap: anywhere; }
@@ -79,16 +37,8 @@
 .craft-sittings li { border-bottom: 1px solid var(--stroke); padding: 12px 0; }
 .craft-sittings li > div { display: flex; justify-content: space-between; gap: 12px; font-family: var(--font-plex-mono); font-size: 12px; }
 .craft-sittings p { margin-top: 8px; }
-.craft-empty { padding: 24px 0; }
-@media (min-width: 600px) {
-  .craft-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .craft-front { padding-right: 24px; }
-  .craft-pf-then li:nth-child(n+3), .craft-pf[data-quarter] .craft-pf-then li:nth-child(n+2) { display: grid; }
-  .craft-inside { display: block; border-left: 1px solid var(--stroke); padding-left: 24px; }
-}
 /* S1C: the craft screen menu (Remove from craft screen) and its confirm sheet. */
 .craft-menu { position: relative; }
-.craft-menu-panel { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; min-width: 220px; border: 1px solid var(--stroke); background: var(--panel); }
 .craft-menu-item { display: block; width: 100%; min-height: 44px; padding: 10px 14px; text-align: left; font-size: 14px; color: var(--foreground); background: transparent; }
 .craft-menu-item:hover { background: var(--panel-muted); }
 .craft-menu-note { margin: 0; padding: 10px 14px; font-size: 14px; line-height: 1.4; color: var(--muted-foreground); max-width: 300px; }
@@ -135,33 +85,6 @@
 .craft-setup .craft-setup-section > button { margin-top: 4px; }
 
 /* ── S2: buttons, timer, sheets (Brent 11/12 "start s2"). Tokens only; text 12px and up. ── */
-.craft-pf-notes { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
-.craft-pf-notes li { padding-left: 8px; border-left: 3px solid var(--accent-text); font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
-.craft-checks { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-.craft-check { display: flex; flex-direction: column; gap: 2px; min-height: 48px; padding: 10px 12px; border: 1px solid var(--stroke); border-left: 5px solid var(--hi); background: var(--panel); text-align: left; color: var(--foreground); }
-.craft-check strong { font-size: 15px; }
-.craft-check span { font-family: var(--font-plex-mono); font-size: 12px; color: var(--muted-foreground); }
-.craft-failure { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--danger-border); border-left: 5px solid var(--danger); background: var(--danger-soft); color: var(--foreground); }
-.craft-failure { flex-wrap: nowrap; }
-.craft-failure p { flex: 1 1 0; min-width: 0; font-size: 14px; line-height: 1.4; }
-/* The timer and the action bar stay together at the bottom of the front screen (above the home bar) while the pattern scrolls under them. */
-.craft-s2 { position: sticky; bottom: 0; z-index: 5; margin-top: 14px; padding: 0 0 max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--stroke); background: var(--background); }
-.craft-s2 > .craft-timer { margin-top: 10px; }
-.craft-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr); gap: 10px; margin-top: 10px; }
-.craft-actions .craft-log { min-height: 64px; font-size: 17px; line-height: 1.1; }
-.craft-done { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 64px; padding: 8px 12px; border: 0; background: var(--accent); color: var(--on-accent); font-family: var(--font-plex-cond); cursor: pointer; }
-.craft-done span { font-size: 24px; font-weight: 700; line-height: 1.05; }
-.craft-done small { font-family: var(--font-plex-mono); font-size: 12px; opacity: .9; }
-.craft-done:hover:not(:disabled) { filter: brightness(1.08); }
-.craft-done:disabled { opacity: .55; cursor: not-allowed; }
-.craft-done[aria-busy] { opacity: .75; }
-.craft-actions-more { display: flex; flex-wrap: wrap; gap: 0 16px; margin-top: 6px; }
-.craft-actions-more button { min-height: 36px; padding: 4px 0; font-size: 14px; color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; background: transparent; }
-@media (pointer: coarse) { .craft-actions-more button { min-height: 44px; } }
-/* The Undo toast floats just above the sticky timer and buttons, by Row done. */
-.craft-toast { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 8px 8px 16px; background: var(--ink); color: var(--on-ink); font-size: 15px; font-weight: 600; }
-.craft-toast button { min-height: 44px; padding: 0 14px; border: 1px solid currentColor; background: transparent; color: inherit; font-family: var(--font-plex-cond); font-size: 16px; font-weight: 700; }
-@media (prefers-reduced-motion: no-preference) { .craft-toast { animation: craft-toast-in 160ms ease-out; } }
 @keyframes craft-toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .craft-notes li { position: relative; padding: 10px 64px 10px 0; border-bottom: 1px solid var(--stroke); }
 .craft-notes small { font-family: var(--font-plex-mono); font-size: 12px; color: var(--muted-foreground); }
@@ -177,7 +100,7 @@
 /* Cancel / Save stay in view at the bottom of a long sheet (the sheet scrolls under them). */
 .craft-sheet-actions { position: sticky; bottom: -16px; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 10px; margin: 4px -4px -4px; padding: 10px 4px 16px; border-top: 1px solid var(--stroke); background: var(--panel); }
 .craft-sheet-actions > * { min-height: 52px; }
-.craft-sheet-actions-wrap, .craft-sheet-actions-one { grid-template-columns: minmax(0, 1fr); }
+.craft-sheet-actions-one { grid-template-columns: minmax(0, 1fr); }
 /* FR1: what Save will do sits right above Save, in the sticky foot (in view at 360 px). */
 .craft-sheet-foot { position: sticky; bottom: -16px; z-index: 1; display: flex; flex-direction: column; gap: 8px; margin: 4px -4px -4px; padding: 10px 4px 16px; border-top: 1px solid var(--stroke); background: var(--panel); }
 .craft-sheet-foot .craft-sheet-actions { position: static; margin: 0; padding: 0; border-top: 0; }
@@ -207,14 +130,8 @@
 .craft-choices label { flex-direction: row; justify-content: space-between; padding: 0 14px; border-top: 1px solid var(--stroke); }
 .craft-choices label > span { font-size: 16px; font-weight: 600; }
 .craft-toggle { display: flex; flex-wrap: wrap; gap: 6px; }
-.craft-adjust { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.craft-discard { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--stroke); }
-.craft-discard p { flex-basis: 100%; font-size: 14px; }
 .craft-check-q { font-family: var(--font-plex-cond); font-size: 30px; font-weight: 700; line-height: 1.15; }
 .craft-link-button { display: flex; align-items: center; justify-content: center; min-height: 52px; padding: 0 14px; border: 1px solid var(--stroke); background: var(--panel); color: var(--foreground); font-family: var(--font-plex-cond); font-size: 16px; font-weight: 600; text-align: center; }
-@media (min-width: 600px) {
-  .craft-sheet-actions-wrap { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-}
 .craft-stepper input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 .craft-stepper input[type="number"]::-webkit-inner-spin-button, .craft-stepper input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 /* S3: Partway through row N (Log sitting) */
@@ -242,23 +159,7 @@
 .craft-frogs li > div { display: flex; flex-wrap: wrap; gap: 4px 12px; font-family: var(--font-plex-mono); font-size: 12px; }
 .craft-frogs li > div strong { font-weight: 600; }
 .craft-frogs li > p { margin-top: 4px; font-size: 13px; }
-/* S3 F3: the saved line (what the server saved) floats where the Undo toast does. */
-.craft-saved { background: var(--panel); color: var(--foreground); border: 1px solid var(--accent-text); border-left-width: 5px; font-weight: 500; font-size: 14px; line-height: 1.35; }
-.craft-saved span { min-width: 0; overflow-wrap: anywhere; }
-.craft-saved button { flex-shrink: 0; border: 0; font-size: 20px; }
-/* S3 FR3: checks (plain checklist steps) above Now, in the upcoming list, and the Parts list/sheet. */
-.craft-part { position: relative; }
-.craft-part:has(.craft-parts-open) > h3 { padding-right: 76px; }
-.craft-parts-open { position: absolute; top: 8px; right: 8px; min-height: 36px; padding: 0 12px; border: 1px solid var(--stroke); background: var(--background); color: var(--foreground); font-family: var(--font-plex-cond); font-size: 14px; font-weight: 600; }
-@media (pointer: coarse) { .craft-parts-open { min-height: 44px; } }
-.craft-due-checks { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-.craft-due-check { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 10px 10px 14px; border: 1px solid var(--stroke); border-left: 5px solid var(--hi); background: var(--panel); }
-.craft-due-check small { font-family: var(--font-plex-mono); font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
-.craft-due-check p { margin-top: 2px; font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
-.craft-due-check > button { min-width: 88px; min-height: 48px; }
-.craft-pf-then li.craft-then-check { color: var(--foreground); }
-.craft-pf-then li.craft-then-check > span { color: var(--muted-foreground); }
-.craft-pf-then li.craft-then-check > p { padding-left: 8px; border-left: 3px solid var(--hi); font-weight: 600; }
+/* S3 FR3: checks (plain checklist steps) in the upcoming list, and the Parts list/sheet. */
 .craft-next li.craft-next-check { display: block; margin-left: -24px; padding-left: 10px; border-left: 3px solid var(--hi); font-weight: 600; }
 .craft-parts-act li { flex-wrap: wrap; align-items: center; }
 .craft-parts-act li > strong { flex: 1 1 auto; min-width: 0; }
@@ -288,10 +189,6 @@
 .craft-take-back .craft-check-q { font-size: 22px; overflow-wrap: anywhere; }
 /* FR4: Change total's line before Save names the rows and the step around them: room for all of it at 360 px. */
 .craft-total-form .craft-sheet-foot .craft-sheet-preview, .craft-total-form .craft-sheet-foot .craft-sheet-warn { max-height: 13em; }
-/* FR5 (Opus 3-4, Sol 3; scroll clearance): what scrolls into view (the earlier-steps list, the Now card, a focused field)
-   stops above the sticky timer and Row done bar, never under it; in the Change total sheet, a field scrolled to stops
-   above the sticky foot (summary + Save), and the summary is capped so the fields above it keep most of a 780 px screen. */
-.craft-front .craft-earlier, .craft-front .craft-pf, .craft-front .craft-due-checks { scroll-margin-bottom: 196px; scroll-margin-top: 12px; }
 .craft-total-form .craft-field, .craft-total-form .craft-toggle { scroll-margin-bottom: 220px; }
 .craft-total-form .craft-sheet-foot .craft-sheet-preview, .craft-total-form .craft-sheet-foot .craft-sheet-warn { max-height: min(13em, 22dvh); }
 
@@ -412,52 +309,10 @@
 .rv-alarm li { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 8px 0; border-top: 1px solid var(--danger-border); font-size: 14px; }
 .rv-alarm li span { font-family: var(--font-plex-mono); font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rv-alarm a { color: var(--foreground); text-decoration: underline; }
-/* The nudge after Log sitting and "View ↗" after a send, inside the saved line (beats .craft-saved button). */
-.craft-saved .rv-nudge { display: inline-flex; align-items: center; min-height: 44px; padding: 0 2px; border: 0; background: transparent; font-family: var(--font-plex-cond); font-size: 14px; font-weight: 600; color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
-/* Phone: the right column is hidden, so the card opens as a sheet from the line; from 600 px the card is in the column. */
-@media (min-width: 600px) { .rv-card-open { display: none; } }
 
-/* ── Duo layout (Baseline 343e8c6f, Brent 12/4 "splits where the duo folds … either side … scroll independatly").
-   Two columns (600 px and up, or two side-by-side screen segments): the screen is one viewport high and the page never
-   scrolls; the header (back, screen on, ⋯ menu) stays above both columns; each column scrolls on its own; the timer and
-   Row done bar and the links under it (.craft-foot) stay pinned at the bottom of the left column (sticky inside the
-   column's own scroll, last in it, so the scroll-margin rules above keep what scrolls into view clear of it). Under
-   600 px with no segments (the Duo closed) only the first rule applies, and it gives the foot no box: one column, the
-   page scrolls, exactly as before. Same query as CRAFT_TWO_COLUMN_QUERY. ── */
-.craft-foot { display: contents; }
-@media (min-width: 600px), (horizontal-viewport-segments: 2) {
-  html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; overscroll-behavior: none; }
-  .craft-main { display: flex; flex-direction: column; height: 100dvh; min-height: 0; padding-bottom: 0; overflow: hidden; }
-  .craft-main > .craft-header { flex: 0 0 auto; }
-  .craft-main > .craft-columns { flex: 1 1 auto; min-height: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-  .craft-main .craft-front, .craft-main .craft-inside { min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
-  .craft-main .craft-front { display: flex; flex-direction: column; padding-right: 24px; padding-bottom: 0; }
-  .craft-main .craft-front > .craft-today { order: 1; }
-  .craft-main .craft-foot { order: 2; display: block; position: sticky; bottom: 0; z-index: 5; margin-top: auto; padding-bottom: max(10px, env(safe-area-inset-bottom)); background: var(--background); }
-  .craft-main .craft-foot > .craft-s2 { position: relative; padding-bottom: 10px; }
-  /* FR1: what scrolls into view in the left column (the earlier-steps list, the Now card, the checks) stops above the
-     whole pinned foot, not the old 169 px bar: its measured height (--craft-foot-h, written by watchFootHeight), else a
-     value above the usual foot (235 px with the links, measured), plus a gap. */
-  .craft-main .craft-front .craft-earlier, .craft-main .craft-front .craft-pf, .craft-main .craft-front .craft-due-checks { scroll-margin-bottom: calc(var(--craft-foot-h, 280px) + 16px); }
-  .craft-main .craft-inside { display: block; border-left: 1px solid var(--stroke); padding-left: 24px; padding-bottom: max(28px, env(safe-area-inset-bottom)); }
-  .craft-main .craft-pf-then li:nth-child(n+3), .craft-main .craft-pf[data-quarter] .craft-pf-then li:nth-child(n+2) { display: grid; }
-  .craft-main .rv-card-open { display: none; }
-}
-/* Open on the fold: the left column ends exactly at the hinge and the right one starts after it (a hinge with width is
-   a gap, never content). No max-width, centring or side padding here, or the split would drift off the hinge. */
+/* Open on the fold (the iPhone Duo): sheets open in the left screen, never across the fold; the backdrop still covers both.
+   The panes themselves are laid out in craft-counter.css, whose two-pane query is CRAFT_TWO_COLUMN_QUERY. */
 @media (horizontal-viewport-segments: 2) {
-  .craft-main { max-width: none; margin: 0; padding-left: 0; padding-right: 0; }
-  .craft-main > .craft-header { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
-  .craft-main > .craft-columns {
-    grid-template-columns: env(viewport-segment-width 0 0, 50%) minmax(0, 1fr);
-    column-gap: max(0px, calc(env(viewport-segment-left 1 0, 50%) - env(viewport-segment-right 0 0, 50%)));
-  }
-  .craft-main .craft-front { padding-left: max(16px, env(safe-area-inset-left)); padding-right: 20px; }
-  .craft-main .craft-inside { padding-left: 20px; padding-right: max(16px, env(safe-area-inset-right)); }
-  /* Sheets open in the left screen, never across the fold (the backdrop still covers both). */
   body:has(.craft-main) > [role="dialog"][aria-modal="true"] { justify-content: flex-start; padding-left: max(16px, env(safe-area-inset-left)); }
   body:has(.craft-main) > [role="dialog"][aria-modal="true"] > [tabindex="-1"] { max-width: calc(env(viewport-segment-width 0 0, 50vw) - max(16px, env(safe-area-inset-left)) - 16px); }
 }
-/* Half open (laptop posture, screens stacked one above the other): no segment rule matches, so it is the 50/50 split
-   above, both columns running across the fold. Tried and dropped: front on the top screen and details on the bottom
-   (the timer + Row done foot left about 100 px of the top screen for the pattern). */

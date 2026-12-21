@@ -471,7 +471,7 @@ await test("Screens: Reset preview lists the old parts and what moves, and Reset
   assert.doesNotMatch(html, /name="craft-kind"/, "Reset keeps the craft kind");
   assert.doesNotMatch(html, /Resetting…/, "the confirm sheet is closed until asked");
   const menu = renderToStaticMarkup(createElement(CraftScreenMenu, { projectId: "p1", projectName: "Scarf", canRemove: false, partCount: 1, blockers: [] }));
-  assert.match(menu, /<a class="craft-menu-item" href="\/craft\/setup\/p1\?reset=1">Reset craft screen…<\/a>/);
+  assert.match(menu, /<a class="craft-menu-item[^"]*" href="\/craft\/setup\/p1\?reset=1"><span>Reset craft screen…<\/span>/);
   assert.equal(hiddenPartsText(1), "One part has no rows left (they were deleted from the checklist), so it is hidden. Use Reset craft screen in the ⋯ menu to set the screen up again from the checklists.");
   let call; await sendReset("p9", { fingerprint: "f", names: ["A"] }, async (url, init) => { call = [url, init.method, JSON.parse(init.body)]; return new Response("{}"); });
   assert.deepEqual(call, ["/api/craft/p9/reset", "POST", { fingerprint: "f", names: ["A"] }]);

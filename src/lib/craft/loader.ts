@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
 import { buildCraftProjectList, buildCraftView, type CraftCounterChange, type CraftInput, type CraftProjectListInput, type CraftScreenView } from "@/lib/craft";
 import type { ReachPlan } from "@/lib/craft/counter";
+import { UNDOABLE, type LoggedChange } from "@/lib/craft/last-change";
 import type { CraftSections } from "@/lib/craft/measured";
 import { chunks, pagedSelect } from "@/lib/supabase/batch";
 import { loadRavelryState } from "@/lib/ravelry/state";
@@ -149,25 +150,21 @@ async function loadOneCraftView(client: SupabaseClient<Database>, userId: string
     task_titles.push(...await pagedSelect<NonNullable<CraftInput["task_titles"]>[number]>((from, to) => client.from("tasks").select("id, title")
       .eq("user_id", userId).in("id", ids).order("id").range(from, to)));
   }
-  const counter_changes = await counterChanges(client, userId, id);
+  const [counter_changes, recent] = await Promise.all([counterChanges(client, userId, id), recentChanges(client, userId, id)]);
   const section_starts = await sectionStarts(client, userId, id);
   // 084: Switch back is offered while a converted section of the project is still open.
   const conversions_open = segments.filter((segment) => (segment as { kind?: string }).kind === "measured" && !(segment as { reached_at?: string | null }).reached_at).length;
   const moved_notes = await movedNotes(client, userId, id, segments, notes);
   const input = { project: projectResult.data, craft_project: craftResult.data, parts, segments, items,
     sessions, session_items, sitting_details, timer: timerResult.data, server_now: now.toISOString(), remove_blockers,
-    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts, conversions_open, moved_notes };
+    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts, conversions_open, moved_notes, ...recent };
   const first = buildCraftView(input);
   if (!first.active_part || first.active_part.finished) return first;
-  // Fix round 1 (Codex P2-4): a listed section with its own structure (its own word, worked flat, a repeat of more than
-  // one row) reads its facts too, so the counter says that section's word and side; any other listed section reads as before.
-  const own = first.current_segment as { row_word?: string | null; flat?: boolean | null; repeat_rows?: number | null } | null;
-  const ownStructure = Boolean(own && ((own.row_word && own.row_word !== first.active_part.part_row_word) || own.flat || (own.repeat_rows ?? 1) > 1));
-  // 083: the Mark reached cue for the screen's part, from the database's own rule (craft_reach_preview); 084: on an open
-  // measured section, its facts (the line in the repeat, the next shaping, the measurement) and the server's place
-  // (craft_sections). A listed section reads exactly as before 084: its place is craft_position's rule in TypeScript.
+  // 083: the Mark reached cue for the screen's part, from the database's own rule (craft_reach_preview); 084: its sections'
+  // facts (the line in the repeat, the side, the next shaping, the stitches now, the measurement) and the server's place
+  // (craft_sections). Slice 2: read for a listed section too, whose side, shaping and stitches the counter now shows.
   const [reach, sections] = await Promise.all([reachPlan(client, userId, first.active_part.id),
-    first.active_part.measure || ownStructure ? sectionFacts(client, userId, first.active_part.id) : Promise.resolve(null)]);
+    sectionFacts(client, userId, first.active_part.id)]);
   return reach || sections ? buildCraftView({ ...input, reach, sections }) : first;
 }
 
@@ -254,6 +251,30 @@ async function counterChanges(client: SupabaseClient<Database>, userId: string, 
       last_number: kind === "numbers" ? Number(numbers?.last_number ?? 0) || null : null,
     }];
   });
+}
+
+/**
+ * Slice 2: the newest counter changes (undone ones too: a correction's key names the change it took back) for Undo last
+ * change…, and when the last Next was tapped. Before 084's change log (no such columns) or 083's table: none.
+ */
+const RECENT_CHANGES = 60;
+async function recentChanges(client: SupabaseClient<Database>, userId: string, projectId: string): Promise<{ recent_changes: LoggedChange[]; last_next_at: string | null }> {
+  const none = { recent_changes: [], last_next_at: null };
+  const { data, error } = await client.from("craft_counter_changes")
+    .select("id, kind, part_id, segment_id, section_name, created_at, undone_at, client_key, ticked_ids, details")
+    .eq("user_id", userId).eq("project_id", projectId).in("kind", [...UNDOABLE]).order("created_at", { ascending: false }).order("id", { ascending: false }).limit(RECENT_CHANGES);
+  if (error) {
+    if (["PGRST205", "42P01", "42703"].includes(error.code ?? "")) return none;
+    throw error;
+  }
+  const recent_changes = (data ?? []) as unknown as LoggedChange[];
+  const listed = recent_changes.find((change) => change.kind === "next")?.created_at;
+  if (listed || recent_changes.length < RECENT_CHANGES) return { recent_changes, last_next_at: listed ?? null };
+  // More corrections than the list holds since the last Next: ask for that one alone.
+  const last = await client.from("craft_counter_changes").select("created_at").eq("user_id", userId).eq("project_id", projectId).eq("kind", "next")
+    .order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (last.error) throw last.error;
+  return { recent_changes, last_next_at: last.data?.created_at ?? null };
 }
 
 /** 083: each section's stored start and numbering (before 083: none, so every section is counted in the section). */

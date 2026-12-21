@@ -1,12 +1,11 @@
 "use client";
 /**
- * The craft screen's sheets (S2): Log sitting, Undo rows, Fix count, band close, Change total, a note, the timer's
- * fixes, the timer conflict and the new-day question. Each shows what it will change before saving, saves through
+ * The craft screen's sheets (S2): Log sitting, Undo rows, Fix count, band close, Change total and a note. (Slice 2: the
+ * quiet timer saves sittings by itself, so the timer's fixes, conflict and new-day sheets are gone.) Each shows what it will change before saving, saves through
  * the screen's `send` (one 073 call; the reply carries the fresh view), and Enter saves (a form submit).
  * Craft estimates E3: Add rows, for a sitting saved with time but no rows.
  */
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import Link from "next/link";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Input, Select } from "@/components/ui/Field";
@@ -26,8 +25,8 @@ import {
 } from "@/lib/craft/counter";
 import { counterRefusalText, fixCountSectionText } from "@/lib/craft/measured";
 
-export type Send = (kind: "row" | "timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows" | "reach" | "relabel"
-  | "reached" | "convert" | "switch-back" | "raise-undo", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
+export type Send = (kind: "row" | "quiet-timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows" | "reach" | "relabel"
+  | "reached" | "convert" | "switch-back" | "raise-undo" | "match" | "add-back", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
 export interface SendReply { ok: boolean; status: number | null; body: Record<string, unknown> | null; error: string | null }
 type Part = NonNullable<CraftView["active_part"]>;
 
@@ -157,8 +156,8 @@ function logForm(view: CraftView, part: Part): LogForm {
   const partway = partwayDefault(view.row_states, part.total_rows, d, view.timer, view.server_now, view.timer_last_done_at);
   return { minutes: d.minutes, minutesTouched: false, from: d.from, to: d.to, quarter: 0, note: "", key: newIdempotencyKey(), partway, partwayTouched: false };
 }
-export function LogSittingSheet({ open, onClose, view: live, part: livePart, send, thenStart, onSaved }: {
-  open: boolean; onClose: () => void; view: CraftView; part: Part; send: Send; thenStart?: boolean; onSaved: (reply: SendReply) => void;
+export function LogSittingSheet({ open, onClose, view: live, part: livePart, send, onSaved }: {
+  open: boolean; onClose: () => void; view: CraftView; part: Part; send: Send; onSaved: (reply: SendReply) => void;
 }) {
   const { snap, changed, notice, retake } = useSheetSnapshot(live, livePart, { timer: true });
   const { view, part } = snap;
@@ -195,7 +194,7 @@ export function LogSittingSheet({ open, onClose, view: live, part: livePart, sen
   return (
     <Sheet open={open} onClose={onClose} title="Log sitting">
       <form onSubmit={submit}>
-        <p className="craft-sheet-sub">{view.project.name} · {part.name}{thenStart ? " · then a new timer for today" : ""}</p>
+        <p className="craft-sheet-sub">{view.project.name} · {part.name}</p>
         <Stepper id="craft-log-minutes" label="Minutes" step={5} min={1} max={SITTING_MAX_MINUTES} value={shownMinutes}
           hint={shownTimer ? `from the timer (${clockText(shownTimer.elapsed_seconds)})` : "no timer: type them"}
           onChange={(value) => setForm((f) => ({ ...f, minutes: value, minutesTouched: true }))} />
@@ -902,96 +901,6 @@ export function NoteSheet({ open, onClose, part, send }: { open: boolean; onClos
         <ErrorLine text={state.error} />
         <Actions busy={state.busy} onCancel={onClose} saveLabel="Save note" />
       </form>
-    </Sheet>
-  );
-}
-
-// ── The timer's fixes: ± minutes, stopped X min ago, discard ─────────────────
-export function TimerFixSheet({ open, onClose, view, send }: { open: boolean; onClose: () => void; view: CraftView; send: Send }) {
-  const timer = view.timer;
-  const [ago, setAgo] = useState<number | null>(5);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
-  if (!timer) return null;
-  const run = async (body: Record<string, unknown>, close = false) => {
-    setState({ busy: true, error: null });
-    const reply = await send("timer", { ...body, expected_version: timer.version });
-    setState({ busy: false, error: reply.ok ? null : reply.error });
-    if (reply.ok && close) onClose();
-  };
-  return (
-    <Sheet open={open} onClose={onClose} title="Fix the time">
-      <form onSubmit={(event) => { event.preventDefault(); if (timer.running && ago) void run({ action: "stopped_ago", minutes: ago }, true); }}>
-        <p className="craft-sheet-sub">The timer shows {clockText(timer.elapsed_seconds)}{timer.adjust_seconds ? ` (${timer.adjust_seconds > 0 ? "+" : "−"}${Math.abs(timer.adjust_seconds / 60)} min added by hand)` : ""}.</p>
-        <div className="craft-adjust" role="group" aria-label="Add or take off minutes">
-          {[-5, -1, 1, 5].map((m) => <Button key={m} type="button" variant="secondary" size="lg" disabled={state.busy} aria-label={m > 0 ? `Add ${m} min` : `Take off ${-m} min`} onClick={() => run({ action: "adjust", minutes: m })}>{m > 0 ? `+${m}` : `−${-m}`}</Button>)}
-        </div>
-        {timer.running ? (
-          <>
-            <Stepper id="craft-stopped-ago" label="Stopped how long ago?" hint="minutes" min={1} max={SITTING_MAX_MINUTES} value={ago} onChange={setAgo} />
-            <div className="craft-sheet-actions craft-sheet-actions-one">
-              <Button type="submit" variant="primary" size="lg" disabled={state.busy || !ago}>{`Stopped ${ago ?? "…"} min ago`}</Button>
-            </div>
-          </>
-        ) : <p className="craft-sheet-hint">Paused{timer.paused_at ? ` at ${new Date(timer.paused_at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })}` : ""}. Use − to take off time you weren&apos;t crafting.</p>}
-        <div className="craft-discard">
-          {confirmDiscard ? (
-            <>
-              <p>Discard {clockText(timer.elapsed_seconds)}? It won&apos;t be saved anywhere.</p>
-              <Button type="button" variant="secondary" size="md" onClick={() => setConfirmDiscard(false)} disabled={state.busy}>Keep it</Button>
-              <Button type="button" variant="danger" size="md" onClick={() => run({ action: "discard" }, true)} disabled={state.busy}>Discard</Button>
-            </>
-          ) : <Button type="button" variant="ghost" size="md" onClick={() => setConfirmDiscard(true)}>Discard this timer…</Button>}
-        </div>
-        <ErrorLine text={state.error} />
-      </form>
-    </Sheet>
-  );
-}
-
-// ── Another project's unsaved time ──────────────────────────────────────────
-export interface OtherTimer { project_id: string; project_name: string; elapsed_seconds: number; version: number }
-export function TimerConflictSheet({ other, onClose, onDiscardAndStart }: { other: OtherTimer | null; onClose: () => void; onDiscardAndStart: () => Promise<string | null> }) {
-  const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
-  if (!other) return null;
-  return (
-    <Sheet open title="Another timer has time" onClose={onClose}>
-      <p className="craft-check-q">{other.project_name}: {minutesText(other.elapsed_seconds / 60)} not saved</p>
-      <p className="craft-sheet-sub">Save or discard it before starting here. One timer runs at a time.</p>
-      <ErrorLine text={state.error} />
-      <div className="craft-sheet-actions craft-sheet-actions-wrap">
-        <Link href={`/craft/${other.project_id}`} className="craft-link-button">Open {other.project_name} to save it</Link>
-        <Button type="button" variant="danger" size="lg" disabled={state.busy} onClick={async () => {
-          setState({ busy: true, error: null });
-          const error = await onDiscardAndStart();
-          setState({ busy: false, error });
-        }}>{state.busy ? "Working…" : `Discard its ${minutesText(other.elapsed_seconds / 60)} and start here`}</Button>
-      </div>
-    </Sheet>
-  );
-}
-
-// ── Resuming on a later ET day ─────────────────────────────────────────────
-export function NewDaySheet({ open, onClose, view, onSaveFirst, onKeepGoing }: {
-  open: boolean; onClose: () => void; view: CraftView; onSaveFirst: () => void; onKeepGoing: () => Promise<string | null>;
-}) {
-  const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
-  const timer = view.timer;
-  if (!timer) return null;
-  const day = new Date(timer.sitting_started_at).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "America/New_York" });
-  return (
-    <Sheet open={open} onClose={onClose} title="New day">
-      <p className="craft-check-q">This sitting started {day}.</p>
-      <p className="craft-sheet-sub">Save its {minutesText(timer.elapsed_seconds / 60)} as that day&apos;s sitting and start a new timer for today, so each day has its own time.</p>
-      <ErrorLine text={state.error} />
-      <div className="craft-sheet-actions craft-sheet-actions-wrap">
-        <Button type="button" variant="secondary" size="lg" disabled={state.busy} onClick={async () => {
-          setState({ busy: true, error: null });
-          const error = await onKeepGoing();
-          setState({ busy: false, error });
-        }}>Keep it as one sitting</Button>
-        <Button type="button" variant="primary" size="lg" disabled={state.busy} onClick={onSaveFirst}>Save it, then start today</Button>
-      </div>
     </Sheet>
   );
 }

@@ -4,6 +4,7 @@
 // RLS on), and the screen is rendered from the view the route returns. Fake data shaped like the 12/18 mittens, Astra's
 // sleeve and a hat (no live ids, no real text). 084's new modules load softly, so on b07837d (Part A only) each test
 // fails on its own instead of the file crashing.
+import { counter, menuLines } from "./fixtures/craft/counter-html.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -70,7 +71,6 @@ const getView = async (who, projectId) => (await detailRoute.GET(req(who, "GET",
 // One project on the screen (the switcher needs the app router, which a static render doesn't have).
 const screen = (view) => renderToStaticMarkup(createElement(CraftScreen, { view: { ...view, projects: [] } }));
 const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-const card = (html) => html.match(/<section class="craft-pf"[^>]*>([\s\S]*?)<\/section>/)?.[0] ?? "";
 /** Convert through the route: the preview, then a commit of the chosen sections with their fingerprints. */
 async function convertRouted(who, projectId, segIds) {
   const preview = await post(convertRoute, who, projectId, "convert", { action: "preview" });
@@ -168,15 +168,9 @@ await test("S1B 3 Convert through the route: the preview names exactly the stret
   const v = commit.body.view;
   assert.equal(v.conversions_open, 1);
   assert.equal(v.active_part.row_label, "Hand · Repeats completed 15");
-  const html = screen(v), words = text(html);
-  assert.match(words, /Repeats completed 15/);
-  assert.match(words, /Measure 3 in Above the thumb gap/);
-  assert.match(html, />Mark reached<\/button>/);
-  const card = text(html.match(/<section class="craft-pf"[\s\S]*?<\/section>/)?.[0] ?? "");
-  assert.match(card, /Repeats completed 15/);
-  for (const bad of [/of 21/, /Check:/, /\(est\.\)/]) assert.doesNotMatch(card, bad, `no 'of', Check: or (est.) on the counter: ${card}`);
-  // Only the shown words go to the screen: line in the repeat and shaping only when the section has them.
-  assert.doesNotMatch(html, /craft-pf-line|craft-pf-shaping/);
+  const c = counter(screen(v)), words = JSON.stringify(c);
+  assert.deepEqual([c.eyebrow, c.number, c.of, c.cue.title, c.cue.text, c.cue.button], ["Repeats completed", "15", null, "Measure 3 in", "Above the thumb gap", "Mark reached"]); // no "of": no line in the repeat and no shaping either
+  for (const bad of [/of 21/, /Check:/, /\(est\.\)/]) assert.doesNotMatch(words, bad, `no 'of', Check: or (est.) on the counter: ${words}`);
   // The sheet renders the server's preview as it is.
   const sheet = renderToStaticMarkup(createElement(Sheets.ConvertSheet, { send: async () => ({ ok: true }), onClose: () => {}, onConverted: () => {}, initialPlan: plan }));
   assert.match(sheet, /Convert Hand/);
@@ -208,9 +202,8 @@ await test("S1B 5 the sleeve: the shaping lines on the screen, and Mark reached 
   const p = await seedSleeve(a);
   const c = await post(rowRoute, a, p.projectId, "row", { part_id: p.part, mode: "correct", client_key: tapKey(), position: (await getView(a, p.projectId)).place, to_row: 27 });
   assert.equal(c.status, 200, JSON.stringify(c.body).slice(0, 300));
-  const words = text(screen(c.body.view));
-  assert.match(words, /Next decrease on round 32 \(in 5\) · Decrease 4 of 10 · 54 stitches/);
-  assert.match(words, /Repeats completed 27/);
+  const words = text(screen(c.body.view)), shownNow = counter(screen(c.body.view));
+  assert.deepEqual([shownNow.eyebrow, shownNow.number, shownNow.of, shownNow.meta[0]], ["Repeats completed", "27", "Next decrease on round 32 (in 5) · Decrease 4 of 10", "54 stitches"]);
   assert.doesNotMatch(words, /After the last round|Check: sleeve/, "the measuring step is not a card");
   age(p.projectId);
   const c70 = await post(rowRoute, a, p.projectId, "row", { part_id: p.part, mode: "correct", client_key: tapKey(), position: c.body.view.place, to_row: 70 });
@@ -614,7 +607,7 @@ for (const withNote of [true, false]) {
   });
 }
 
-await test("S1R1 A4 a sock in rounds with a heel flap in rows: the heel says Row (counter, Row done, Fix count, the list, Bands)", async () => {
+await test("S1R1 A4 a sock in rounds with a heel flap in rows: the heel says Row (counter, Next row, Fix count, the list, Bands)", async () => {
   const p = seedPiece(a.id, { name: "Fake Sock", stitches: 64, sections: [
     { name: "Leg", word: "round", rows: Array.from({ length: 4 }, (_, i) => `Rnd ${i + 1} · k2, p2`), ticked: 4 },
     { name: "Heel flap", word: "row", rows: Array.from({ length: 4 }, (_, i) => `Row ${i + 1} · sl1, knit to end`), ticked: 1 },
@@ -625,8 +618,7 @@ await test("S1R1 A4 a sock in rounds with a heel flap in rows: the heel says Row
   assert.equal(v.active_part.part_row_word, "round");
   assert.equal(v.active_part.row_label, "Heel flap · Row 2 of 4");
   const html = screen(v);
-  assert.match(text(html), /✓ Row done/);
-  assert.match(text(card(html)), /Now · row 2 of 4/);
+  assert.deepEqual([counter(html).eyebrow.split(" · ")[0], counter(html).number, counter(html).of, counter(html).primary], ["Row", "2", "of 4 rows", "Next row"]);
   assert.match(text(html), /Leg rounds 1–4/);
   assert.match(text(html), /Heel flap rows 1–4/);
   assert.equal(v.projects.find((x) => x.id === p.projectId)?.progress, "row 2 of 4");
@@ -641,7 +633,7 @@ await test("S1R1 A4 a sock in rounds with a heel flap in rows: the heel says Row
   psql(`UPDATE task_checklist_items SET is_done = false WHERE id = '${p.items["Leg:4"]}';`);
   const leg = await getView(a, p.projectId);
   assert.equal(leg.active_part.row_word, "round");
-  assert.match(card(screen(leg)), /<b class="craft-then-sec">Heel flap<\/b><span>row 1<\/span>/);
+  assert.match(screen(leg), /<b class="craft-then-sec">Heel flap<\/b><span>row 1<\/span>/);
 });
 
 await test("S1R1 A5 Undo Mark reached puts the taken rounds back exactly; one in a sitting refuses Mark reached, changing nothing", async () => {
@@ -747,7 +739,7 @@ await test("S1R2 2 (Fable P3-B, Astra must-fix) a one-section piece marked reach
     assert.equal(v.active_part?.finished, true, `${label}: finished`);
     assert.doesNotMatch(words, /No parts yet|so it is hidden/, label);
     assert.match(words, /Finished/, label);
-    assert.match(html, /class="craft-menu-item"[^>]*>Undo Mark reached…<\/button>/, `${label}: ⋯ has Undo Mark reached…`);
+    assert.ok(menuLines(html).includes("Undo Mark reached…"), `${label}: ⋯ has Undo Mark reached…`);
   }
   const u = await post(reachedRoute, a, p.projectId, "reached", { action: "undo", change_id: (await getView(a, p.projectId)).counter_undo.mark_reached.id });
   assert.equal(u.status, 200, JSON.stringify(u.body).slice(0, 300));
@@ -838,37 +830,17 @@ await test("S1R2 8 (Astra must-fix) the sleeve's table on the screen: 0, 27, 31 
     const r = await fixTo(p.projectId, p.part, view.place, done);
     assert.equal(r.status, 200, `${done}: ${JSON.stringify(r.body).slice(0, 200)}`);
     age(p.projectId);
-    return text(screen(r.body.view));
+    return counter(screen(r.body.view));
   };
-  const count = (words, re) => (words.match(re) ?? []).length;
-  let w = await at(0);
-  assert.match(w, /Repeats completed 0/);
-  assert.match(w, /Knit around/);
-  assert.match(w, /Next decrease on round 8 \(in 8\) · Decrease 1 of 10 · 60 stitches/);
-  assert.equal(count(w, /\b60 stitches/g), 1, `0 done: the count shows once: ${w.slice(0, 700)}`);
-  w = await at(27);
-  assert.match(w, /Knit around/);
-  assert.match(w, /Next decrease on round 32 \(in 5\) · Decrease 4 of 10 · 54 stitches/);
-  assert.equal(count(w, /\b(60|54) stitches/g), 1, "27 done: 54 stitches, once, and not the old 60");
-  w = await at(31);
-  assert.match(w, /Round 32 · Decrease round · Decrease 4 of 10 · 54 → 52 stitches/);
-  assert.match(w, /k1, k2tog, knit to last 3, ssk, k1/, "the scheduled instruction is the round's instruction");
-  assert.doesNotMatch(w, /Knit around/, "not the ordinary line on a decrease round");
-  assert.equal(count(w, /\bstitches\b/g), 1, "31 done: the count shows once");
-  w = await at(32);
-  assert.match(w, /Knit around/);
-  assert.doesNotMatch(w, /k1, k2tog, knit to last 3/, "ordinary knitting again");
-  assert.match(w, /Next decrease on round 40 \(in 8\) · Decrease 5 of 10 · 52 stitches/);
-  assert.equal(count(w, /\bstitches\b/g), 1);
-  w = await at(72);
-  assert.match(w, /Shaping done · 10 of 10 · 40 stitches/);
-  assert.match(w, /Knit around/);
-  assert.match(w, /Measure 18 in/);
-  assert.equal(count(w, /\bstitches\b/g), 1);
-  w = await at(75);
-  assert.match(w, /Repeats completed 75/);
-  assert.match(w, /Measure 18 in/);
-  assert.match(w, /Mark reached/);
+  const row = async (done) => { const c = await at(done); assert.equal((JSON.stringify(c).match(/\bstitches\b/g) ?? []).length, 1, `${done} done: the count shows once`); return [c.number, c.instruction, c.of, c.meta[0]]; };
+  assert.deepEqual(await row(0), ["0", "Knit around", "Next decrease on round 8 (in 8) · Decrease 1 of 10", "60 stitches"]);
+  assert.deepEqual(await row(27), ["27", "Knit around", "Next decrease on round 32 (in 5) · Decrease 4 of 10", "54 stitches"]);
+  assert.deepEqual(await row(31), ["31", "K1, k2tog, knit to last 3, ssk, k1", "Decrease round · Decrease 4 of 10", "54 → 52 stitches"], "the scheduled instruction is the round's");
+  assert.deepEqual(await row(32), ["32", "Knit around", "Next decrease on round 40 (in 8) · Decrease 5 of 10", "52 stitches"], "ordinary knitting again");
+  const c72 = await at(72), c75 = await at(75);
+  assert.match(c72.of, /Shaping done · 10 of 10/);
+  assert.deepEqual([c72.meta[0], c72.instruction, c72.cue.title], ["40 stitches", "Knit around", "Measure 18 in"]);
+  assert.deepEqual([c75.eyebrow, c75.number, c75.cue.title, c75.cue.button], ["Repeats completed", "75", "Measure 18 in", "Mark reached"]);
 });
 
 await test("S1R2 7 (Astra) Ripped back with a long section name and a partly ripped sitting says the name once (summary), not again in 'keeps …'", async () => {

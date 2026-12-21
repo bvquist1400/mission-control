@@ -353,8 +353,9 @@ await test("E4 wiring: the tab reads every project only while it is open, with t
   assert.match(src, /fetch\("\/api\/craft\/pace", \{ cache: "no-store" \}\)/);
   assert.ok(src.includes("useSharedTime(true, reload)"), "the sheet");
   assert.doesNotMatch(src, /setInterval|setTimeout/);
-  assert.match(screen, /<CraftPaceSection estimate=\{estimate\} projectId=\{projectId\} reload=\{paceKey\} onAddRows=\{addRows\} \/>/);
-  assert.match(screen, /<CraftPaceSheet estimate=\{estimate\} projectId=\{projectId\} onClose=\{\(\) => setSheet\(null\)\} reload=\{paceKey\} onAddRows=\{addRows\} \/>/);
+  assert.match(screen, /<CraftPaceView view=\{view\} estimate=\{estimate\} projectId=\{projectId\} reload=\{paceKey\}/);
+  assert.match(readFileSync(new URL("../src/components/craft/CraftDetails.tsx", import.meta.url), "utf8"), /<CraftPaceSection estimate=\{estimate\} projectId=\{projectId\} reload=\{reload\} onAddRows=\{onAddRows\} \/>/);
+  assert.match(screen, /<CraftPaceSheet estimate=\{estimate\} projectId=\{projectId\} onClose=\{close\} reload=\{paceKey\} onAddRows=\{addRows\} \/>/);
   const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8").split("Craft estimates E3 + E4")[1];
   assert.ok(css, "E3 + E4 styles");
   for (const size of css.matchAll(/font(?:-size)?:[^;]*?(\d+)px/g)) assert.ok(Number(size[1]) >= 12, `type floor: ${size[0]}`);
@@ -1329,7 +1330,7 @@ await test("E3 wiring: 'N sittings have no rows. Add rows' and the Pace sheet's 
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
   const sheets = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
   assert.match(screen, /const addRows = part && noRowSittings\.length > 0 \? \(\) => setSheet\("add-rows"\) : undefined;/);
-  assert.match(screen, /<CraftTodayBox estimate=\{estimate\} onOpen=\{\(\) => setSheet\("pace"\)\} onAddRows=\{addRows\} \/>/);
+  assert.match(screen, /<CraftPaceView [^>]*onOpenPace=\{\(\) => setSheet\("pace"\)\} onAddRows=\{addRows\}/);
   assert.match(screen, /sheet === "add-rows" && <AddRowsSheet open/);
   assert.match(sheets, /send\("sitting-rows", addRowsBody\(target, sitting\.id, from as number, to as number\)\)/, "FR1: the picked part and its own current row");
   assert.ok(readFileSync(new URL("../src/app/api/craft/[projectId]/sitting-rows/route.ts", import.meta.url), "utf8").includes('craftWriteRoute(request, "sitting_rows"'));

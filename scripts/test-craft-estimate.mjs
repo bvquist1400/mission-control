@@ -551,15 +551,15 @@ if (!onlyPace) {
     assert.doesNotMatch(plain, /cp-partline/, "no estimate → the list as before");
   });
 
-  test("E2 wiring: the screen reads the estimate after a saved row or sitting (a key), never on a timer; the Today box replaces the bottom Today line; Pace leads the inside screen", () => {
+  test("E2 wiring: the screen reads the estimate after a saved row or sitting (a key), never on a timer; the Today box, then Pace, in the Pace view", () => {
     const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
     const pace = readFileSync(new URL("../src/components/craft/CraftPace.tsx", import.meta.url), "utf8");
     assert.match(screen, /const estimate = useCraftPace\(projectId, paceKey\);/);
     assert.match(screen, /paceKey = \[view\.today\.date, part\?\.id \?\? "", `w\$\{writes\}`, \.\.\.view\.parts\.map\(\(entry\) => `\$\{entry\.id\}:\$\{entry\.done_rows\}:\$\{entry\.row_count\}:\$\{entry\.total_rows\}`\)/);
     // E3 (Baseline f98e79da) adds onAddRows to the Today box and the Pace section; E4 passes the reload key.
-    assert.match(screen, /\{estimate && <CraftTodayBox estimate=\{estimate\} onOpen=\{\(\) => setSheet\("pace"\)\} onAddRows=\{addRows\} \/>\}/);
-    assert.match(screen, /\{!estimate && <section className="craft-today"/);
-    assert.match(screen, /<aside className="craft-inside" aria-label="Project details">\s*<CraftPaceSection estimate=\{estimate\} projectId=\{projectId\} reload=\{paceKey\} onAddRows=\{addRows\} \/>/);
+    assert.match(screen, /<CraftPaceView view=\{view\} estimate=\{estimate\} projectId=\{projectId\} reload=\{paceKey\} onOpenPace=\{\(\) => setSheet\("pace"\)\} onAddRows=\{addRows\}/);
+    const details = readFileSync(new URL("../src/components/craft/CraftDetails.tsx", import.meta.url), "utf8");
+    assert.match(details, /\{estimate \? <CraftTodayBox estimate=\{estimate\} onOpen=\{onOpenPace\} onAddRows=\{onAddRows\} \/>\s*: <section className="craft-today"[\s\S]{0,300}<CraftPaceSection estimate=\{estimate\} projectId=\{projectId\} reload=\{reload\} onAddRows=\{onAddRows\} \/>/);
     assert.doesNotMatch(pace, /setInterval|setTimeout/, "no polling");
     assert.match(pace, /fetch\(`\/api\/craft\/pace\?project_id=\$\{encodeURIComponent\(projectId\)\}`, \{ cache: "no-store" \}\)/);
     const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8").split("Craft estimates E2")[1];
@@ -786,7 +786,7 @@ etest("FR1 P3d: rows-only On track compares rows a day with the unrounded need (
 
 etest("FR1 P2-5: the screen re-reads the estimate after any saved write that can change it, and when a total changes", () => {
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(screen, /if \(res\.ok && kind !== "timer" && kind !== "notes"\) setWrites\(\(count\) => count \+ 1\);/);
+  assert.match(screen, /const saved = kind === "quiet-timer" \? [^;]*saved\) : kind !== "notes" && kind !== "match";\s*if \(res\.ok && saved\) setWrites\(\(n\) => n \+ 1\);/);
   // The key itself, evaluated: a raised total changes it even with the same rows done.
   const keyOf = (view, writes) => [view.today.date, view.part.id, `w${writes}`, ...view.parts.map((entry) => `${entry.id}:${entry.done_rows}:${entry.row_count}:${entry.total_rows}`)].join("|");
   const v = { today: { date: "2026-11-22" }, part: { id: "a" }, parts: [{ id: "a", done_rows: 10, row_count: 20, total_rows: 20 }] };

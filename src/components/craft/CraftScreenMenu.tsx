@@ -1,6 +1,7 @@
 "use client";
-import { useEffect, useId, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { CraftDialog, Icon, type IconName } from "@/components/craft/CraftChrome";
 import { Modal } from "@/components/ui/Modal";
 import { removeBlockersText } from "@/lib/craft";
 
@@ -25,30 +26,23 @@ export async function sendRemove(projectId: string, fetcher: typeof fetch = fetc
   }
 }
 
+/** One line of the ⋯ menu: what it does, or a link; `note` says more under it ("Hand · 19 → 20 repeats"). */
+export interface CraftMenuAction { label: string; icon?: IconName; note?: string | null; disabled?: boolean; onSelect?: () => void; href?: string }
+
 /**
- * The craft screen's menu: a disclosure with "Remove from craft screen" behind a confirm sheet, offered only
- * when the server says nothing would be lost (canRemove); otherwise a plain line says why it isn't there.
+ * The craft screen's ⋯ menu (slice 2: the mock's "Counter options" dialog, one line each), with "Remove from craft
+ * screen" behind a confirm sheet, offered only when the server says nothing would be lost (canRemove); otherwise a plain
+ * line says why it isn't there. `actions` are the counter's own, in the mock's order; `setup` are slice 1's conversions
+ * and label checks, under a rule with Reset and Remove.
  */
-export function CraftScreenMenu({ projectId, projectName, canRemove, partCount, blockers, actions }: {
+export function CraftScreenMenu({ projectId, projectName, canRemove, partCount, blockers, actions, setup }: {
   projectId: string; projectName: string; canRemove: boolean; partCount: number; blockers: string[] | null;
-  /** S2: the screen's own sheets (Undo rows…, Fix count…, Change total…, Add a note…), listed above Remove. */
-  actions?: { label: string; onSelect: () => void }[];
+  actions?: CraftMenuAction[]; setup?: CraftMenuAction[];
 }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
-  const menuId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const wrap = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); setOpen(false); trigger.current?.focus(); } };
-    const onDown = (event: MouseEvent) => { if (!wrap.current?.contains(event.target as Node)) setOpen(false); };
-    document.addEventListener("keydown", onKey);
-    document.addEventListener("mousedown", onDown);
-    return () => { document.removeEventListener("keydown", onKey); document.removeEventListener("mousedown", onDown); };
-  }, [open]);
 
   async function remove() {
     setState({ busy: true, error: null });
@@ -57,20 +51,28 @@ export function CraftScreenMenu({ projectId, projectName, canRemove, partCount, 
     setState({ busy: false, error: result.message });
   }
   const close = () => { if (!state.busy) { setConfirming(false); setState({ busy: false, error: null }); trigger.current?.focus(); } };
+  const line = (action: CraftMenuAction) => {
+    const body = <>{action.icon && <Icon name={action.icon} />}<span>{action.label}{action.note && <small>{action.note}</small>}</span><Icon name="right" /></>;
+    return action.href ? <a key={action.label} className="craft-menu-item ck-line" href={action.href}>{body}</a>
+      : <button key={action.label} type="button" className="craft-menu-item ck-line" disabled={action.disabled} onClick={() => { setOpen(false); action.onSelect?.(); }}>{body}</button>;
+  };
 
   return (
-    <div className="craft-menu" ref={wrap}>
-      <Button ref={trigger} variant="ghost" size="icon" aria-label="Craft screen menu" aria-expanded={open} aria-controls={menuId} onClick={() => setOpen((v) => !v)}>⋯</Button>
-      <div id={menuId} className="craft-menu-panel" hidden={!open}>
-        {actions?.map((action) => <button key={action.label} type="button" className="craft-menu-item" onClick={() => { setOpen(false); action.onSelect(); }}>{action.label}</button>)}
-        {/* S4 (B): Reset opens its preview, which confirms before anything changes. */}
-        <a className="craft-menu-item" href={`/craft/setup/${projectId}?reset=1`}>Reset craft screen…</a>
-        {canRemove
-          ? <button type="button" className="craft-menu-item" onClick={() => { setOpen(false); setConfirming(true); }}>Remove from craft screen</button>
-          : <p className="craft-menu-note">{blockers?.length
-            ? `Remove from craft screen isn’t offered here: this project has ${removeBlockersText(blockers)} that Set up can’t make again.`
-            : "Remove from craft screen isn’t offered for this project."}</p>}
-      </div>
+    <div className="craft-menu">
+      <button ref={trigger} type="button" className="ck-ico" aria-label="Craft screen menu" title="More options" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}><Icon name="more" /></button>
+      <CraftDialog title="Counter options" open={open} onClose={() => setOpen(false)}>
+        {actions && actions.length > 0 && <div className="ck-lines">{actions.map(line)}</div>}
+        <div className="ck-lines ck-lines-setup">
+          {setup?.map(line)}
+          {/* S4 (B): Reset opens its preview, which confirms before anything changes. */}
+          <a className="craft-menu-item ck-line" href={`/craft/setup/${projectId}?reset=1`}><span>Reset craft screen…</span><Icon name="right" /></a>
+          {canRemove
+            ? <button type="button" className="craft-menu-item ck-line" onClick={() => { setOpen(false); setConfirming(true); }}><span>Remove from craft screen</span><Icon name="right" /></button>
+            : <p className="craft-menu-note">{blockers?.length
+              ? `Remove from craft screen isn’t offered here: this project has ${removeBlockersText(blockers)} that Set up can’t make again.`
+              : "Remove from craft screen isn’t offered for this project."}</p>}
+        </div>
+      </CraftDialog>
       {canRemove && <Modal open={confirming} onClose={close} title="Remove from craft screen?">
         <div className="craft-remove">
           <p><strong>{projectName}</strong></p>

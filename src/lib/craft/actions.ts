@@ -11,8 +11,8 @@ import { etDateOf } from "@/lib/work-sessions/parse";
 export const SITTING_MAX_MINUTES = 1440;
 /** A timer past this asks "Was it left on?" (plan risk 5). */
 export const LONG_RUN_MINUTES = 240;
-/** The Row done toast offers Undo this long. */
-export const UNDO_TOAST_MS = 5000;
+/** A message with an Undo stays this long (slice 2: the mock's 8.5 s). */
+export const UNDO_TOAST_MS = 8500;
 /** While the screen is visible the view is re-read this often (plan risk 5). */
 export const VIEW_REFRESH_MS = 30_000;
 /** The "Undo rows…" sheet lists at most this many ticked rows. */
