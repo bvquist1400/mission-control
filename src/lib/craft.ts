@@ -69,6 +69,8 @@ export interface CraftCounterChange {
   id: string; kind: "reached" | "relabel" | "numbers" | "mark_reached" | "raise" | "switch_back"; part_id: string | null; section_name: string | null; section_key?: string | null; created_at: string;
   /** reached: how many rows it removed, and the step it ticked. relabel: how many labels it fixed. numbers: the section's row count. */
   count: number; check_text: string | null;
+  /** reached / mark_reached: the numbers (craft_row) of the rounds Mark reached took out, while it is not undone. */
+  removed_rows?: number[];
   /** numbers: the pattern numbers the section now shows. */
   first_number?: number | null; last_number?: number | null;
 }
@@ -140,6 +142,8 @@ function partProgress<P extends CraftPart>(part: P, items: ProgressItem[], segme
     estimate: measuredNow.estimate_repeats ?? null, past_estimate: measuredNow.estimate_repeats !== null && measuredNow.estimate_repeats !== undefined && Math.floor(doneHere / repeatRows) >= measuredNow.estimate_repeats,
   } : null;
   const open_sections = openSectionsOf(part, items, segments as MeasuredSegment[]);
+  // Polish round 2 (Fable P3-B): measured sections of this piece marked reached (a piece reached at 0 has no saved row at all).
+  const reached_sections = segments.filter((segment) => segment.part_id === part.id && segment.kind === "measured" && segment.reached_at).length;
   const place_text = measure
     ? `${measure.name ? `${measure.name} · ` : ""}Repeats completed ${measure.repeats}${measure.repeat_rows > 1 ? ` · ${row_word === "round" ? "Round" : "Row"} ${measure.row_in_repeat} of ${measure.repeat_rows}` : ""}`
     : `${section?.name ? `${section.name} · ` : ""}${row_word === "round" ? "Round" : "Row"} ${section?.n ?? current_row}${section ? ` of ${section.of}` : ""}`;
@@ -155,6 +159,8 @@ function partProgress<P extends CraftPart>(part: P, items: ProgressItem[], segme
     measure,
     /** 084 (rule 8b): the piece's open measured sections, with the rows still counted as left (at least one each). */
     open_sections,
+    /** Polish round 2: how many of its measured sections are marked reached (the piece stays on screen, Finished, with its Undo). */
+    reached_sections,
     /** 084: the place to send with a counter tap, as craft_position reads it (the section's key and its rows done). */
     place: section ? { section_key: section.key, done: doneHere } : null,
   };
@@ -167,7 +173,10 @@ function sortedProgress<P extends CraftPart>(parts: P[], items: ProgressItem[], 
  * database, hidden as empty; only Reset clears it. */
 // 084 fix round 1 (Codex P2-2, Fable P2-3): a piece with an open measured section stays even with no saved row (a converted
 // section with nothing knitted yet): its rounds come from its structure, so it keeps its counter.
-const withRows = <P extends { row_count: number; open_sections?: unknown[] }>(parts: P[]) => parts.filter((part) => part.row_count > 0 || (part.open_sections?.length ?? 0) > 0);
+// Polish round 2 (Fable P3-B, Astra must-fix): a piece with a reached measured section stays too (Mark reached at 0 on a
+// one-section piece leaves no row at all), shown Finished, so its ⋯ Undo Mark reached… is still there.
+const withRows = <P extends { row_count: number; open_sections?: unknown[]; reached_sections?: number }>(parts: P[]) =>
+  parts.filter((part) => part.row_count > 0 || (part.open_sections?.length ?? 0) > 0 || (part.reached_sections ?? 0) > 0);
 
 /**
  * The stored active part while it is unfinished; once it is finished, the first unfinished part by sort
@@ -314,8 +323,8 @@ export function timestampMicros(text: string): number {
 }
 
 /** A row's number as the counter shows it (the view's row_numbers). */
-export interface RowNumber { n: number; of: number; section: string; numbering: "counted" | "pattern" }
-const rowNumbersOf = (numbers: Map<number, SectionNo>) => Object.fromEntries([...numbers.entries()].map(([row, no]) => [row, { n: no.n, of: no.of, section: no.name, numbering: no.numbering }])) as Record<number, RowNumber>;
+export interface RowNumber { n: number; of: number; section: string; numbering: "counted" | "pattern"; /** Polish round 2 (Fable P3-C): the row's own section's word. */ word?: RowWord }
+const rowNumbersOf = (numbers: Map<number, SectionNo>) => Object.fromEntries([...numbers.entries()].map(([row, no]) => [row, { n: no.n, of: no.of, section: no.name, numbering: no.numbering, ...(no.word ? { word: no.word } : {}) }])) as Record<number, RowNumber>;
 
 export function buildCraftView(input: CraftInput) {
   const today = etDateOf(input.server_now);
@@ -323,7 +332,7 @@ export function buildCraftView(input: CraftInput) {
   const starts = input.section_starts ?? [];
   const allParts = sortedProgress(input.parts, input.items, input.segments, titles, starts);
   // 083: every part's rows numbered in their sections (craft_counter_rows' rule, incl. each section's stored numbering).
-  const numbersOf = new Map(allParts.map((part) => [part.id, sectionNumbers(part, input.items, input.segments, titles, starts)]));
+  const numbersOf = new Map(allParts.map((part) => [part.id, sectionNumbers({ ...part, row_word: part.part_row_word }, input.items, input.segments, titles, starts)]));
   const noNumbers = new Map<number, SectionNo>();
   const parts = withRows(allParts);
   const hidden_parts = allParts.length - parts.length;
@@ -491,6 +500,22 @@ export function buildCraftView(input: CraftInput) {
     }));
   const partById = new Map(parts.map((part) => [part.id, part]));
   const movedById = new Map((input.moved_notes ?? []).map((note) => [note.id, note]));
+  // The rounds Mark reached took out (its stored change, not undone yet), numbered as the section numbers its rounds.
+  const takenOut = new Map<string, Map<number, SectionNo>>();
+  for (const change of input.counter_changes ?? []) {
+    if (!change.part_id || !change.removed_rows?.length || takenOut.has(change.part_id)) continue;
+    const part = allParts.find((entry) => entry.id === change.part_id);
+    if (!part) continue;
+    const removed = (input.counter_changes ?? []).filter((entry) => entry.part_id === change.part_id).flatMap((entry) => entry.removed_rows ?? []);
+    const stand = removed.filter((row) => !input.items.some((item) => item.craft_part_id === part.id && item.craft_row === row))
+      .map((row) => ({ craft_part_id: part.id, craft_row: row, task_id: null as string | null }));
+    takenOut.set(part.id, sectionNumbers({ ...part, row_word: part.part_row_word }, [...input.items, ...stand], input.segments, titles, starts));
+  }
+  const takenOutNote = (partId: string, row: number) => {
+    if (input.items.some((item) => item.craft_part_id === partId && item.craft_row === row)) return null;
+    const no = takenOut.get(partId)?.get(row);
+    return no ? { name: no.name, n: no.n, segment_id: no.segment_id ?? "" } : null;
+  };
   const undoFloor = active_part ? input.segments.filter((segment) => segment.part_id === active_part.id && segment.kind === "measured" && segment.reached_at
     && segment.to_row < active_part.current_row).sort((a, b) => b.to_row - a.to_row)[0] ?? null : null;
   const frogs = [...(input.frogs ?? [])].filter((frog) => partById.has(frog.part_id))
@@ -512,8 +537,14 @@ export function buildCraftView(input: CraftInput) {
     // S3 FR3: checks in pattern order, the ones due on the screen's part, every part's rows, the work types in use.
     checks, due_checks, earlier_checks, after_last_checks, upcoming_checks, part_rows, work_types,
     // 084 fix round 1 (A8): a note Convert moved to its section reads under that section ("Hand · Round 18") while it is converted.
+    // Polish round 2 (Fable P3-D): a note on a round that Mark reached took out reads under its section too, while the section is reached.
     notes: [...(input.notes ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)).slice(0, 50)
-      .map((note) => { const moved = note.row === null ? movedById.get(note.id) : undefined; return moved ? { ...note, section: moved.section, section_n: moved.n, segment_id: moved.segment_id } : note; }),
+      .map((note) => {
+        const moved = note.row === null ? movedById.get(note.id) : undefined;
+        if (moved) return { ...note, section: moved.section, section_n: moved.n, segment_id: moved.segment_id };
+        const gone = note.row !== null && note.part_id ? takenOutNote(note.part_id, note.row) : null;
+        return gone ? { ...note, section: gone.name, section_n: gone.n, segment_id: gone.segment_id } : note;
+      }),
     /** 084 fix round 1 (Fable P2-2): Undo rows… and Ripped back offer nothing at or below this number (the newest reached
      * measured section below the place; 0 = none), and the section's name for the sheet's line. */
     undo_floor: undoFloor?.to_row ?? 0,

@@ -12,14 +12,16 @@ export { namedRowText, namedRowsText, type RowNames } from "@/lib/craft/actions"
  * is numbered (fix round 2): 'counted' = 1–N in the section, 'pattern' = the pattern's own numbers (a 'label' piece, or a
  * section stored as such); `pos` / `count` are always the counted position and row count.
  */
-export interface SectionNo { n: number; of: number; key: string; name: string; segment_id: string | null; task_id: string | null; numbering: "counted" | "pattern"; pos: number; count: number }
+export interface SectionNo { n: number; of: number; key: string; name: string; segment_id: string | null; task_id: string | null; numbering: "counted" | "pattern"; pos: number; count: number;
+  /** Polish round 2 (Fable P3-C): the section's own Row/Round word (its own, else its piece's), so a list can name each row by its own word. */
+  word?: RowWord }
 
 /** A stored section start (craft_section_starts, 083): the pattern start number and how the section is numbered. */
 export interface SectionStart { part_id: string; segment_id: string | null; task_id: string | null; start_number: number; numbering: "counted" | "pattern" }
 
-type NumberPart = { id: string; name?: string; total_rows: number; row_numbering?: string | null };
+type NumberPart = { id: string; name?: string; total_rows: number; row_numbering?: string | null; row_word?: string | null };
 type NumberItem = { craft_part_id: string | null; craft_row: number | null; task_id?: string | null };
-type NumberSegment = { id: string; part_id: string; name: string; from_row: number; to_row: number; sort_order: number };
+type NumberSegment = { id: string; part_id: string; name: string; from_row: number; to_row: number; sort_order: number; row_word?: string | null };
 
 /**
  * craft_counter_rows (083) in TypeScript. A row's section: the first segment of its piece that holds its number
@@ -35,12 +37,13 @@ export function sectionNumbers(part: NumberPart, items: NumberItem[], segments: 
   const rows = items.filter((item) => item.craft_part_id === part.id && item.craft_row !== null && item.craft_row <= part.total_rows)
     .sort((a, b) => (a.craft_row as number) - (b.craft_row as number));
   const label = part.row_numbering === "label";
-  const groups = new Map<string, { rows: number[]; name: string; segment_id: string | null; task_id: string | null }>();
+  const groups = new Map<string, { rows: number[]; name: string; segment_id: string | null; task_id: string | null; word: RowWord | undefined }>();
   for (const item of rows) {
     const row = item.craft_row as number;
     const segment = own.find((entry) => row >= entry.from_row && row <= entry.to_row) ?? null;
     const key = segment ? `s:${segment.id}` : `t:${item.task_id ?? ""}`;
-    const group = groups.get(key) ?? { rows: [], name: segment?.name ?? taskTitles.get(item.task_id ?? "") ?? part.name ?? "", segment_id: segment?.id ?? null, task_id: segment ? null : item.task_id ?? null };
+    const wordOf = (segment?.row_word ?? part.row_word) === "round" ? "round" as const : (segment?.row_word ?? part.row_word) === "row" ? "row" as const : undefined;
+    const group = groups.get(key) ?? { rows: [], name: segment?.name ?? taskTitles.get(item.task_id ?? "") ?? part.name ?? "", segment_id: segment?.id ?? null, task_id: segment ? null : item.task_id ?? null, word: wordOf };
     group.rows.push(row);
     groups.set(key, group);
   }
@@ -54,7 +57,7 @@ export function sectionNumbers(part: NumberPart, items: NumberItem[], segments: 
     const of = label ? Math.max(...group.rows) : stored ? stored.start_number + count - 1 : count;
     group.rows.forEach((row, i) => out.set(row, {
       n: label ? row : stored ? stored.start_number + i : i + 1, of, key, name: group.name, segment_id: group.segment_id, task_id: group.task_id,
-      numbering: pattern ? "pattern" : "counted", pos: i + 1, count,
+      numbering: pattern ? "pattern" : "counted", pos: i + 1, count, word: group.word,
     }));
   }
   return out;

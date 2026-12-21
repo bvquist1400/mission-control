@@ -102,20 +102,29 @@ export const sideText = (side: string | null | undefined) => (side === "rs" ? "R
 
 /**
  * The next-shaping line, only when the section has shaping: "Next decrease on round 32 (in 5) · Decrease 4 of 10 ·
- * 54 stitches"; on the shaping round itself "Decrease round · Decrease 4 of 10 · 56 stitches"; once the schedule is done
- * "Shaping done · 40 stitches".
+ * 54 stitches"; on the shaping round itself "Round 32 · Decrease round · Decrease 4 of 10 · 54 → 52 stitches" (polish
+ * round 2, Astra: the current count and what it becomes, shown once); once the schedule is done "Shaping done · 10 of 10 ·
+ * 40 stitches".
  */
 export function shapingText(facts: Pick<SectionFacts, "shaping" | "stitches">, word: RowWord): string | null {
   const s = facts.shaping;
   if (!s || s.total <= 0) return null;
-  const sts = facts.stitches !== null && facts.stitches !== undefined ? ` · ${facts.stitches} stitches` : "";
-  if (s.remaining <= 0 || s.next_round === null) return `Shaping done${sts}`;
+  const has = facts.stitches !== null && facts.stitches !== undefined;
+  const sts = has ? ` · ${facts.stitches} stitches` : "";
+  if (s.remaining <= 0 || s.next_round === null) return `Shaping done · ${s.total} of ${s.total}${sts}`;
   const kind = (s.next_change ?? 0) > 0 ? "increase" : "decrease";
   const Kind = kind === "increase" ? "Increase" : "Decrease";
   const count = s.next_number !== null ? ` · ${Kind} ${s.next_number} of ${s.total}` : "";
-  if (s.current || s.next_in === 0) return `${Kind} ${word}${count}${sts}`;
+  if (s.current || s.next_in === 0) {
+    const becomes = has && s.next_change !== null && s.next_change !== undefined ? ` · ${facts.stitches} → ${(facts.stitches as number) + s.next_change} stitches` : sts;
+    return `${word === "round" ? "Round" : "Row"} ${s.next_round} · ${Kind} ${word}${count}${becomes}`;
+  }
   return `Next ${kind} on ${word} ${s.next_round}${s.next_in !== null ? ` (in ${s.next_in})` : ""}${count}${sts}`;
 }
+
+/** The scheduled instruction when a shaping round is due now (its words, e.g. "k1, k2tog, knit to last 3, ssk, k1"), else null. */
+export const dueShapingWords = (facts: Pick<SectionFacts, "shaping"> | null | undefined): string | null =>
+  facts?.shaping && (facts.shaping.current || facts.shaping.next_in === 0) && facts.shaping.remaining > 0 && facts.shaping.next_words ? facts.shaping.next_words : null;
 
 /** "Repeats completed" eyebrow + number on the Now card; "past the estimate" when it is (never "finished"). */
 export const repeatsLabel = "Repeats completed";
@@ -156,7 +165,7 @@ export function counterRefusalText(reply: { reason?: string; message?: string; c
     case "already_reached": return "This section was already marked reached. Nothing was changed.";
     case "not_measured": return "This section isn't measured, so it has no Mark reached. Nothing was changed.";
     // Fix round 1: Mark reached takes out the section's unticked rows and its Undo puts them back.
-    case "in_sitting": return reply.message ?? `A ${word} of this section isn't ticked but is in a saved sitting. Tick it or take it out of that sitting first. Nothing was changed.`;
+    case "in_sitting": return reply.message ?? `A ${word} of this section isn't ticked but is in a saved sitting. Use Fix count to tick it again, or Ripped back to take it out of that sitting, then Mark reached. Nothing was changed.`;
     case "task_gone": return `A task that held a ${word} of this section was deleted since, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}. Nothing was changed.`;
     case "number_in_use": return `A ${word} was added where this section's ${word}s were, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}. Nothing was changed.`;
     case "reached": return reply.message ?? `This section was marked reached. Use Undo Mark reached… in the ⋯ menu first. Nothing was changed.`;

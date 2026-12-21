@@ -5,7 +5,7 @@
  * the screen's `send` (one 073 call; the reply carries the fresh view), and Enter saves (a form submit).
  * Craft estimates E3: Add rows, for a sitting saved with time but no rows.
  */
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -18,7 +18,7 @@ import {
   newIdempotencyKey, partwayDefault, partwayRow, quarterText, retakeLogForm, setTotalPlan, setTotalRefusalText, sheetChangeText,
   sheetFactsOf, sittingCountText, sittingPlan, sittingSummary, timerMinutes, undoChoices, wordTitle, type LogForm, type RowWord, type SheetFacts,
   addRowsBody, addRowsDefaultPart, addRowsDefaults, addRowsPlan, addRowsRefusal, addRowsSummary, addRowsTarget, sittingChoiceText, type SittingChoice,
-  raiseDefaults, raiseSummary, rowLabelOf, namedPlaceText, namedRowText, namedRowsText, type OtherPartRows, type RowNames,
+  raiseDefaults, raiseSummary, rowLabelOf, namedPlaceText, namedPlaceShort, namedRowText, namedRowsText, namedRowsShort, isLongSection, stripSection, type OtherPartRows, type RowNames,
 } from "@/lib/craft/actions";
 import {
   measureWords, reachPreviewLines, relabelCommitOutcome, relabelFixPairs, relabelKeepLine, relabelWhyNot, undoRefusalText,
@@ -117,7 +117,7 @@ function RowPicker({ id, label, hint, value, onChange, options, word, names, spe
   const list = value !== null && !options.includes(value) ? [...options, value].sort((a, b) => a - b) : options;
   const at = value === null ? -1 : list.indexOf(value);
   const prev = at > 0 ? list[at - 1] : null, next = at >= 0 && at < list.length - 1 ? list[at + 1] : null;
-  const text = (row: number) => special[row] ?? namedPlaceText(word, row, names);
+  const text = (row: number) => special[row] ?? namedPlaceShort(word, row, names);
   const groups: { section: string | null; rows: number[] }[] = [];
   for (const row of list) {
     const section = special[row] !== undefined ? null : names[row]?.section ?? null;
@@ -140,6 +140,12 @@ function RowPicker({ id, label, hint, value, onChange, options, word, names, spe
     </div>
   );
 }
+/** The names without the one long section these rows are all in (a heading or an earlier sentence already said it). */
+const withoutLongSection = (names: RowNames, rows: readonly number[]): RowNames => {
+  const sections = new Set(rows.map((row) => names[row]?.section));
+  const only = sections.size === 1 ? [...sections][0] : undefined;
+  return only && isLongSection(only) ? stripSection(names, only) : names;
+};
 /** "Hand · Round 16 next." (the section and number Now will show), or that every row is ticked. */
 const nextSentence = (word: RowWord, next: number, total: number, names: RowNames) => (next > total ? `Every ${word} is ticked.` : `${namedPlaceText(word, next, names)} next.`);
 /** The rows that exist in [from, to], by craft_row (gaps skipped). */
@@ -290,9 +296,11 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
   const reachedLine = view.undo_floor_name
     ? <p className="craft-sheet-hint">{view.undo_floor_name} was marked reached, so its {word}s aren&apos;t offered here. To change them, use Undo Mark reached… in the ⋯ menu first.</p>
     : null;
+  // A long section name is said once in the summary: the rows after it ("row 16", "Round 14 next") drop it when they are in that same section.
+  const later: RowNames = frog ? withoutLongSection(names, frog.ripped) : names;
   const ripSummary = !frog || !frog.ripped.length ? null
-    : `Unticks ${namedRowsText(word, frog.ripped, names)}${frog.partway !== null ? ` and takes the part of ${namedRowText(word, frog.partway, names)} out of its sitting` : ""}. `
-      + `${leftOut ? `${leftOut} ${leftOut === 1 ? "sitting" : "sittings"} left out of speed. ` : "Speed: no sitting left out. "}${nextSentence(word, frog.from, part.total_rows, names)}`;
+    : `Unticks ${namedRowsText(word, frog.ripped, names)}${frog.partway !== null ? ` and takes the part of ${namedRowText(word, frog.partway, later)} out of its sitting` : ""}. `
+      + `${leftOut ? `${leftOut} ${leftOut === 1 ? "sitting" : "sittings"} left out of speed. ` : "Speed: no sitting left out. "}${nextSentence(word, frog.from, part.total_rows, later)}`;
   return (
     <Sheet open={open} onClose={onClose} title={mode === "rip" ? "Ripped back" : `Undo ${word}s`}>
       <form onSubmit={submit}>
@@ -306,24 +314,31 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
             {choices.length ? (
               <fieldset className="craft-choices">
                 <legend>Go back to</legend>
-                {choices.map((row) => (
-                  <label key={row} data-on={to === row ? "true" : undefined}>
-                    <input type="radio" name="craft-undo" value={row} checked={to === row} onChange={() => setTo(row)} />
-                    <span>{namedPlaceText(word, row, names)}</span>
-                    <small>unticks {namedRowsText(word, fixCountPlan(view.row_states, part.total_rows, row).untick, names)}</small>
-                  </label>
-                ))}
+                {choices.map((row, i) => {
+                  // A long section name is said once, as a heading over its rows; each choice is then "Round 7".
+                  const section = names[row]?.section, head = isLongSection(section) && (i === 0 || names[choices[i - 1]]?.section !== section);
+                  return (
+                    <Fragment key={row}>
+                      {head && <p className="craft-choices-sec">{section}</p>}
+                      <label data-on={to === row ? "true" : undefined}>
+                        <input type="radio" name="craft-undo" value={row} checked={to === row} onChange={() => setTo(row)} />
+                        <span>{namedPlaceShort(word, row, names)}</span>
+                        <small>unticks {namedRowsShort(word, fixCountPlan(view.row_states, part.total_rows, row).untick, names)}</small>
+                      </label>
+                    </Fragment>
+                  );
+                })}
               </fieldset>
             ) : <p className="craft-sheet-hint">No ticked {word}s to undo.</p>}
             {reachedLine}
-            {plan && plan.linked.length > 0 && <p className="craft-sheet-hint">{namedRowsText(word, plan.linked, names)} {plan.linked.length === 1 ? "is" : "are"} in a saved sitting; the sitting stays as it is.</p>}
+            {plan && plan.linked.length > 0 && <p className="craft-sheet-hint">{namedRowsShort(word, plan.linked, names)} {plan.linked.length === 1 ? "is" : "are"} in a saved sitting; the sitting stays as it is.</p>}
           </>
         ) : (
           <>
             <p className="craft-sheet-sub">Pulled these {word}s out? They are unticked and their time is left out of speed. The minutes stay in your daily time.</p>
             {ripMin !== null && ripMax !== null && ripFrom !== null ? (
               <RowPicker id="craft-rip-from" label={`First ${word} pulled out`} word={word} names={names} value={ripFrom} options={[...ripChoices].sort((a, b) => a - b)}
-                hint={frog && frog.ripped.length ? `rips ${namedRowsText(word, frog.ripped, names)}` : undefined}
+                hint={frog && frog.ripped.length ? `rips ${namedRowsShort(word, frog.ripped, names)}` : undefined}
                 onChange={(value) => { setRipFrom(value === null ? ripMax : value); setExclude([]); }} />
             ) : <p className="craft-sheet-hint">No ticked {word}s to rip back.</p>}
             {reachedLine}
@@ -343,7 +358,7 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
                         <input type="checkbox" checked={exclude.includes(s.id)}
                           onChange={(e) => setExclude((ids) => (e.target.checked ? [...ids, s.id] : ids.filter((id) => id !== s.id)))} />
                         <span>{sittingLine(s)}</span>
-                        <small>{keepsText(word, part.id, s.keeps, names)}</small>
+                        <small>{keepsText(word, part.id, s.keeps, later)}</small>
                       </label>
                     ))}
                   </fieldset>
@@ -365,7 +380,7 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
         )}
         <Foot changed={notice} error={state.error}
           hint={mode === "rip" ? `Fix count puts the ${word}s back; the sittings stay left out of speed.` : null}
-          summary={mode === "rip" ? ripSummary : plan && plan.untick.length ? `Unticks ${namedRowsText(word, plan.untick, names)}. ${nextSentence(word, plan.next, part.total_rows, names)}` : null}
+          summary={mode === "rip" ? ripSummary : plan && plan.untick.length ? `Unticks ${namedRowsShort(word, plan.untick, names)}. ${nextSentence(word, plan.next, part.total_rows, withoutLongSection(names, plan.untick))}` : null}
           busy={state.busy} onCancel={onClose} saveLabel={changed ? CHANGED_LABEL : mode === "rip" ? "Rip back" : "Undo"}
           disabled={!changed && (mode === "rip" ? !frog || !frog.ripped.length : !plan || !plan.untick.length)} />
       </form>

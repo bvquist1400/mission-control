@@ -664,7 +664,7 @@ await test("S1R1 A5 Undo Mark reached puts the taken rounds back exactly; one in
   const all = snapshot(m.projectId), sit = sittings(m.projectId);
   const refused = await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
   assert.equal(refused.status, 409, JSON.stringify(refused.body).slice(0, 300));
-  assert.equal(refused.body.error, "Not marked: Hand Round 16 isn't ticked but is in a saved sitting. Tick it with Round done, or take it out of that sitting, then Mark reached. Nothing was changed.");
+  assert.equal(refused.body.error, "Not marked: Hand Round 16 isn't ticked but is in a saved sitting. Use Fix count to tick it again, or Ripped back to take it out of that sitting, then Mark reached. Nothing was changed.");
   assert.equal(snapshot(m.projectId), all);
   assert.equal(sittings(m.projectId), sit);
   assert.equal(psql(`SELECT reached_at IS NULL FROM craft_segments WHERE id='${m.segs.hand}';`), "t");
@@ -701,6 +701,205 @@ await test("S1R1 A8 a note Convert moved shows under its section, goes back to i
   assert.equal(u.status, 200, JSON.stringify(u.body).slice(0, 300));
   assert.equal(psql(`SELECT coalesce(row::text, 'null') FROM craft_notes WHERE id='${note}';`), "null");
   assert.match(text(screen(u.body.view)), /Hand · Round 18 · /);
+});
+
+
+// ── Polish round 2 (S1R2): items 1, 2, 3, 4, 5, 7, 8, 9 on the real database ───────────────────────────────────────────
+const rowsOf = (label, n) => Array.from({ length: n }, (_, i) => `${label} ${i + 1} · knit`);
+
+await test("S1R2 1 (Codex P3) a direct Undo / old Fix count to an earlier listed section is refused while a zero-count section above it is reached; rounds above it still undo", async () => {
+  const p = seedPiece(a.id, { name: "Fake Three", stitches: 36, sections: [
+    { name: "Cuff", word: "round", rows: rowsOf("Rnd", 4), ticked: 4 },
+    { name: "Hand", word: "round", rows: rowsOf("Rnd", 8), ticked: 0, check: CHECK },
+    { name: "Top", word: "round", rows: rowsOf("Rnd", 3), ticked: 1 }] });
+  await convertRouted(a, p.projectId, [p.segs.Hand]);
+  const r = await post(reachedRoute, a, p.projectId, "reached", { action: "mark", part_id: p.part, segment_id: p.segs.Hand });
+  assert.deepEqual([r.status, r.body.result.reached_count], [200, 0], JSON.stringify(r.body).slice(0, 300));
+  const v = await getView(a, p.projectId);
+  assert.equal(v.active_part.row_label, "Top · Round 2 of 3");
+  const cuff2 = Number(psql(`SELECT craft_row FROM task_checklist_items WHERE id='${p.items["Cuff:2"]}';`));
+  const before = snapshot(p.projectId);
+  const undo = await post(rowRoute, a, p.projectId, "row", { part_id: p.part, mode: "undo", expected_row: v.active_part.current_row, to_row: cuff2 });
+  assert.equal(undo.status, 409, JSON.stringify(undo.body).slice(0, 300));
+  assert.match(undo.body.error, /Hand was marked reached.*Undo Mark reached/);
+  const fix = await post(rowRoute, a, p.projectId, "row", { part_id: p.part, mode: "fix", expected_row: v.active_part.current_row, to_row: cuff2 });
+  assert.equal(fix.status, 409, JSON.stringify(fix.body).slice(0, 300));
+  const one = await post(rowRoute, a, p.projectId, "row", { part_id: p.part, mode: "undo_one", expected_row: v.active_part.current_row, to_row: cuff2 });
+  assert.equal(one.status, 409, JSON.stringify(one.body).slice(0, 300));
+  assert.equal(snapshot(p.projectId), before, "nothing was unticked");
+  // The listed rounds above the reached section still undo.
+  const top1 = Number(psql(`SELECT craft_row FROM task_checklist_items WHERE id='${p.items["Top:1"]}';`));
+  const ok = await post(rowRoute, a, p.projectId, "row", { part_id: p.part, mode: "undo", expected_row: v.active_part.current_row, to_row: top1 });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body).slice(0, 300));
+  assert.equal(psql(`SELECT is_done FROM task_checklist_items WHERE id='${p.items["Top:1"]}';`), "f");
+  assert.equal(psql(`SELECT count(*) FROM task_checklist_items WHERE id IN ('${p.items["Cuff:1"]}','${p.items["Cuff:2"]}','${p.items["Cuff:3"]}','${p.items["Cuff:4"]}') AND is_done;`), "4");
+});
+
+await test("S1R2 2 (Fable P3-B, Astra must-fix) a one-section piece marked reached at 0 stays on screen as Finished with ⋯ Undo Mark reached…, on the next load too", async () => {
+  const p = seedPiece(a.id, { name: "Fake Cowl", stitches: 64, sections: [{ name: "Body", word: "round", rows: rowsOf("Rnd", 8), ticked: 0, check: CHECK }] });
+  await convertRouted(a, p.projectId, [p.segs.Body]);
+  const r = await post(reachedRoute, a, p.projectId, "reached", { action: "mark", part_id: p.part, segment_id: p.segs.Body });
+  assert.deepEqual([r.status, r.body.result.reached_count], [200, 0], JSON.stringify(r.body).slice(0, 300));
+  for (const [label, v] of [["the reply", r.body.view], ["a fresh load (reload)", await getView(a, p.projectId)]]) {
+    const html = screen(v), words = text(html);
+    assert.equal(v.parts.length, 1, `${label}: the sole piece stays`);
+    assert.equal(v.hidden_parts, 0, `${label}: not hidden`);
+    assert.equal(v.active_part?.finished, true, `${label}: finished`);
+    assert.doesNotMatch(words, /No parts yet|so it is hidden/, label);
+    assert.match(words, /Finished/, label);
+    assert.match(html, /class="craft-menu-item"[^>]*>Undo Mark reached…<\/button>/, `${label}: ⋯ has Undo Mark reached…`);
+  }
+  const u = await post(reachedRoute, a, p.projectId, "reached", { action: "undo", change_id: (await getView(a, p.projectId)).counter_undo.mark_reached.id });
+  assert.equal(u.status, 200, JSON.stringify(u.body).slice(0, 300));
+  assert.equal(u.body.view.active_part.measure.repeats, 0, "the section is open again at 0");
+  assert.match(text(screen(u.body.view)), /Repeats completed 0/);
+});
+
+const sockPiece = () => {
+  const p = seedPiece(a.id, { name: "Fake Sock", stitches: 64, sections: [
+    { name: "Leg", word: "round", rows: Array.from({ length: 4 }, (_, i) => `Rnd ${i + 1} · k2, p2`), ticked: 4 },
+    { name: "Heel flap", word: "row", rows: Array.from({ length: 4 }, (_, i) => `Row ${i + 1} · sl1, knit to end`), ticked: 1 },
+    { name: "Foot", word: "round", rows: Array.from({ length: 3 }, (_, i) => `Rnd ${i + 1} · knit`), ticked: 0 }] });
+  psql(`UPDATE craft_segments SET row_word = 'row', flat = true WHERE id = '${p.segs["Heel flap"]}';`);
+  return p;
+};
+await test("S1R2 3 (Fable P3-C) on the sock's heel, Undo rows… and Ripped back name each row with its own section's word (Leg · Round 4, Heel flap · Row 1)", async () => {
+  const p = sockPiece();
+  const v = await getView(a, p.projectId);
+  assert.equal(v.active_part.row_word, "row");
+  const undo = text(renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view: v, part: v.active_part, send: async () => ({ ok: true }) })));
+  assert.match(undo, /Leg · Round 4/);
+  assert.match(undo, /Heel flap · Row 1/);
+  assert.doesNotMatch(undo, /Leg · Row \d/, "no leg round is called a row");
+  assert.match(undo, /unticks Leg rounds 3–4 and Heel flap row 1/);
+  const rip = text(renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view: v, part: v.active_part, send: async () => ({ ok: true }), initialMode: "rip", initialTo: 4 })));
+  assert.match(rip, /Leg · Round 4/, "Ripped back's selector");
+  assert.doesNotMatch(rip, /Leg · Row \d/);
+  assert.match(rip, /Unticks Leg round 4 and Heel flap row 1\b/, "the summary names each row by its own word");
+  assert.match(rip, /Leg · Round 4 next\./);
+});
+
+await test("S1R2 4 (Fable P3-A) Mark reached refused for a round in a saved sitting says the way out (Fix count / Ripped back), and changes nothing", async () => {
+  const m = seedMittens(a.id);
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  const t = await tap(a, m.projectId, m.m1, (await getView(a, m.projectId)).place); age(m.projectId);
+  await toastUndo(m.projectId, m.m1, t); age(m.projectId);
+  const ghost = psql(`SELECT id FROM task_checklist_items WHERE task_id='${m.tasks.hand}' AND NOT is_done AND craft_row IS NOT NULL;`);
+  psql(`INSERT INTO work_sessions (id, user_id, project_id, session_date, started_at, ended_at, minutes, source) VALUES ('${randomUUID()}','${a.id}','${m.projectId}','2026-12-10','2026-12-10T21:00:00Z','2026-12-10T22:00:00Z',20,'manual');`);
+  psql(`INSERT INTO work_session_items (session_id, checklist_item_id, user_id, in_progress) SELECT id, '${ghost}', '${a.id}', true FROM work_sessions WHERE project_id='${m.projectId}' LIMIT 1;`);
+  const all = snapshot(m.projectId);
+  const refused = await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error, "Not marked: Hand Round 16 isn't ticked but is in a saved sitting. Use Fix count to tick it again, or Ripped back to take it out of that sitting, then Mark reached. Nothing was changed.");
+  assert.equal(snapshot(m.projectId), all);
+});
+
+await test("S1R2 5 (Fable P3-D) while Mark reached has taken a round out, a note on it shows under its section (Hand · Round 16), and Undo Mark reached puts it back on its round", async () => {
+  const m = seedMittens(a.id);
+  const note = randomUUID();
+  await convertRouted(a, m.projectId, [m.segs.hand]);
+  const t = await tap(a, m.projectId, m.m1, (await getView(a, m.projectId)).place); age(m.projectId);
+  await toastUndo(m.projectId, m.m1, t); age(m.projectId);
+  // The Next made a real round 43 (Hand round 16); a note on it, then the toast's Undo took the tick back and Mark reached takes the round out.
+  psql(`INSERT INTO craft_notes (id, user_id, project_id, part_id, row, text) VALUES ('${note}','${a.id}','${m.projectId}','${m.m1}',43,'Fake: ghost round note');`);
+  const plain = text(screen(await getView(a, m.projectId)));
+  assert.match(plain, /Round 43 · \d{4}-\d{2}-\d{2} Fake: ghost round note/, "before: the whole-piece number");
+  const r = await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
+  assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300));
+  const note1 = r.body.view.notes.find((n) => n.id === note);
+  assert.deepEqual([note1.section, note1.section_n], ["Hand", 16]);
+  assert.match(text(screen(r.body.view)), /Hand · Round 16 · \d{4}-\d{2}-\d{2} Fake: ghost round note/);
+  assert.doesNotMatch(text(screen(r.body.view)), /Round 43 ·/);
+  const reload = await getView(a, m.projectId);
+  assert.match(text(screen(reload)), /Hand · Round 16 · \d{4}-\d{2}-\d{2} Fake: ghost round note/, "after a reload too");
+  const u = await post(reachedRoute, a, m.projectId, "reached", { action: "undo", change_id: r.body.view.counter_undo.mark_reached.id });
+  assert.equal(u.status, 200, JSON.stringify(u.body).slice(0, 300));
+  assert.equal(psql(`SELECT row FROM craft_notes WHERE id='${note}';`), "43", "the note is still on its round");
+  assert.match(text(screen(u.body.view)), /Round 43 · \d{4}-\d{2}-\d{2} Fake: ghost round note/, "back on its round");
+  assert.equal(u.body.view.notes.find((n) => n.id === note).section, undefined);
+});
+
+/** Astra's sleeve with the draft's own words (rule 1b's table): knit around; decrease rounds k1, k2tog, knit to last 3, ssk, k1. */
+async function seedDraftSleeve(who) {
+  const p = seedPiece(who.id, { name: "Fake Sleeve", stitches: 60, sections: [
+    { name: "Cuff", word: "round", rows: Array.from({ length: 4 }, (_, i) => `Rnd ${i + 1} · k2, p2`), ticked: 4 },
+    { name: "Sleeve", word: "round", rows: [], room: 120, check: "Check: sleeve 18 in from the cuff?" }] });
+  const changes = { kind: "measured", measure_text: "sleeve 18 in from the cuff", measure_amount: 18, measure_unit: "in", estimate_repeats: 72, start_stitches: 60,
+    lines: [{ words: "Knit around" }], steps: [{ every_rows: 8, times: 6, words: "k1, k2tog, knit to last 3, ssk, k1", stitch_change: -2 }, { every_rows: 6, times: 4, words: "k1, k2tog, knit to last 3, ssk, k1", stitch_change: -2 }] };
+  const pv = await rpc(who, "craft_section_structure", { p_segment_id: p.segs.Sleeve, p_action: "preview", p_changes: changes });
+  const c = await rpc(who, "craft_section_structure", { p_segment_id: p.segs.Sleeve, p_action: "commit", p_changes: changes, p_fingerprint: pv.fingerprint });
+  assert.equal(c.status, "ok", JSON.stringify(c));
+  return p;
+}
+await test("S1R2 8 (Astra must-fix) the sleeve's table on the screen: 0, 27, 31 (decrease due: the instruction and 54 → 52), 32, 72 and 75; the stitch count shows once", async () => {
+  const p = await seedDraftSleeve(a);
+  const at = async (done) => {
+    const view = (await getView(a, p.projectId));
+    const r = await fixTo(p.projectId, p.part, view.place, done);
+    assert.equal(r.status, 200, `${done}: ${JSON.stringify(r.body).slice(0, 200)}`);
+    age(p.projectId);
+    return text(screen(r.body.view));
+  };
+  const count = (words, re) => (words.match(re) ?? []).length;
+  let w = await at(0);
+  assert.match(w, /Repeats completed 0/);
+  assert.match(w, /Knit around/);
+  assert.match(w, /Next decrease on round 8 \(in 8\) · Decrease 1 of 10 · 60 stitches/);
+  assert.equal(count(w, /\b60 stitches/g), 1, `0 done: the count shows once: ${w.slice(0, 700)}`);
+  w = await at(27);
+  assert.match(w, /Knit around/);
+  assert.match(w, /Next decrease on round 32 \(in 5\) · Decrease 4 of 10 · 54 stitches/);
+  assert.equal(count(w, /\b(60|54) stitches/g), 1, "27 done: 54 stitches, once, and not the old 60");
+  w = await at(31);
+  assert.match(w, /Round 32 · Decrease round · Decrease 4 of 10 · 54 → 52 stitches/);
+  assert.match(w, /k1, k2tog, knit to last 3, ssk, k1/, "the scheduled instruction is the round's instruction");
+  assert.doesNotMatch(w, /Knit around/, "not the ordinary line on a decrease round");
+  assert.equal(count(w, /\bstitches\b/g), 1, "31 done: the count shows once");
+  w = await at(32);
+  assert.match(w, /Knit around/);
+  assert.doesNotMatch(w, /k1, k2tog, knit to last 3/, "ordinary knitting again");
+  assert.match(w, /Next decrease on round 40 \(in 8\) · Decrease 5 of 10 · 52 stitches/);
+  assert.equal(count(w, /\bstitches\b/g), 1);
+  w = await at(72);
+  assert.match(w, /Shaping done · 10 of 10 · 40 stitches/);
+  assert.match(w, /Knit around/);
+  assert.match(w, /Measure 18 in/);
+  assert.equal(count(w, /\bstitches\b/g), 1);
+  w = await at(75);
+  assert.match(w, /Repeats completed 75/);
+  assert.match(w, /Measure 18 in/);
+  assert.match(w, /Mark reached/);
+});
+
+await test("S1R2 7 (Astra) Ripped back with a long section name and a partly ripped sitting says the name once (summary), not again in 'keeps …'", async () => {
+  const LONGNAME = "Decreases, repeats 28 to 37, worked over the next forty rows, border kept";
+  const p = seedPiece(a.id, { name: "Fake Square", sections: [
+    { name: "Border", word: "row", rows: rowsOf("Row", 2), ticked: 2 },
+    { name: LONGNAME, word: "row", rows: rowsOf("Row", 10), ticked: 7 }] });
+  const rowOf = (key) => Number(psql(`SELECT craft_row FROM task_checklist_items WHERE id='${p.items[key]}';`));
+  sitting(a.id, p.projectId, p.part, [p.items[`${LONGNAME}:5`], p.items[`${LONGNAME}:6`], p.items[`${LONGNAME}:7`]], { minutes: 25, fromRow: rowOf(`${LONGNAME}:5`) - 1, toRow: rowOf(`${LONGNAME}:7`) });
+  const v = await getView(a, p.projectId);
+  const html = renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view: v, part: v.active_part, send: async () => ({ ok: true }), initialMode: "rip", initialTo: rowOf(`${LONGNAME}:7`) }));
+  const words = text(html);
+  assert.match(words, /keeps rows? 5–6/, `the partly ripped sitting is listed: ${words.slice(0, 900)}`);
+  assert.equal(words.split(LONGNAME).length - 1, 1, "the long name appears once in the text (the summary)");
+  assert.doesNotMatch(words, new RegExp(`keeps ${LONGNAME}`));
+  assert.equal(html.split(`<optgroup label="${LONGNAME}">`).length - 1, 1, "and as the selector's group label");
+});
+
+await test("S1R2 9 (Astra, rule 8b) an open measured section's remaining count reads 'at least' in Parts and Pace (Left), and the finish reads 'At least'", async () => {
+  const h = seedHat(a);
+  await convertRouted(a, h.projectId, [h.segs.Body]);
+  const v = await getView(a, h.projectId);
+  const est = (await getCraftPace(a.client, a.id, h.projectId)).projects[0].estimate;
+  assert.match(partsText(v, est), /At least 1 round left/);
+  assert.doesNotMatch(partsText(v, est), /(^|[^t] )1 round left/);
+  const left = est.sheet.facts.find((f) => f.key === "left");
+  assert.equal(left.strong, "At least 1 round");
+  // A project with nothing open reads as before.
+  const m = seedMittens(a.id);
+  const est2 = (await getCraftPace(a.client, a.id, m.projectId)).projects[0].estimate;
+  assert.doesNotMatch(est2.sheet.facts.find((f) => f.key === "left").strong, /At least/i);
 });
 
 await dropUsers();

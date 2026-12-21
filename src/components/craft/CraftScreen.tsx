@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { checkBeforeText, sectionWordOf, upcomingWithChecks, type CraftProjectOption, type CraftView, type UpcomingEntry } from "@/lib/craft";
 import { Button, buttonClasses } from "@/components/ui/Button";
 import { CraftProjectSwitcher } from "@/components/craft/CraftProjectSwitcher";
@@ -22,7 +22,7 @@ import { GearSheet, type GearFocus } from "@/components/craft/CraftGear";
 import { percentFor } from "@/lib/ravelry/progress";
 import { watchFootWhenTwoColumn, watchTwoColumn } from "@/lib/craft/layout";
 import { measureRest, measureTarget, measureWords, reachRefusalText, reachedText, type ReachPlan } from "@/lib/craft/counter";
-import { lineInRepeatText, pastEstimateText, reachedRepeatsText, repeatsLabel, shapingText, sideText, type CraftPosition } from "@/lib/craft/measured";
+import { dueShapingWords, lineInRepeatText, pastEstimateText, reachedRepeatsText, repeatsLabel, shapingText, sideText, type CraftPosition } from "@/lib/craft/measured";
 import "./craft.css";
 import "./craft-clay.css";
 
@@ -118,6 +118,11 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
   const frontRef = useRef<HTMLElement | null>(null);
   const footRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => (footRef.current && frontRef.current ? watchFootWhenTwoColumn(footRef.current, frontRef.current) : undefined), []);
+  // Polish round 2 (Astra, s1-j): the Mark reached / raise / Switch back toast floats above the foot, so on a phone it covered
+  // the counter's instruction lines. While it shows, its height is reserved as room in the column (an in-flow spacer just above
+  // the foot) and the Now card is scrolled up clear of it, as in the Clay mock's reached.png.
+  const reachToastRef = useRef<HTMLDivElement | null>(null);
+  const [reachRoom, setReachRoom] = useState(0);
 
   // The clock ticks once a second while a timer runs (the digits only; nothing is counted here).
   const running = Boolean(view.timer?.running);
@@ -367,6 +372,26 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
     setReachToast({ text: `${reachedText(plan)}.${kept}`, changeId: result.change_id, id });
     toastTimer.current = setTimeout(() => setReachToast((t) => (t?.id === id ? null : t)), UNDO_TOAST_MS);
   }
+  useLayoutEffect(() => {
+    const el = reachToastRef.current;
+    if (!reachToast || !el) return;
+    const measure = () => setReachRoom(Math.ceil(el.getBoundingClientRect().height) + 20); // the toast sits 8px above the foot; 12px more keeps it off the card
+    measure();
+    const Observer = (globalThis as { ResizeObserver?: new (cb: () => void) => { observe(t: Element): void; disconnect(): void } }).ResizeObserver;
+    const observer = typeof Observer === "function" ? new Observer(measure) : null;
+    observer?.observe(el);
+    return () => observer?.disconnect();
+  }, [reachToast?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const room = reachToast ? reachRoom : 0;
+  useLayoutEffect(() => {
+    const toastEl = reachToastRef.current, card = frontRef.current?.querySelector(".craft-pf");
+    if (!room || !toastEl || !card) return;
+    const overlap = card.getBoundingClientRect().bottom - toastEl.getBoundingClientRect().top;
+    if (overlap <= 0) return;
+    // Two columns: the left column scrolls on its own (overflow auto); one column: the page does.
+    const front = frontRef.current;
+    if (front && getComputedStyle(front).overflowY === "auto") front.scrollBy({ top: overlap + 8 }); else window.scrollBy({ top: overlap + 8 });
+  }, [room, reachToast?.id]);
   function undoReach() {
     if (!reachToast) return;
     const t = reachToast;
@@ -428,7 +453,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
         <section className="craft-front" aria-label="Current progress" ref={frontRef}>
           <div className="craft-project"><p className="craft-eyebrow">{view.craft === "knit" ? "Knitting" : view.craft === "crochet" ? "Crochet" : "Craft"}</p>{(view.projects?.length ?? 0) > 1 ? <CraftProjectSwitcher currentId={view.project.id} currentName={view.project.name} projects={view.projects ?? []} /> : <h2>{view.project.name}</h2>}{view.gear && <p>{view.gear} <button type="button" className="rv-go" onClick={() => setGearFocus("needles")} aria-label="Edit the needles line">Edit</button></p>}
             <RavelryLine state={view.ravelry} view={view} lastSend={lastSend} onLink={() => setRavelrySheet("link")} onSend={() => setRavelrySheet("send")} onCard={() => setRavelrySheet("card")} /></div>
-          <div className="craft-part"><span className="craft-eyebrow">{allFinished ? "Project progress" : "Active part"}</span><h3>{part?.name ?? (allFinished ? "All parts finished" : "No parts yet")}</h3>{part?.stitch_count !== null && part?.stitch_count !== undefined && <p>{part.stitch_count} stitches</p>}
+          <div className="craft-part"><span className="craft-eyebrow">{allFinished ? "Project progress" : "Active part"}</span><h3>{part?.name ?? (allFinished ? "All parts finished" : "No parts yet")}</h3>{part?.stitch_count !== null && part?.stitch_count !== undefined && !(shapingNow !== null && facts?.stitches !== null && facts?.stitches !== undefined) && <p>{part.stitch_count} stitches</p>}
             {view.parts.length > 0 && <button type="button" className="craft-parts-open" onClick={() => setSheet("parts")} aria-label={`Parts (${view.parts.length}): work on another part or change a total`}>Parts</button>}</div>
           {estimate && <CraftTodayBox estimate={estimate} onOpen={() => setSheet("pace")} onAddRows={addRows} />}
           {view.hidden_parts > 0 && <p className="craft-menu-note" role="note">{hiddenPartsText(view.hidden_parts)}</p>}
@@ -456,7 +481,9 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
                 <>
                   <p className="craft-pf-lab">Part complete</p>
                   <p className="craft-finished">Finished</p>
-                  <p className="craft-pf-band"><strong>All rows ticked</strong> · {part.done_rows} of {part.row_count} {part.row_word}s ticked</p>
+                  {part.row_count === 0
+                    ? <p className="craft-pf-band"><strong>Marked reached</strong> · nothing was knitted. Undo Mark reached… is in the ⋯ menu.</p>
+                    : <p className="craft-pf-band"><strong>All rows ticked</strong> · {part.done_rows} of {part.row_count} {part.row_word}s ticked</p>}
                 </>
               ) : (
                 <>
@@ -469,7 +496,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
                   <p className="craft-pf-band"><strong>{section?.name || view.current_segment?.name || "No band for this row"}</strong></p>
                   {part.quarter > 0 && <p className="craft-quarter">{["", "¼", "½", "¾"][part.quarter]} of this {part.row_word} done</p>}
                   {measure && (lineText || sideNow) && <p className="craft-pf-line">{[lineText, sideNow].filter(Boolean).join(" · ")}</p>}
-                  <p className="craft-pf-now">{(measure && facts?.line?.words) || nowRow?.words || nowRow?.text || part.row_label}</p>
+                  <p className="craft-pf-now">{(measure && (dueShapingWords(facts) || facts?.line?.words)) || nowRow?.words || nowRow?.text || part.row_label}</p>
                   {shapingNow && <p className="craft-pf-shaping">{shapingNow}</p>}
                   {measure && measureText !== null && (
                     <div className="craft-cue" role="group" aria-label="Measuring step">
@@ -510,6 +537,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
           )}
           {/* Duo layout: the timer + Row done bar and the links under it are one foot; in two columns it is pinned at the bottom
               of the left column (craft.css). In one column the wrapper has no box (display: contents), so nothing moves. */}
+          {room > 0 && <div className="craft-toast-room" style={{ height: room }} aria-hidden="true" />}
           <div className="craft-foot" ref={footRef}>
             <div className="craft-s2">
               {saved && (
@@ -526,7 +554,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
                 </div>
               )}
               {reachToast && (
-                <div className="craft-toast craft-reach-toast" role="status">
+                <div className="craft-toast craft-reach-toast" role="status" ref={reachToastRef}>
                   <span>{reachToast.text}</span>
                   <button type="button" onClick={undoReach} aria-label={reachToast.kind === "raise" ? `Undo added ${word}s` : reachToast.kind === "switch-back" ? "Undo Switch back" : "Undo Mark reached"}>{reachToast.kind === "raise" ? "Undo…" : "Undo"}</button>
                 </div>
@@ -610,7 +638,7 @@ export function CraftScreen({ view: initial }: { view: Screen }) {
             ? <li key={entry.id} className="craft-next-row" data-section-start={nextStarts.has(entry.id) ? "" : undefined}>{nextStarts.has(entry.id) && <b className="craft-then-sec">{entry.section}</b>}<span>{entry.word ?? part?.row_word} {entry.n ?? entry.row}</span><p>{entry.words || entry.text}</p></li>
             : <li key={`check-${entry.check.id}`} className="craft-next-check">{checkBeforeText(entry.check)} {entry.check.text}</li>)}</ol> : <p>No unticked rows.</p>}</section>
           <section><h2>Recent sittings</h2>{view.recent_sittings.length > 0 && <p className="craft-meta craft-wholepiece">Whole-piece history: rows here count from the piece&apos;s first row, not from each section.</p>}{view.recent_sittings.length ? <ol className="craft-sittings">{view.recent_sittings.map((sitting) => <li key={sitting.id}><div><time dateTime={sitting.date}>{sitting.date}</time><strong>{sitting.minutes} min</strong></div><p>{sittingRowsText(sitting)}</p>{sitting.note && <p>{sitting.note}</p>}{sitting.excluded_from_stats && <p className="craft-meta">{sitting.exclude_reason ? `Left out of speed: ${sitting.exclude_reason}` : "Excluded from pace stats"}</p>}</li>)}</ol> : <p>No sittings logged yet.</p>}</section>
-          {view.notes.length > 0 && <section><h2>Notes</h2><p className="craft-meta craft-wholepiece">Whole-piece history: a note&apos;s row counts from the piece&apos;s first row, not from its section.</p><ul className="craft-notes">{view.notes.map((note) => <li key={note.id}><small>{note.row ? `${view.parts.find((p) => p.id === note.part_id)?.part_row_word === "round" ? "Round" : "Row"} ${note.row}` : movedNoteLabel(note, view)} · {note.created_at.slice(0, 10)}</small><p>{note.text}</p>
+          {view.notes.length > 0 && <section><h2>Notes</h2><p className="craft-meta craft-wholepiece">Whole-piece history: a note&apos;s row counts from the piece&apos;s first row, not from its section.</p><ul className="craft-notes">{view.notes.map((note) => <li key={note.id}><small>{"section" in note && note.section ? movedNoteLabel(note, view) : note.row ? `${view.parts.find((p) => p.id === note.part_id)?.part_row_word === "round" ? "Round" : "Row"} ${note.row}` : movedNoteLabel(note, view)} · {note.created_at.slice(0, 10)}</small><p>{note.text}</p>
             <button type="button" aria-label={`Delete note: ${note.text.slice(0, 40)}`} onClick={() => { void act("note", "notes", { id: note.id }, undefined, undefined, "DELETE"); }}>Delete</button></li>)}</ul></section>}
         </aside>
       </div>

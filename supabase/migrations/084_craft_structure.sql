@@ -1112,13 +1112,17 @@ BEGIN
   -- Fix round 1 (Fable P2-2): Undo rows…, the toast's Undo and the old part-wide Fix count never untick a round of a
   -- reached measured section (074 would untick every ticked row from p_to_row up to the current row). Refused whole,
   -- under the piece's lock; its Undo Mark reached opens the section again first.
+  -- Polish round 2 (Codex P3): the same floor as the sheet's (the view's undo_floor): nothing at or below a reached
+  -- section's last number is undone either, whatever that section's count, so a section reached at 0 (no ticked row of
+  -- its own) no longer lets a direct request untick an earlier listed section's rounds beneath it.
   IF p_mode IN ('undo', 'undo_one', 'fix') AND p_part_id IS NOT NULL AND p_to_row IS NOT NULL THEN
     v_part := craft_part_lock(p_user_id, p_part_id);
     v_cur := craft_current_row(p_user_id, p_part_id, v_part.total_rows);
     SELECT s.name INTO v_name FROM craft_segments s
       WHERE s.part_id = p_part_id AND s.user_id = p_user_id AND s.kind = 'measured' AND s.reached_at IS NOT NULL
-        AND EXISTS (SELECT 1 FROM task_checklist_items i WHERE i.craft_part_id = p_part_id AND i.user_id = p_user_id AND i.is_done
-                    AND i.craft_row BETWEEN s.from_row AND s.to_row AND i.craft_row >= p_to_row AND i.craft_row < v_cur)
+        AND ((s.to_row >= p_to_row AND s.to_row < v_cur)
+             OR EXISTS (SELECT 1 FROM task_checklist_items i WHERE i.craft_part_id = p_part_id AND i.user_id = p_user_id AND i.is_done
+                        AND i.craft_row BETWEEN s.from_row AND s.to_row AND i.craft_row >= p_to_row AND i.craft_row < v_cur))
       ORDER BY s.from_row DESC LIMIT 1;
     IF FOUND THEN
       RETURN jsonb_build_object('status', 'refused', 'reason', 'reached', 'part_id', p_part_id, 'current_row', v_cur, 'section_name', v_name,
@@ -1942,7 +1946,7 @@ BEGIN
     v_word := CASE WHEN COALESCE(v_seg.row_word, v_part.row_word) = 'round' THEN 'Round' ELSE 'Row' END;
     RETURN jsonb_build_object('status', 'refused', 'reason', 'in_sitting', 'part_id', p_part_id, 'segment_id', p_segment_id,
       'message', 'Not marked: ' || v_seg.name || ' ' || v_word || ' ' || v_in_sitting || ' isn''t ticked but is in a saved sitting. '
-        || 'Tick it with ' || v_word || ' done, or take it out of that sitting, then Mark reached. Nothing was changed.');
+        || 'Use Fix count to tick it again, or Ripped back to take it out of that sitting, then Mark reached. Nothing was changed.');
   END IF;
   SELECT COALESCE(jsonb_agg(to_jsonb(i) ORDER BY i.craft_row), '[]'::jsonb), COALESCE(array_agg(i.id), '{}') INTO v_removed, v_removed_ids
     FROM task_checklist_items i

@@ -85,7 +85,7 @@ export function rowsText(word: RowWord, rows: number[]): string {
 }
 
 /** The numbers the counter shows for a part's rows, by craft_row (the view's row_numbers): the same number as Now. */
-export type RowNames = Readonly<Record<number, { n: number; of?: number; section: string }>>;
+export type RowNames = Readonly<Record<number, { n: number; of?: number; section: string; /** The row's own section's word (a sock's heel is rows, its leg rounds); absent = the caller's word. */ word?: RowWord }>>;
 
 /**
  * A part with one section (a plain blanket or scarf) has nothing to tell apart: its rows are "row 63", as before, not
@@ -108,15 +108,16 @@ export function namedRowsText(word: RowWord, rows: readonly number[], names?: Ro
   const sorted = [...new Set(rows)].sort((a, b) => a - b);
   if (!names) return sorted.length ? runsListText(word, sorted) : `no ${word}s`;
   if (!sorted.length) return `no ${word}s`;
-  const groups: { section: string; ns: number[] }[] = [];
+  const groups: { section: string; word: RowWord; ns: number[] }[] = [];
   const loose: number[] = [];
   for (const row of sorted) {
     const name = names[row];
     if (!name) { loose.push(row); continue; }
     const last = groups.at(-1);
-    if (last && last.section === name.section) last.ns.push(name.n); else groups.push({ section: name.section, ns: [name.n] });
+    // Polish round 2 (Fable P3-C): each row is named by its own section's word, so a sock's leg and heel never share one.
+    if (last && last.section === name.section && last.word === (name.word ?? word)) last.ns.push(name.n); else groups.push({ section: name.section, word: name.word ?? word, ns: [name.n] });
   }
-  const pieces = groups.map((group) => `${sectionPrefix(names, group.section, " ")}${runsListText(word, group.ns)}`);
+  const pieces = groups.map((group) => `${sectionPrefix(names, group.section, " ")}${runsListText(group.word, group.ns)}`);
   if (loose.length) pieces.push(runsListText(word, loose));
   return pieces.length === 1 ? pieces[0] : `${pieces.slice(0, -1).join(", ")} and ${pieces.at(-1)}`;
 }
@@ -134,12 +135,32 @@ export function runsListText(word: RowWord, numbers: number[]): string {
 /** One row as a label in a list or picker: "Hand · Round 15" (the same name and number the Now card shows). */
 export function namedPlaceText(word: RowWord, row: number, names?: RowNames | null): string {
   const name = names?.[row];
-  return name ? `${sectionPrefix(names as RowNames, name.section, " · ")}${wordTitle(word)} ${name.n}` : `${wordTitle(word)} ${row}`;
+  return name ? `${sectionPrefix(names as RowNames, name.section, " · ")}${wordTitle(name.word ?? word)} ${name.n}` : `${wordTitle(word)} ${row}`;
 }
+/**
+ * Polish round 2 (Astra): a long section name ("Decreases, repeats 28 to 37, worked over …") is said once in a list, then the
+ * rows are just "Round 7". A name longer than this is shortened that way; shorter names read as they always did.
+ */
+export const LONG_SECTION_NAME = 28;
+export const isLongSection = (section: string | null | undefined) => (section?.length ?? 0) > LONG_SECTION_NAME;
+/** The same names with one section's name left out of them (its rows read "Round 7", not "Decreases… · Round 7"). */
+export function stripSection(names: RowNames, section: string): RowNames {
+  return Object.fromEntries(Object.entries(names).map(([row, name]) => [row, name.section === section ? { ...name, section: "" } : name])) as RowNames;
+}
+/** namedRowsText, but rows that all sit in one long-named section drop its name (a heading or an earlier sentence has said it). */
+export function namedRowsShort(word: RowWord, rows: readonly number[], names?: RowNames | null): string {
+  const sections = new Set(rows.map((row) => names?.[row]?.section));
+  const only = sections.size === 1 ? [...sections][0] : undefined;
+  return names && only && isLongSection(only) ? namedRowsText(word, rows, stripSection(names, only)) : namedRowsText(word, rows, names);
+}
+/** namedPlaceText, but a long section's name is left out ("Round 7"; the list's heading or group label carries the name). */
+export const namedPlaceShort = (word: RowWord, row: number, names?: RowNames | null): string =>
+  isLongSection(names?.[row]?.section) ? `${wordTitle(names![row].word ?? word)} ${names![row].n}` : namedPlaceText(word, row, names);
+
 /** One row, by name: "Hand round 15" (the same number Now shows). */
 export function namedRowText(word: RowWord, row: number, names?: RowNames | null): string {
   const name = names?.[row];
-  return name ? `${sectionPrefix(names as RowNames, name.section, " ")}${word} ${name.n}` : `${word} ${row}`;
+  return name ? `${sectionPrefix(names as RowNames, name.section, " ")}${name.word ?? word} ${name.n}` : `${word} ${row}`;
 }
 
 

@@ -232,6 +232,12 @@ async function counterChanges(client: SupabaseClient<Database>, userId: string, 
   }
   const length = (value: unknown) => (Array.isArray(value) ? value.length : 0);
   const obj = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null);
+  // Polish round 2 (Fable P3-D): the numbers of the rounds a Mark reached took out (kept whole in its change), so a note on one
+  // can read under its section while the section is reached.
+  const removedRows = (list: unknown): number[] => (Array.isArray(list) ? list.flatMap((entry) => {
+    const n = Number((entry as { craft_row?: unknown } | null)?.craft_row);
+    return Number.isInteger(n) ? [n] : [];
+  }) : []);
   return (data ?? []).flatMap((row): CraftCounterChange[] => {
     const kind = UNDOABLE_KINDS.find((entry) => entry === row.kind);
     if (!kind) return [];
@@ -243,6 +249,7 @@ async function counterChanges(client: SupabaseClient<Database>, userId: string, 
       id: String(row.id), kind, part_id: (row.part_id as string | null) ?? null, section_name: (row.section_name as string | null) ?? null,
       section_key: (row.section_key as string | null) ?? null, created_at: String(row.created_at),
       count, check_text: check ? String(check.text ?? "") || null : null,
+      ...(kind === "mark_reached" ? { removed_rows: removedRows(details?.removed_rows) } : kind === "reached" ? { removed_rows: removedRows(row.removed_rows) } : {}),
       first_number: kind === "numbers" ? Number(numbers?.start_number ?? 0) || null : null,
       last_number: kind === "numbers" ? Number(numbers?.last_number ?? 0) || null : null,
     }];

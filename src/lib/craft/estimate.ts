@@ -35,6 +35,9 @@ export interface CraftEstimateInput {
   rows: EstimateRow[];
   /** The stored active part (the screen's part while it is unfinished). */
   active_part_id: string | null;
+  /** 084 (rule 8b, polish round 2): the pieces with a measured section still open. Rows left there are a floor ("at least 1
+   * round left"), because the section is open until Mark reached, so their counts read "at least". */
+  open_part_ids?: readonly string[];
 }
 
 export type EstimateChipKind = "early" | "behind_so_far" | "ok" | "behind" | "none" | "done";
@@ -148,6 +151,8 @@ export function rowsWithin(costs: number[], budget: number): number {
 
 export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
   const { pace, parts } = input;
+  const openParts = new Set(input.open_part_ids ?? []);
+  const anyOpen = openParts.size > 0;
   const today = pace.today;
   const forecast = computeForecast(pace);
   const target = forecast.target_date;
@@ -240,6 +245,8 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
   const nowRows = ordered((row) => row.is_done, costWith(forecast, (_id, done) => done), true);
   const morningRows = ordered((row) => row.is_done && !doneTodayIds.has(row.item_id), costWith(morning, (id, done) => done && !doneTodayIds.has(id)), false);
   const rowsLeft = nowRows.length;
+  // Rule 8b: with a measured section open, the rows left are a floor, so the count reads "at least" (at the start of a sentence, "At least").
+  const atLeast = anyOpen ? "At least " : "";
   const anchorPart = nowRows[0]?.part ?? morningRows[0]?.part ?? partById.get(input.active_part_id ?? "") ?? sortedParts[0];
   const rowWord: "row" | "round" = anchorPart?.row_word === "round" ? "round" : "row";
   const rowsWord = (n: number) => (n === 1 ? rowWord : `${rowWord}s`);
@@ -344,9 +351,9 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
   if (rows.length === 0) line = "No rows on the craft screen yet.";
   else if (allDone) line = `Every ${rowWord} is ticked.`;
   else if (rowsLeft === 0) line = `Every ${rowWord} is ticked; ${finishingLeft ?? "some work is left"}${pastDue ? `, ${plural(daysBetween(target as string, today), "day")} past` : dueToday ? ", due today" : ""}.`;
-  else if (pastDue) line = `${plural(rowsLeft, rowWord)} left, ${plural(daysBetween(target as string, today), "day")} past`;
+  else if (pastDue) line = `${atLeast}${plural(rowsLeft, rowWord)} left, ${plural(daysBetween(target as string, today), "day")} past`;
   else if (!target) line = finishWords ?? (span.days > 0 && rowsInSpan > 0 ? `${whole(rowsPerDay)} ${rowsWord(Math.round(rowsPerDay))} a day so far. No due date.` : "No due date, so no daily target.");
-  else if (dueToday) line = `${plural(rowsLeft, rowWord)} left, due today`;
+  else if (dueToday) line = `${atLeast}${plural(rowsLeft, rowWord)} left, due today`;
   else if (reached && todayTarget) line = `${todayTarget.rows} needed today (set this morning), done.${finishWords ? ` ${finishWords}` : ""}`;
   else if (morningMode === "unequal" && todayTarget) line = `${plural(rowsToGo, rowWord)} to go, about ${whole(minutesToGo ?? 0)} min at ${measured ? "your" : "plan"} speed`;
   else if (todayTarget) line = `${todayTarget.rows} ${rowsWord(todayTarget.rows)} a day to finish by ${wd(target)}`;
@@ -373,7 +380,7 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
     sub: target ? `finishing, ${pastDue ? "due" : "by"} ${wd(target)}` : "finishing, no due date",
   };
   else if (!target) neededTile = { label: "Needed", value: "—", unit: "", sub: "no due date" };
-  else if (pastDue) neededTile = { label: "Needed", value: whole(rowsLeft), unit: `${rowsWord(rowsLeft)} left`, sub: `due ${wd(target)}` };
+  else if (pastDue) neededTile = { label: "Needed", value: whole(rowsLeft), unit: `${rowsWord(rowsLeft)} left${anyOpen ? ", at least" : ""}`, sub: `due ${wd(target)}` };
   else if (mode === "unequal" && todayTarget) neededTile = { label: "Needed today", value: whole(todayTarget.rows), unit: rowsWord(todayTarget.rows), sub: [targetRowText, "set this morning"].filter(Boolean).join(", ") };
   else neededTile = {
     label: "Needed", value: rowsNeededPerDay === null ? "—" : whole(rowsNeededPerDay), unit: `${rowsWord(rowsNeededPerDay ?? 2)} a day`,
@@ -400,7 +407,7 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
   const planNeed = forecast.plan_cadence_minutes_per_day;
   const planText = planNeed !== null && needed !== null && Math.round(planNeed) !== Math.round(needed) ? ` At plan speed it would need ${whole(planNeed)}.` : "";
   let warn: CraftEstimate["sheet"]["warn"] = null;
-  if (!allDone && pastDue) warn = { strong: `The due date, ${wd(target as string)}, has passed.`, rest: ` ${plural(rowsLeft, rowWord)} left.` };
+  if (!allDone && pastDue) warn = { strong: `The due date, ${wd(target as string)}, has passed.`, rest: ` ${atLeast}${plural(rowsLeft, rowWord)} left.` };
   else if (!allDone && chip.kind === "behind_so_far" && needed !== null) {
     warn = { strong: `Needs ${whole(needed)} min a day${measured ? " at your speed" : ""}. Your longest day is ${whole(forecast.longest_day_minutes)}.`, rest: planText };
   } else if (!allDone && chip.kind === "behind" && priced && needed !== null) {
@@ -497,7 +504,7 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
     finishingMinutes > 0 ? `Plus about ${whole(finishingMinutes)} min of finishing.` : null,
     target ? `Due ${wd(target)}.` : "No due date.",
   ].filter(Boolean).join(" ");
-  facts.push({ key: "left", label: "Left", strong: `${whole(rowsLeft)} ${rowsWord(rowsLeft)}${partsLeft > 1 ? ` in ${partsLeft} parts` : ""}`, small: leftSmall });
+  facts.push({ key: "left", label: "Left", strong: `${atLeast}${whole(rowsLeft)} ${rowsWord(rowsLeft)}${partsLeft > 1 ? ` in ${partsLeft} parts` : ""}`, small: leftSmall });
 
   // ── Parts: rows left; with two or more parts, a "finish by" date each (today + the walk at the needed pace) ──
   const finishBy = new Map<string, string>();
@@ -515,9 +522,10 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
     const left = nowRows.filter((entry) => entry.part.id === part.id).length;
     const by = left > 0 && partsLeft >= 2 ? finishBy.get(part.id) ?? null : null;
     const word = part.row_word === "round" ? "round" : "row";
+    const floor = openParts.has(part.id) ? "At least " : "";
     const text = left === 0 ? `All ${word}s ticked`
-      : by && target ? `${plural(left, word)} left · finish by ${by >= target ? md(target) : `about ${md(by)}`}`
-        : `${plural(left, word)} left${target && partsLeft < 2 ? ` · due ${wd(target)}` : ""}`;
+      : by && target ? `${floor}${plural(left, word)} left · finish by ${by >= target ? md(target) : `about ${md(by)}`}`
+        : `${floor}${plural(left, word)} left${target && partsLeft < 2 ? ` · due ${wd(target)}` : ""}`;
     return { part_id: part.id, rows_left: left, finish_by: by, text };
   });
 

@@ -154,7 +154,7 @@ await test("The line in the repeat and the next shaping show only when the secti
   assert.equal(M.lineInRepeatText({ ...facts, repeat_rows: 1 }, "row"), null);
   assert.equal(M.sideText("ws"), "Wrong side");
   assert.equal(M.shapingText(facts, "round"), "Next decrease on round 32 (in 5) · Decrease 4 of 10 · 54 stitches");
-  assert.equal(M.shapingText({ ...facts, shaping: { ...facts.shaping, current: true } }, "round"), "Decrease round · Decrease 4 of 10 · 54 stitches");
+  assert.equal(M.shapingText({ ...facts, shaping: { ...facts.shaping, current: true } }, "round"), "Round 32 · Decrease round · Decrease 4 of 10 · 54 → 52 stitches");
   assert.equal(M.shapingText({ ...facts, shaping: null }, "round"), null);
   // On the screen: a 2-round repeat on its 2nd round, flat, shaping.
   const input = converted({ handTicked: 15, repeatRows: 2 });
@@ -260,6 +260,161 @@ await test("CSS: the new pieces are in craft-clay.css with Clay's tokens only; c
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i);
   assert.deepEqual([...new Set([...css.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)].map((m) => m[1]).filter((t) => !/^--(clay|font)-/.test(t)))], []);
   assert.equal(src("src/components/craft/craft.css").includes("craft-pf-measured"), false);
+});
+
+
+// ── Polish round 2 (S1R2) ───────────────────────────────────────────────────────────────────────────────────────
+/** The sleeve of rule 1b's table (60 sts, decrease rounds 8 16 24 32 40 48 then 54 60 66 72, −2 each) after `done` rounds, as craft_sections reads it. */
+function sleeveFacts(done) {
+  const rounds = [8, 16, 24, 32, 40, 48, 54, 60, 66, 72];
+  const before = rounds.filter((r) => r <= done).length, next = rounds.find((r) => r > done) ?? null;
+  const facts = { segment_id: "sl", section_key: "s:sl", name: "Sleeve", kind: "measured", open: true, row_word: "round", repeat_rows: 1, row_in_repeat: 1, repeats: done, done,
+    line: { line: 1, of: 1, words: "Knit around", stitch_type: null, stitch_change: 0 }, side: null, stitches: 60 - 2 * before, start_stitches: 60,
+    shaping: { done: before, total: 10, remaining: 10 - before, next_round: next, next_in: next === null ? null : next - done, next_number: next === null ? null : before + 1, current: next === done + 1,
+      next_words: next === null ? null : "k1, k2tog, knit to last 3, ssk, k1", next_change: next === null ? null : -2, final_stitches: 40 },
+    measure: { text: "sleeve 18 in from the cuff", amount: 18, unit: "in", estimate: 72, so_far: null }, reached_at: null, reached_count: null, past_estimate: done >= 72, match: null,
+    current: true, sort_order: 1, from_row: 5, to_row: 124, numbering: "counted", flat: false, side_start: null, rows: done };
+  return facts;
+}
+function sleeveView(done) {
+  const facts = sleeveFacts(done);
+  const items = [];
+  for (let r = 1; r <= 4; r++) items.push({ id: `c${r}`, craft_part_id: "sl", craft_row: r, task_id: "cuff", text: `Rnd ${r} · k2, p2`, is_done: true, completed_at: "2026-12-10T23:00:00Z", units: 60 });
+  for (let n = 1; n <= done; n++) items.push({ id: `s${n}`, craft_part_id: "sl", craft_row: 4 + n, task_id: "sleeve", text: `Rnd ${n} · knit`, is_done: true, completed_at: "2026-12-10T23:00:00Z", units: 60 });
+  const seg = (id, name, from_row, to_row, sort_order, extra = {}) => ({ id, part_id: "sl", task_id: id, name, from_row, to_row, sort_order, close_check: false, kind: "fixed", ...extra });
+  return buildCraftView({
+    project: { id: "project", name: "Fake Sleeve" }, craft_project: { craft: "knit", gear: null, active_part_id: "sl" },
+    parts: [{ id: "sl", name: "Fake Sleeve", total_rows: 124, row_word: "round", sort_order: 0, quarters: false, quarter: 0, quarter_row: null, ridges: false, stitch_count: 60, row_numbering: "straight" }],
+    items, segments: [seg("cuff", "Cuff", 1, 4, 0), seg("sl", "Sleeve", 5, 124, 1, { kind: "measured", estimate_repeats: 72, repeat_rows: 1, measure_text: "sleeve 18 in from the cuff" })],
+    plain_items: [{ id: "check", task_id: "sleeve", text: "Check: sleeve 18 in from the cuff?", is_done: false, sort_order: 100 }],
+    task_titles: [{ id: "cuff", title: "Fake Sleeve · Cuff" }, { id: "sleeve", title: "Fake Sleeve · Sleeve" }],
+    sections: { part_id: "sl", open: true, position: { part_id: "sl", current_row: 5 + done, section_key: "s:sl", done, kind: "measured", virtual: true }, sections: [facts] },
+    sessions: [], session_items: [], sitting_details: [], timer: null, server_now: "2026-12-19T18:00:00Z",
+  });
+}
+
+await test("S1R2 8 (Astra) the sleeve's table on the card: 0, 27, 31 (decrease due: Round 32, its instruction, 54 → 52), 32 (ordinary again, next decrease on round 40), 72 and 75; the stitch count shows once", () => {
+  const count = (words, re) => (words.match(re) ?? []).length;
+  const at = (done) => text(render(sleeveView(done)));
+  let w = at(0);
+  assert.match(w, /Repeats completed 0/);
+  assert.match(w, /Knit around/);
+  assert.match(w, /Next decrease on round 8 \(in 8\) · Decrease 1 of 10 · 60 stitches/);
+  assert.equal(count(w, /\bstitches\b/g), 1, "0 done: one count");
+  w = at(27);
+  assert.match(w, /Knit around/);
+  assert.match(w, /Next decrease on round 32 \(in 5\) · Decrease 4 of 10 · 54 stitches/);
+  assert.equal(count(w, /\bstitches\b/g), 1, "27 done: 54 once, never the part's 60 above it");
+  w = at(31);
+  assert.match(w, /Round 32 · Decrease round · Decrease 4 of 10 · 54 → 52 stitches/);
+  assert.match(w, /k1, k2tog, knit to last 3, ssk, k1/);
+  assert.doesNotMatch(w, /Knit around/, "the ordinary line is not shown on a decrease round");
+  assert.equal(count(w, /\bstitches\b/g), 1, "31 done: one count");
+  w = at(32);
+  assert.match(w, /Knit around/);
+  assert.doesNotMatch(w, /k1, k2tog/);
+  assert.match(w, /Next decrease on round 40 \(in 8\) · Decrease 5 of 10 · 52 stitches/);
+  assert.equal(count(w, /\bstitches\b/g), 1);
+  w = at(72);
+  assert.match(w, /Shaping done · 10 of 10 · 40 stitches/);
+  assert.match(w, /Measure 18 in/);
+  assert.match(w, /Knit around/);
+  assert.equal(count(w, /\bstitches\b/g), 1);
+  w = at(75);
+  assert.match(w, /Repeats completed 75/);
+  assert.match(w, /Measure 18 in/);
+  assert.match(w, /Mark reached/);
+  // The words alone.
+  const f31 = sleeveFacts(31);
+  assert.equal(M.shapingText(f31, "round"), "Round 32 · Decrease round · Decrease 4 of 10 · 54 → 52 stitches");
+});
+
+await test("S1R2 2 (Astra must-fix) a one-section piece reached at 0 stays: finished, never hidden, and ⋯ has Undo Mark reached…", () => {
+  const input = {
+    project: { id: "project", name: "Fake Cowl" }, craft_project: { craft: "knit", gear: null, active_part_id: "c1" },
+    parts: [{ id: "c1", name: "Cowl", total_rows: 8, row_word: "round", sort_order: 0, quarters: false, quarter: 0, quarter_row: null, ridges: false, stitch_count: 64, row_numbering: "straight" }],
+    items: [], segments: [{ id: "body", part_id: "c1", task_id: "body", name: "Body", from_row: 1, to_row: 8, sort_order: 0, close_check: false, kind: "measured",
+      reached_at: "2026-12-19T17:00:00Z", reached_count: 0, estimate_repeats: 8, repeat_rows: 1, measure_text: "cowl 8 in" }],
+    plain_items: [{ id: "check", task_id: "body", text: "Check: cowl 8 in?", is_done: true, sort_order: 100 }], task_titles: [{ id: "body", title: "Cowl · Body" }],
+    counter_changes: [{ id: "chg", kind: "mark_reached", part_id: "c1", section_name: "Body", section_key: "s:body", created_at: "2026-12-19T17:00:00Z", count: 0, check_text: "Check: cowl 8 in?" }],
+    sessions: [], session_items: [], sitting_details: [], timer: null, server_now: "2026-12-19T18:00:00Z",
+  };
+  const v = buildCraftView(input);
+  assert.equal(v.parts.length, 1, "the sole piece stays");
+  assert.equal(v.hidden_parts, 0);
+  assert.equal(v.active_part.finished, true);
+  assert.equal(v.counter_undo.mark_reached?.id, "chg");
+  const html = render(v);
+  assert.doesNotMatch(text(html), /No parts yet|so it is hidden/);
+  assert.match(text(html), /Finished/);
+  assert.doesNotMatch(text(html), /All rows ticked · 0 of 0/, "no '0 of 0 rounds ticked' line for a piece with nothing saved");
+  assert.match(html, /class="craft-menu-item"[^>]*>Undo Mark reached…<\/button>/);
+  // A piece with no rows and nothing reached or open is still hidden (S4's hidden empty piece).
+  const empty = buildCraftView({ ...input, segments: [{ ...input.segments[0], kind: "fixed", reached_at: null }], counter_changes: [] });
+  assert.equal(empty.parts.length, 0);
+  assert.equal(empty.hidden_parts, 1);
+});
+
+await test("S1R2 3 (Fable P3-C) each row in Undo rows… and Ripped back uses its own section's word (a sock's leg is rounds, its heel rows)", () => {
+  const v = buildCraftView(sockInput());
+  assert.equal(v.active_part.row_word, "row");
+  const undo = text(renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view: v, part: v.active_part, send: async () => ({ ok: true }) })));
+  assert.match(undo, /Leg · Round 4/);
+  assert.match(undo, /Heel flap · Row 1/);
+  assert.doesNotMatch(undo, /Leg · Row \d/);
+  assert.match(undo, /unticks Leg rounds 3–4 and Heel flap row 1/);
+  const rip = text(renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view: v, part: v.active_part, send: async () => ({ ok: true }), initialMode: "rip", initialTo: 4 })));
+  assert.match(rip, /Unticks Leg round 4 and Heel flap row 1\b/);
+  assert.match(rip, /Leg · Round 4 next\./);
+});
+/** A sock in rounds with a flat heel flap in rows: Leg 1–4 (rounds, ticked), Heel flap 5–8 (rows, 1 ticked), Foot 9–11 (rounds). */
+function sockInput() {
+  const items = [];
+  const add = (r, task, text, done) => items.push({ id: `r${r}`, craft_part_id: "sk", craft_row: r, task_id: task, text, is_done: done, completed_at: done ? "2026-12-10T23:00:00Z" : null, units: 64 });
+  for (let r = 1; r <= 4; r++) add(r, "leg", `Rnd ${r} · k2, p2`, true);
+  for (let r = 5; r <= 8; r++) add(r, "heel", `Row ${r - 4} · sl1, knit to end`, r === 5);
+  for (let r = 9; r <= 11; r++) add(r, "foot", `Rnd ${r - 8} · knit`, false);
+  const seg = (id, name, from_row, to_row, sort_order, extra = {}) => ({ id, part_id: "sk", task_id: id, name, from_row, to_row, sort_order, close_check: false, kind: "fixed", ...extra });
+  return {
+    project: { id: "project", name: "Fake Sock" }, craft_project: { craft: "knit", gear: null, active_part_id: "sk" },
+    parts: [{ id: "sk", name: "Fake Sock", total_rows: 11, row_word: "round", sort_order: 0, quarters: false, quarter: 0, quarter_row: null, ridges: false, stitch_count: 64, row_numbering: "straight" }],
+    items, segments: [seg("leg", "Leg", 1, 4, 0), seg("heel", "Heel flap", 5, 8, 1, { row_word: "row", flat: true }), seg("foot", "Foot", 9, 11, 2)],
+    plain_items: [], task_titles: [{ id: "leg", title: "Sock · Leg" }, { id: "heel", title: "Sock · Heel flap" }, { id: "foot", title: "Sock · Foot" }],
+    sessions: [], session_items: [], sitting_details: [], timer: null, server_now: "2026-12-19T18:00:00Z",
+  };
+}
+
+const LONG = "Decreases, repeats 28 to 37, worked over the next forty rows, border kept";
+await test("S1R2 7 (Astra) a long section name is given once in Undo rows… and Ripped back; the choices say 'Round N' and Ripped back's selector keeps Round N visible", () => {
+  const input = converted({ handTicked: 15 });
+  input.segments = input.segments.map((segment) => (segment.id === "hand" ? { ...segment, name: LONG } : segment));
+  const v = buildCraftView(input);
+  const sheet = (props) => renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view: v, part: v.active_part, send: async () => ({ ok: true }), ...props }));
+  const undo = text(sheet({}));
+  assert.equal(undo.split(LONG).length - 1, 1, `the name once in Undo rows: ${undo.slice(0, 600)}`);
+  assert.match(undo, /Round 15/);
+  assert.match(undo, /unticks rounds? 1[45]/);
+  const ripHtml = sheet({ initialMode: "rip", initialTo: 41 });
+  const rip = text(ripHtml);
+  assert.equal(rip.split(LONG).length - 1, 1, "Ripped back: the summary names it once");
+  assert.equal(ripHtml.split(`<optgroup label="${LONG}">`).length - 1, 1, "and the selector's group label");
+  assert.match(ripHtml, /<optgroup label="Decreases[^"]*">\s*<option[^>]*>Round 1<\/option>/, "the selector's options are 'Round N' under the section's name");
+  assert.doesNotMatch(ripHtml, /<option[^>]*>Decreases/, "no option repeats the name");
+  assert.match(rip, new RegExp(`Unticks ${LONG} rounds 14–15\\b`));
+  assert.match(rip, /Round 14 next\./);
+  // A short name still reads as before.
+  const short = buildCraftView(converted({ handTicked: 15 }));
+  const shortUndo = text(renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view: short, part: short.active_part, send: async () => ({ ok: true }) })));
+  assert.match(shortUndo, /Hand · Round 15/);
+  assert.match(shortUndo, /unticks Hand rounds 14–15/);
+});
+
+await test("S1R2 10 (Astra) the Mark reached toast has its room reserved: a spacer the toast's height sits above the foot, and the Now card is scrolled clear of it", () => {
+  const s = src("src/components/craft/CraftScreen.tsx");
+  assert.match(s, /className="craft-toast-room"/);
+  assert.match(s, /ref=\{reachToastRef\}/);
+  assert.match(s, /reachRoom/);
+  assert.match(lastRule(clay(), ".craft-toast-room {"), /flex:\s*none/);
 });
 
 console.log(`\nCraft slice 1 app: ${passed} passed, ${failed} failed`);

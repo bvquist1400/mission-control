@@ -152,3 +152,11 @@
  * box's border: the name is the first line inside the box (a floated legend is laid out like any other child), so the
  * border runs above it whatever its length. */
 .craft-relabel-sec legend { float: left; width: 100%; padding: 0; overflow-wrap: anywhere; }
+
+/* ── Polish round 2 ─────────────────────────────────────────────────────────────────────────────────────────────────── */
+/* Item 7: a long section name is said once, as a heading over its rows in Undo rows…; each choice is then "Round 7". */
+.craft-choices-sec { flex-shrink: 0; margin: 0; padding: 8px 14px 4px; border-top: 1px solid var(--clay-outline); color: var(--clay-accent); font-size: 13px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+.craft-choices-sec + label { border-top: 0; }
+/* Item 10 (s1-j): room for the Mark reached toast, so the counter's instruction lines are never under it. The height is
+ * measured and set inline; the spacer sits just above the foot (in one column the page grows by it, in two the left column). */
+.craft-toast-room { flex: none; order: 2; pointer-events: none; }

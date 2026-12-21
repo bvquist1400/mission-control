@@ -970,5 +970,19 @@ function nextDays(day, n) {
   return out;
 }
 
+// ── Polish round 2 (Astra, rule 8b): with a measured section open, the rows left are a floor ─────────────────────────────
+etest("R2 at least: open_part_ids makes the Left fact, the parts line, the front line and the warning read 'At least N'; nothing open reads as before", () => {
+  const input = craft({ target: "2026-11-20", parts: [{ id: "p1", name: "Hand", rows: 4, stitches: () => 30, planSec: 9.95, word: "round" }, { id: "p2", name: "Top", rows: 3, stitches: () => 30, planSec: 9.95, word: "round" }], finishingMinutes: 0, done: { "p1:1": "2026-11-21T20:00:00.000Z", "p1:2": "2026-11-21T20:00:00.000Z", "p1:3": "2026-11-21T20:00:00.000Z" } });
+  const plain = est(input);
+  assert.equal(plain.sheet.facts.find((f) => f.key === "left").strong, "4 rounds in 2 parts");
+  assert.doesNotMatch(JSON.stringify(plain), /At least/);
+  const open = est({ ...input, open_part_ids: ["p1"] });
+  assert.equal(open.sheet.facts.find((f) => f.key === "left").strong, "At least 4 rounds in 2 parts");
+  assert.equal(open.parts.find((p) => p.part_id === "p1").text, "At least 1 round left");
+  assert.match(open.parts.find((p) => p.part_id === "p2").text, /^3 rounds left/, "a part with nothing open keeps its exact count");
+  assert.match(open.front.line, /^At least 4 rounds left, 2 days past$/);
+  assert.match(open.sheet.warn?.rest ?? "", /^ At least 4 rounds left\.$/);
+});
+
 console.log(`\n${passed} passed${failures.length ? `, ${failures.length} failed` : ""}`);
 if (failures.length) process.exit(1);

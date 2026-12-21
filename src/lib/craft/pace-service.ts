@@ -47,7 +47,8 @@ export async function getCraftPace(client: SupabaseClient<Database>, userId: str
         const segmentId = item.id.slice(OPEN_ROW_ID_PREFIX.length).split(":")[0];
         openRows.set(segmentId, (openRows.get(segmentId) ?? 0) + 1);
       }
-      const estimate = buildCraftEstimate({ pace: input, parts, rows, active_part_id: craft.active_part_id });
+      const openPartIds = [...new Set(rows.filter((row) => row.item_id.startsWith(OPEN_ROW_ID_PREFIX)).map((row) => row.part_id))];
+      const estimate = buildCraftEstimate({ pace: input, parts, rows, active_part_id: craft.active_part_id, open_part_ids: openPartIds });
       projects.push({ project_id: craft.project_id, name: project.name, estimate: openRows.size ? await untilItMeasures(client, userId, estimate, parts, rows, openRows) : estimate, error: null });
     } catch (failure) {
       console.error("Craft estimate failed for one project:", (failure as { code?: string } | null)?.code ?? "error");
