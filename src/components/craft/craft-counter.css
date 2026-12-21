@@ -208,6 +208,10 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
   .ck-meta { margin-top: 8px; }
   .ck-cue { min-height: 68px; padding-block: 10px; }
 }
+/* There, a long instruction takes its room from the number, so the stitches line stays clear of the cue. */
+@media (min-width: 600px) and (max-width: 1115px) and (min-height: 661px) and (max-height: 760px) {
+  .ck-counter:has(.ck-instruction[data-long]) .ck-number strong { font-size: 14vh; }
+}
 @media (min-width: 600px) and (max-height: 660px) {
   .ck-top { padding-block: 8px; }
   .ck-counter { padding-block: 12px; }
