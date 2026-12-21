@@ -142,5 +142,6 @@
 .craft-cue p { flex: 1 1 140px; }
 .craft-cue-btn { margin-left: auto; }
 /* Item 13 (Fable O3): a section name that wraps to two lines in Convert (and Check round labels) is never crossed by its
- * box's top border: the name sits on the card's own paper colour, so a one-line name looks exactly as before. */
-.craft-relabel-sec legend { max-width: 100%; background: var(--clay-paper); border-radius: 6px; overflow-wrap: anywhere; }
+ * box's border: the name is the first line inside the box (a floated legend is laid out like any other child), so the
+ * border runs above it whatever its length. */
+.craft-relabel-sec legend { float: left; width: 100%; padding: 0; overflow-wrap: anywhere; }

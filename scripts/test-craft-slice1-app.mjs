@@ -248,8 +248,8 @@ await test("S1R1 B12 a long section name in Undo rows… and Ripped back wraps i
   assert.match(lastRule(clay(), ".craft-choices label > span {"), /white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere/);
 });
 
-await test("S1R1 B13 Convert's two-line section name sits on the card's paper, so the box's top border never crosses it", () => {
-  assert.match(lastRule(clay(), ".craft-relabel-sec legend {"), /background:\s*var\(--clay-paper\)/);
+await test("S1R1 B13 Convert's two-line section name is the first line inside its box, so the box's border never crosses it", () => {
+  assert.match(lastRule(clay(), ".craft-relabel-sec legend {"), /float:\s*left;\s*width:\s*100%/);
 });
 
 await test("CSS: the new pieces are in craft-clay.css with Clay's tokens only; craft.css untouched", () => {
