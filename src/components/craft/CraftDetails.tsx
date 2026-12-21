@@ -55,7 +55,7 @@ export function CraftDetails({ view, busy, hidden, tab, on, closeRef, paneRef, .
         {TABS.map((entry) => <button key={entry.id} type="button" id={tabButtonId(entry.id)} aria-pressed={tab === entry.id} onClick={() => on.tab(entry.id)}><Icon name={entry.icon} />{entry.label}</button>)}
         <button type="button" className="ck-ico" onClick={on.close} aria-label="Back to counter" ref={closeRef}><Icon name="close" /></button>
       </nav>
-      <div className="ck-panel" data-tab="pattern" hidden={tab !== "pattern"}><PatternTab view={view} busy={busy} on={on} ravelry={tools.ravelryOpen} /></div>
+      <div className="ck-panel" data-tab="pattern" hidden={tab !== "pattern"}><PatternTab view={view} busy={busy} on={on} ravelry={tools.ravelryOpen} link={tools.ravelryLink} /></div>
       <div className="ck-panel" data-tab="notes" hidden={tab !== "notes"}><NotesTab view={view} busy={busy} onAdd={on.addNote} onDelete={on.deleteNote} /></div>
       <div className="ck-panel" data-tab="gear" hidden={tab !== "gear"}><CraftYarnTools view={view} on={on} {...tools} /></div>
     </aside>
@@ -63,11 +63,10 @@ export function CraftDetails({ view, busy, hidden, tab, on, closeRef, paneRef, .
 }
 
 // ── Pattern ──────────────────────────────────────────────────────────────────
-function PatternTab({ view, busy, on, ravelry }: Pick<DetailsProps, "view" | "busy" | "on"> & { ravelry: boolean }) {
+function PatternTab({ view, busy, on, ravelry, link }: Pick<DetailsProps, "view" | "busy" | "on"> & { ravelry: boolean; link: DetailsProps["ravelryLink"] }) {
   const part = view.active_part, model = patternModel(view);
   // A finished piece's last step ("Bind off") waits with the earlier steps while another piece is on the screen (then no cue shows it).
   const elsewhere = part && !part.finished ? view.after_last_checks : [];
-  const link = view.ravelry?.links.find((entry) => entry.part_id === part?.id) ?? view.ravelry?.links.find((entry) => entry.part_id === null);
   return (
     <>
       <CraftTextile name={view.project.name} />
