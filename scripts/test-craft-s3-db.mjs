@@ -445,7 +445,7 @@ try {
   });
 
   // ── Fix round 1 ───────────────────────────────────────────────────────────
-  await test("FR1 (Codex P3): parity with an earlier in-progress-only sitting: craft screen and API give the same EXACT speed (75 min over 390 st = 11.54 s/st), and dropping the in-progress links changes it (negative control)", async () => {
+  await test("FR1 (Codex P3): parity with an earlier in-progress-only sitting: craft screen and API give the same EXACT speed (20 + 36.7 min over 390 st = 8.72 s/st; row 63, still open, keeps its own 18.3 min out), and dropping the in-progress links changes it (negative control)", async () => {
     const opts = { now: new Date(), today: today() };
     const speedOf = async (projectId) => (await getProjectForecast(a.client, a.id, projectId, opts)).forecast.measured_speeds.find((m) => m.work_type === "waffle");
     const day = (n) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(Date.now() - n * 86_400_000));
@@ -468,8 +468,9 @@ try {
     const p2 = await logWorkSession(a.client, a.id, { task_id: t.tasks["Tree 2"], minutes: 55, rows: "61-62", idempotency_key: randomUUID() }, opts);
     await inProgress(p2.session.id, 63);
     assert.deepEqual([links(p1.session.id), links(p2.session.id)], ["Blanket:61~", "Blanket:61,Blanket:62,Blanket:63~"]);
-    // The engine reports s/st to 0.01: 4500 s / 390 st = 11.538… → 11.54.
-    const exact = { units: 195 * 2, minutes: 75, n_sessions: 2, seconds_per_unit: 11.54 };
+    // Craft slice 3, fix round 1: evening 2's 55 min split over its three rows of 195 stitches; row 63's share waits until it is
+    // finished. 20 + 55 × 2/3 = 56.7 min; 3400 s / 390 st = 8.717… → 8.72.
+    const exact = { units: 195 * 2, minutes: 56.7, n_sessions: 2, seconds_per_unit: 8.72 };
     for (const [label, id] of [["craft screen", s.projectId], ["API", t.projectId]]) {
       const m = await speedOf(id);
       assert.deepEqual({ units: m.units, minutes: m.minutes, n_sessions: m.n_sessions, seconds_per_unit: m.seconds_per_unit }, exact, label);
