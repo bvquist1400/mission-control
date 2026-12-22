@@ -38,6 +38,7 @@ import {
   reanchorInstant,
   reanchorSession,
   resolveSessionTiming,
+  startForMinutes,
 } from "@/lib/work-sessions/parse";
 import { ID_CHUNK, chunks, pagedSelect } from "@/lib/supabase/batch";
 import type { WorkSession } from "@/types/database";
@@ -1056,6 +1057,40 @@ export async function updateWorkSession(
     p_item_ids: itemIds,
   });
   if (error) throw rpcError(error);
+  const session = await readSession(supabase, userId, id);
+  const forecast = await getProjectForecast(supabase, userId, session.project_id, { now: options.now });
+  return { session, forecast_line: forecast.line };
+}
+
+/**
+ * Adjust time on a saved sitting (Craft): `minutes` is the new time, `expected_minutes` what the screen showed. Only the
+ * minutes change, and the start when they need the room (startForMinutes): the day, the end, the rows and being left
+ * out of speed all stay. One conditional update, so a sitting changed since is never overwritten: 409 `changed_since`
+ * with the sitting as it is. Already at `minutes` (the same call sent again) is a success that changes nothing.
+ */
+export async function adjustSessionMinutes(supabase: SupabaseClient, userId: string, id: string, rawBody: unknown, options: { now?: Date } = {}): Promise<{ session: WorkSessionView; forecast_line: string }> {
+  requireUuid(id, "id");
+  const body = asRecord(rawBody);
+  const unknownKeys = Object.keys(body).filter((key) => key !== "minutes" && key !== "expected_minutes");
+  if (unknownKeys.length > 0) bad(`Unknown fields with expected_minutes: ${unknownKeys.join(", ")}`, { allowed: ["minutes", "expected_minutes"] });
+  for (const key of ["minutes", "expected_minutes"]) {
+    const value = body[key];
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 1440) bad(`${key} must be a whole number from 1 to 1440`);
+  }
+  const minutes = body.minutes as number, expected = body.expected_minutes as number;
+  for (let tries = 0; ; tries++) {
+    const current = await readSession(supabase, userId, id);
+    if (current.minutes === minutes) break;
+    // Changed since; or its other fields keep changing under this call.
+    if (current.minutes !== expected || tries === 3) {
+      throw new WorkSessionServiceError(409, "Not saved: this sitting changed since. Nothing was changed.", { reason: "changed_since", session: current });
+    }
+    const { data, error } = await supabase.from("work_sessions")
+      .update({ minutes, started_at: startForMinutes(current, current.session_date, minutes) })
+      .eq("id", id).eq("user_id", userId).eq("minutes", expected).eq("updated_at", current.updated_at).select("id");
+    if (error) throw rpcError(error);
+    if (data.length) break;
+  }
   const session = await readSession(supabase, userId, id);
   const forecast = await getProjectForecast(supabase, userId, session.project_id, { now: options.now });
   return { session, forecast_line: forecast.line };

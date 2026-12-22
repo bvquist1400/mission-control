@@ -262,13 +262,14 @@ await test("S2B 9 the big button has one line: no 'round 20 → 21' under it, an
   const code = all.join("\n") + src("src/lib/craft/quiet-timer.ts");
   assert.doesNotMatch(code, /["'`/]timer["'`]\s*,\s*\{/, "no send(\"timer\", …)");
   assert.doesNotMatch(code, /\/timer[`"']/);
+  assert.deepEqual([...code.matchAll(/send\("timer", ([^)]*\))/g)].map((m) => m[1]), ["timerAdjustBody(target.timer, delta)"], "074's timer route: Adjust time only");
   assert.doesNotMatch(code, /mode:\s*["']fix["']/);
 });
 
 await test("S2B 10 the ⋯ menu in the brief's order, then slice 1's lines, Reset and Remove", () => {
   const view = buildCraftView(project([mitten1(HAND(20)), mitten2()]));
   const lines = menuLines(render({ ...view, conversions_open: 1, can_remove: true, ravelry: { available: true, connected: true, links: [], yarns: [] } }));
-  assert.deepEqual(lines, ["Fix count…", "Ripped back…", "Undo last change…", "Undo rounds…", "Add a note…", "Yarn & tools", "Ravelry…", "Keep screen awake", "Projects", "Parts…", "Open project page",
+  assert.deepEqual(lines, ["Fix count…", "Ripped back…", "Undo last change…", "Undo rounds…", "Adjust time…", "Add a note…", "Yarn & tools", "Ravelry…", "Keep screen awake", "Projects", "Parts…", "Open project page",
     "Convert this project…", "Switch back to listed rounds…", "Check round labels…", "Reset craft screen…", "Remove from craft screen"]);
   assert.equal(menuLines(render(view)).includes("Ravelry…"), false, "no Ravelry line without Ravelry");
 });
@@ -559,16 +560,17 @@ const cutView = (minutes, cut, added_back = []) => { const [session, detail] = s
 const cutLine = (view, props = {}) => { const m = html(Details.CraftPaceView, { view, estimate: null, projectId: "project", reload: "k", onOpenPace() {}, onLog() {}, onAddBack() {}, onUndoAddBack() {}, ...props }).match(/<p class="ck-cut">([\s\S]*?)<\/p>/)?.[1] ?? null; return m; };
 await test("S2C 8 Pace: 'Ended by the timer · Add back 3 h 40 min'; once added, '… added back · Undo' while its minutes stand; never over 24 hours; nothing on other sittings; off while offline", () => {
   const offer = cutLine(cutView(60, 220));
-  assert.equal(words(offer), "Ended by the timer Add back 3 h 40 min");
+  // Craft time: every sitting's line ends with Adjust time.
+  assert.equal(words(offer), "Ended by the timer Add back 3 h 40 min Adjust time");
   assert.match(offer, /<button type="button">Add back 3 h 40 min<\/button>/);
   assert.match(cutLine(cutView(60, 220), { locked: true }), /<button type="button" disabled="">Add back/);
   const added = cutLine(cutView(280, 220, [{ change_id: "c1", session_id: "s1", minutes_after: 280 }]));
-  assert.equal(words(added), "Ended by the timer 3 h 40 min added back Undo");
-  assert.doesNotMatch(cutLine(cutView(300, 220, [{ change_id: "c1", session_id: "s1", minutes_after: 280 }])), /<button/, "edited since: the server would refuse this Undo");
-  assert.equal(words(cutLine(cutView(900, 600))), "Ended by the timer 10 h can't be added back: the sitting would be over 24 hours");
+  assert.equal(words(added), "Ended by the timer 3 h 40 min added back Undo Adjust time");
+  assert.doesNotMatch(cutLine(cutView(300, 220, [{ change_id: "c1", session_id: "s1", minutes_after: 280 }])), />Undo</, "edited since: the server would refuse this Undo");
+  assert.equal(words(cutLine(cutView(900, 600))), "Ended by the timer 10 h can't be added back: the sitting would be over 24 hours Adjust time");
   assert.equal(cutLine(cutView(840, 600)) === null, false); assert.match(cutLine(cutView(840, 600)), /Add back 10 h/, "24 hours exactly is allowed");
   const [session, detail] = sat("s1", 60, { ended_by: "pause", cut_minutes: null });
-  assert.equal(cutLine(buildCraftView(project([mitten1(HAND(20))], { sessions: [session], sitting_details: [detail] }))), null);
+  assert.equal(words(cutLine(buildCraftView(project([mitten1(HAND(20))], { sessions: [session], sitting_details: [detail] })))), "Adjust time");
   const screen = src("src/components/craft/CraftScreen.tsx");
   assert.match(screen, /act\(label, "add-back", \{ action: "add", session_id: sitting\.id \}/);
   assert.match(screen, /act\(label, "add-back", \{ action: "undo", change_id: changeId \}/);
@@ -977,6 +979,122 @@ await test("CT 1 (S2 round 4) the several-round recipe only when no round from t
   assert.match(says({ 21: { linked: true }, 22: { linked: true }, 23: { done: true } }, 21, 22), /If not: tap \+ once/, "a ticked round of the next section isn't in this one");
   for (const n of [2, 3]) assert.match(says(Object.fromEntries(range(n, (i) => [20 + i, { linked: true }]))), new RegExp(`tap Next ${n} times, .* If not: tap \\+ ${n === 2 ? "once" : "2 times"}, then Ripped back in the ⋯ menu from round 21,`));
   assert.match(says({ 21: { linked: true } }), /tap Next, .* If not: Ripped back in the ⋯ menu, Rip back, tap \+ once/);
+});
+
+// ══ Craft time: Adjust time ══════════════════════════════════════════════════
+const Adj = await soft("../src/lib/craft/adjust-time.ts"), Parse = await import("../src/lib/work-sessions/parse.ts");
+const { AdjustTimeSheet } = await soft("../src/components/craft/CraftAdjustTime.tsx");
+const AT = Date.parse("2026-12-22T15:23:00Z"); // 10:23 AM ET
+const running = (over = {}) => ({ kind: "timer", timer: { sitting_started_at: "2026-12-22T15:05:00Z", running_since: "2026-12-22T15:05:00Z", banked_seconds: 0, adjust_seconds: 0, version: 3, ...over } });
+const stored = (over = {}) => ({ kind: "sitting", sitting: { id: "s1", date: "2026-12-22", minutes: 18, started_at: "2026-12-22T15:05:00Z", ended_at: "2026-12-22T15:23:00Z", ...over } });
+
+await test("CT 2 a saved sitting's start: earlier only when the new time needs the room, the end stays; a break taken out keeps both; it keeps its day; no stored times stay none", () => {
+  const start = (s, date, minutes) => Parse.startForMinutes(s, date, minutes);
+  const s = { started_at: "2026-12-22T15:05:00Z", ended_at: "2026-12-22T15:23:00Z" };
+  assert.equal(start(s, "2026-12-22", 23), "2026-12-22T15:00:00.000Z");
+  assert.equal(start(s, "2026-12-22", 13), s.started_at, "taking off keeps start and end");
+  assert.equal(start({ ...s, ended_at: "2026-12-22T15:35:00Z" }, "2026-12-22", 23), s.started_at, "18 of 30 min knitted: 5 more still fit");
+  assert.equal(start(s, "2026-12-22", 18), s.started_at, "and back again");
+  // 12:05 to 12:23 AM with 30 min: the start would be on the 21st, so it is left out and the day stays.
+  const night = { started_at: "2026-12-22T05:05:00Z", ended_at: "2026-12-22T05:23:00Z" };
+  assert.deepEqual([start(night, "2026-12-22", 23), start(night, "2026-12-22", 24)], ["2026-12-22T05:00:00.000Z", null]);
+  // 11:50 PM to 12:20 AM belongs to the 21st and stays there.
+  assert.equal(start({ started_at: "2026-12-22T04:50:00Z", ended_at: "2026-12-22T05:20:00Z" }, "2026-12-21", 40), "2026-12-22T04:40:00.000Z");
+  assert.equal(start({ started_at: null, ended_at: null }, "2026-12-22", 90), null);
+  assert.equal(start({ started_at: s.started_at, ended_at: null }, "2026-12-22", 90), s.started_at);
+  assert.equal(start({ started_at: null, ended_at: s.ended_at }, "2026-12-22", 90), null);
+});
+
+await test("CT 3 the sheet's words, limits and labels: the running sitting and a saved one; never under 1 minute or over 24 hours; what moves is said", () => {
+  assert.equal(Adj.targetText(running(), AT), "This sitting · started 10:05 AM · 18 min");
+  assert.equal(Adj.targetText(running({ adjust_seconds: 300, version: 4 }), AT), "This sitting · started 10:00 AM · 23 min");
+  assert.equal(Adj.targetText(stored(), AT), "Tue, Dec 22 · 10:05 to 10:23 AM · 18 min");
+  assert.equal(Adj.targetText(stored({ started_at: "2026-12-22T16:50:00Z", ended_at: "2026-12-22T17:20:00Z", minutes: 30 }), AT), "Tue, Dec 22 · 11:50 AM to 12:20 PM · 30 min");
+  assert.equal(Adj.targetText(stored({ started_at: null, ended_at: null, minutes: 95 }), AT), "Tue, Dec 22 · 1 h 35 min");
+  assert.deepEqual(Adj.ADJUST_STEPS.map(Adj.stepLabel), ["Take off 5 minutes", "Take off 1 minute", "Add 1 minute", "Add 5 minutes"]);
+  assert.deepEqual([-18, -17, 0, 1422, 1423].map((d) => Adj.canAdjust(stored(), d, AT)), [false, true, true, true, false]);
+  assert.deepEqual([-18, -17, 1422, 1423].map((d) => Adj.canAdjust(running(), d, AT)), [false, true, true, false]);
+  assert.deepEqual([-1, 0, 1].map((d) => Adj.canAdjust(running(), d, Date.parse("2026-12-22T15:05:30Z"))), [false, true, true], "30 seconds in");
+  assert.deepEqual([Adj.movedText(stored(), 5), Adj.movedText(stored(), -5), Adj.movedText(running(), 5), Adj.movedText(running(), -5)], ["Starts at 10:00 AM", null, "Starts at 10:00 AM", null]);
+  const night = { sitting_started_at: "2026-12-22T05:05:00Z", running_since: "2026-12-22T05:05:00Z" };
+  assert.match(Adj.movedText(running(night), 10), /^Starts Mon, Dec 21 at 11:55 PM, so it is saved on that day$/);
+  assert.equal(Adj.movedText(stored({ started_at: "2026-12-22T05:05:00Z", ended_at: "2026-12-22T05:23:00Z" }), 10), "Stays on Tue, Dec 22, with no start time");
+  // Which one the counter's Adjust opens.
+  const view = (timer, sittings) => ({ timer, today: { date: "2026-12-22" }, recent_sittings: sittings });
+  const s = stored().sitting, old = { ...s, id: "s0", date: "2026-12-21" };
+  assert.equal(Adj.adjustTargetOf(view(running().timer, [s])).kind, "timer");
+  assert.equal(Adj.adjustTargetOf(view(null, [s, { ...s, id: "s9" }, old])).sitting.id, "s1", "the newest today");
+  assert.equal(Adj.adjustTargetOf(view(null, [old])), null);
+});
+
+await test("CT 4 what comes back: saved; no answer can go again; a retry that finds its own change is saved, never added twice; another screen's change says so with the new time; ended or deleted since", () => {
+  const reply = (status, body = {}) => ({ ok: status === 200, status, body, error: status === 200 ? null : "Not saved: words" });
+  const out = (target, r, again = false, delta = 5) => Adj.adjustOutcome(target, delta, r, again);
+  assert.deepEqual(Adj.timerAdjustBody(running().timer, -5), { action: "adjust", minutes: -5, expected_version: 3, sitting_started_at: "2026-12-22T15:05:00Z" });
+  assert.deepEqual(Adj.sittingAdjustBody(stored().sitting, 5), { minutes: 23, expected_minutes: 18 });
+  for (const target of [running(), stored()]) {
+    assert.equal(out(target, reply(200)).state, "saved");
+    for (const r of [{ ok: false, status: null, body: null, error: null }, reply(503), reply(409, { reason: "busy" })]) assert.equal(out(target, r).state, "unanswered");
+    assert.deepEqual(out(target, reply(400)), { state: "refused", closed: false, text: "Not saved: words" });
+  }
+  const stale = (over) => reply(409, { reason: "stale", result: { status: "stale", timer: { ...running().timer, ...over } } });
+  assert.equal(out(running(), stale({ version: 4, adjust_seconds: 300 }), true).state, "saved", "the first one landed");
+  assert.equal(out(running(), stale({ version: 4, adjust_seconds: 300 }), false).state, "changed", "another screen's, on the first try");
+  for (const other of [{ version: 5, adjust_seconds: 300 }, { version: 4, adjust_seconds: 60 }, { version: 4, adjust_seconds: 300, sitting_started_at: "2026-12-22T15:10:00Z" }]) assert.equal(out(running(), stale(other), true).state, "changed");
+  assert.match(Adj.changedText(out(running(), stale({ version: 4, adjust_seconds: 300 })).target, AT), /^This changed on another screen: it is 23 min now\. Nothing was saved\./);
+  const ended = out(running(), reply(409, { reason: "none", result: { status: "none", timer: null } }));
+  assert.deepEqual([ended.state, ended.closed], ["refused", true]); assert.match(ended.text, /ended since\. Nothing was changed/);
+  const changed = out(stored(), reply(409, { details: { reason: "changed_since", session: { minutes: 25, session_date: "2026-12-22", started_at: null, ended_at: null } } }));
+  assert.deepEqual([changed.state, changed.target.sitting.minutes, changed.target.sitting.id], ["changed", 25, "s1"]);
+  assert.match(out(stored(), reply(404)).text, /deleted since/);
+});
+
+await test("CT 5 the timer's line: an adjust waits its turn, isn't sent while a tap is open, and never takes its place; after one with no answer the next pause names no version, and only that one", async () => {
+  const ok = { ok: true, status: 200 }, order = [];
+  let go; const wait = new Promise((done) => { go = done; });
+  const a1 = fakeTimer([{ ...ok, wait }]);
+  const settle = a1.quiet.settle("m1"); await Promise.resolve(); await Promise.resolve();
+  const adjust = a1.quiet.adjust(async () => { order.push(a1.sent.length); return ok; });
+  assert.deepEqual(order, []); go(); await settle; assert.equal((await adjust).ok, true); assert.deepEqual(order, [1], "after the settle, not over it");
+  const b = fakeTimer(["drop", ok]); let sentB = 0;
+  await b.quiet.pause("m1", 7);
+  assert.equal(await b.quiet.adjust(async () => { sentB++; return ok; }), null);
+  assert.deepEqual([sentB, b.quiet.waiting()], [0, "pause"], "the unanswered pause still stands"); assert.equal((await b.quiet.retry()).state, "answered");
+  const c = fakeTimer([ok, ok, ok]);
+  await c.quiet.adjust(async () => ({ ok: false, status: null })); await c.quiet.pause("m1", 7); await c.quiet.pause("m1", 9);
+  assert.deepEqual(c.sent.map((s) => s.expected_version ?? null), [null, 9]);
+  const d = fakeTimer([ok, ok]); let turn;
+  const held = d.quiet.adjust(() => new Promise((done) => { turn = () => done(ok); })); const paused = d.quiet.pause("m1", 8);
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  if (turn) { assert.equal(d.sent.length, 0, "a pause never overtakes it"); turn(); await held; } else assert.equal(await held, null);
+  await paused; assert.equal(d.sent.length, 1, "and is never lost");
+});
+
+await test("CT 6 on the screen: 'Today · Adjust' under the pill, the pill as before; Adjust time… in ⋯; the sheet's four buttons with names, Save off until something changes; rounds with no time are named only while adding", () => {
+  const view = buildCraftView(project([mitten1(HAND(20)), mitten2()])), page = render(view);
+  assert.match(page, /<div class="ck-today"><span>Today<\/span><button type="button" aria-label="Adjust time">Adjust<\/button><\/div>/);
+  assert.match(page, /class="ck-clock"[^>]*aria-label="Start timer"/);
+  const sheet = (target, rows = []) => html(AdjustTimeSheet, { target, serverNow: "2026-12-22T15:23:00Z", offset: 0, rows, today: "2026-12-22", word: "round", onSave: async () => ({ state: "saved" }), onClose() {} });
+  const s = sheet(stored());
+  assert.match(words(s), /^Adjust time .*Tue, Dec 22 · 10:05 to 10:23 AM · 18 min 18 min No change yet −5 −1 \+1 \+5 Cancel Save$/);
+  assert.deepEqual([...s.matchAll(/aria-label="((?:Add|Take off) [^"]*)"/g)].map((m) => m[1]), ["Take off 5 minutes", "Take off 1 minute", "Add 1 minute", "Add 5 minutes"]);
+  assert.match(s, /<button type="button" class="ck-primary" disabled="">Save/);
+  assert.match(sheet(stored({ minutes: 1 })), /aria-label="Take off 1 minute" disabled=""/);
+  const row = (n, over) => ({ row: n, done: true, linked: false, today: true, done_at: "2026-12-22T15:00:00Z", ...over });
+  const rows = [row(1), row(2), row(3, { linked: true }), row(4, { corrected: true }), row(5, { done_at: "2026-12-21T15:00:00Z" }), row(6, { since_timer: true }), row(7, { done: false, done_at: null })];
+  assert.deepEqual([Adj.rowsWithoutTime(running(), rows, "2026-12-22"), Adj.rowsWithoutTime(stored(), rows, "2026-12-22"), Adj.rowsWithoutTime(stored({ date: "2026-12-21" }), rows, "2026-12-22")], [2, 3, 1]);
+  assert.doesNotMatch(words(sheet(running(), rows)), /timer off/);
+  assert.match(Adj.withoutTimeText(2, "round"), /^2 rounds were counted with the timer off\..*Log sitting…/);
+  const screen = src("src/components/craft/CraftScreen.tsx");
+  assert.match(screen, /out\.action === "pause"\) say\(`\$\{minutesText\(saved\.minutes\)\} saved`, adjust\)/);
+  assert.match(screen, /Add back is in Pace\.`, adjust\)/);
+});
+
+await test("CT 7 Undo last change…: an Add back whose sitting was adjusted since isn't offered, nor a Mark reached under it (084 refuses both); at its own minutes again it is", () => {
+  const change = (id, kind, at, details) => ({ id, kind, part_id: "m1", segment_id: "m1-Hand", section_name: "Hand", created_at: at, undone_at: null, client_key: null, ticked_ids: [], details });
+  const back = change("c2", "add_back", "2026-12-19T17:30:00Z", { session_id: "s1", minutes_after: 280, cut_minutes: 220 }), reach = change("c1", "mark_reached", "2026-12-19T17:00:00Z", { count: 20 });
+  const last = (changes, minutes) => buildCraftView(project([mitten1(HAND(20, { reached: true }))], { recent_changes: changes, sessions: [{ id: "s1", session_date: "2026-12-19", created_at: NOW, minutes, note: null, exclude_from_stats: false }] })).last_change?.kind ?? null;
+  assert.deepEqual([last([back, reach], 280), last([back, reach], 285), last([reach], 285)], ["add_back", null, "mark_reached"]);
 });
 
 console.log(`\nCraft slice 2 app: ${passed} passed, ${failed} failed`);

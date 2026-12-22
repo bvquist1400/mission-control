@@ -9,7 +9,7 @@ import { minutesText } from "@/lib/craft/actions";
 import type { QuietOutcome, QuietReply, QuietTimer } from "@/lib/craft/quiet-timer";
 
 /** What 085 says it saved. */
-export interface QuietSaved { minutes: number; ended_by: string | null; project_id: string; project_name?: string | null }
+export interface QuietSaved { session_id: string; session_date: string; started_at: string | null; ended_at: string | null; minutes: number; ended_by: string | null; project_id: string; project_name?: string | null }
 export type SwitchReply = QuietReply & { body?: Record<string, unknown> | null };
 export const savedOf = (reply: SwitchReply | null): QuietSaved | null => (reply?.body?.result as { saved?: QuietSaved | null } | undefined)?.saved ?? null;
 

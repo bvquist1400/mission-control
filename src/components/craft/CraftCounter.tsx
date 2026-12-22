@@ -40,7 +40,7 @@ export interface CounterProps {
   /** A tap that never got an answer: the same one-time key again. */
   onRetry: (() => void) | null;
   awake: boolean; ravelry: boolean; notes: { id: string; text: string }[]; undoFinish: boolean;
-  on: { projects: () => void; parts: () => void; timer: () => void; elsewhere: () => void; awake: () => void; cue: (does: CueAction) => void; next: () => void; undo: () => void; count: (to: number) => void; note: () => void; pattern: () => void; ravelry: () => void };
+  on: { projects: () => void; parts: () => void; timer: () => void; elsewhere: () => void; adjust: () => void; awake: () => void; cue: (does: CueAction) => void; next: () => void; undo: () => void; count: (to: number) => void; note: () => void; pattern: () => void; ravelry: () => void };
   patternRef?: Ref<HTMLButtonElement>;
 }
 
@@ -57,11 +57,14 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
           <button type="button" className="ck-project" onClick={on.projects} aria-label={`${view.project.name}: your projects`}>{view.project.name}<Icon name="down" /></button>
           {part && <div className="ck-section"><button type="button" onClick={on.parts} aria-label={`${part.name}: parts`}>{part.name}</button>{section && section !== part.name && <><Icon name="right" /><b>{section}</b></>}</div>}
         </div>
-        <div className="ck-timer">
+        <div className="ck-time"><div className="ck-timer">
           <button type="button" className="ck-clock" onClick={on.timer} disabled={!part || busy === "timer"} aria-busy={busy === "timer" || undefined} aria-label={running ? "Pause timer" : "Start timer"} title={running ? "Pause timer" : "Start timer"}>
             <Icon name={running ? "pause" : "play"} /><TimerClock view={view} offset={offset} carry={carry} />
           </button>
           <button type="button" className="ck-ico ck-awake" onClick={on.awake} aria-pressed={awake} aria-label="Keep screen awake" title="Keep screen awake"><Icon name="star" /></button>
+        </div>
+          {/* What the pill's number is, and the way to change it. */}
+          <div className="ck-today"><span>Today</span><button type="button" onClick={on.adjust} disabled={!part && !view.recent_sittings.length} aria-label="Adjust time">Adjust</button></div>
         </div>
       </div>
 

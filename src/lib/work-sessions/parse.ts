@@ -99,6 +99,19 @@ export function reanchorSession(
   return { started_at: null, ended_at: stored.ended_at ? reanchorInstant(stored.ended_at, fromDate, toDate) : null };
 }
 
+/**
+ * The start a stored sitting needs for `minutes` (Craft's Adjust time). Its end stays. More minutes than start to end
+ * need an earlier start (the timer was started late); fewer, or as many, keep it (a break taken out). A sitting keeps
+ * its day: a start that would fall on the day before is left out instead. With no stored start or end nothing moves.
+ */
+export function startForMinutes(stored: { started_at: string | null; ended_at: string | null }, date: string, minutes: number): string | null {
+  if (!stored.started_at || !stored.ended_at) return stored.started_at;
+  const needed = Date.parse(stored.ended_at) - minutes * 60000;
+  if (needed >= Date.parse(stored.started_at)) return stored.started_at;
+  const start = new Date(needed).toISOString();
+  return etDateOf(start) < date ? null : start;
+}
+
 /** UTC ISO string for an ET wall-clock time on an ET date. */
 export function etLocalToUtcIso(date: string, minutesOfDay: number): string {
   const naive = Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10))) + minutesOfDay * 60000;

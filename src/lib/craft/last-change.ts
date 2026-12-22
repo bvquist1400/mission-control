@@ -37,6 +37,8 @@ export interface LastChangeContext {
   parts: PartNow[]; active_part_id: string | null;
   items: { id: string; craft_part_id: string | null; craft_row: number | null; is_done: boolean }[];
   segments: { id: string; name: string; part_id: string; row_word?: string | null; match_segment_id?: string | null }[];
+  /** The project's sittings: an Add back whose sitting was adjusted since can't be undone (084 refuses). */
+  sessions?: { id: string; minutes: number }[];
 }
 
 export const UNDOABLE = ["next", "minus", "plus", "fix", "mark_reached", "reached", "match", "switch_back", "raise", "add_back"] as const;
@@ -57,6 +59,9 @@ const rowWord = (word: string | null | undefined): RowWord => (word === "round" 
 export function lastChangeOf(changes: readonly LoggedChange[], ctx: LastChangeContext): LastChange | null {
   const takenBack = new Set(changes.map((change) => undoneBy(change.client_key)).filter((id): id is string => id !== null));
   const itemById = new Map(ctx.items.map((item) => [item.id, item]));
+  // An Add back that can't be undone any more still stands after the older changes: 084 refuses to undo a Mark reached or a
+  // Switch back under it (later_change), so those aren't offered. A count correction is.
+  let stuck = false;
   for (const change of [...changes].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))) {
     if (change.undone_at || takenBack.has(change.id.toLowerCase()) || undoneBy(change.client_key)) continue;
     const part = ctx.parts.find((entry) => entry.id === change.part_id) ?? null;
@@ -91,22 +96,28 @@ export function lastChangeOf(changes: readonly LoggedChange[], ctx: LastChangeCo
         return { ...base, title, text, undo: { via: "row", body: { part_id: part.id, mode: "undo_one", to_row: rows[0], expected_row: part.current_row } } };
       }
       case "mark_reached": {
+        if (stuck) return null;
         const count = Number(details.count ?? 0);
         return { ...base, title: "Mark reached", text: `${name} reached at ${count} ${count === 1 ? "repeat" : "repeats"}`, undo: { via: "reached", change_id: change.id } };
       }
-      case "reached": return { ...base, title: "Mark reached", text: `${name} reached`, undo: { via: "reach", change_id: change.id } };
+      case "reached": if (stuck) return null; return { ...base, title: "Mark reached", text: `${name} reached`, undo: { via: "reach", change_id: change.id } };
       case "match": {
         const from = ctx.segments.find((entry) => entry.id === details.match_segment_id);
         const fromPart = ctx.parts.find((entry) => entry.id === (details.match_part_id ?? from?.part_id));
         if (!change.segment_id || segment?.match_segment_id !== details.match_segment_id) continue;
         return { ...base, title: "Match", text: `${part?.name ?? "The other piece"} · ${name} uses ${fromPart ? `${fromPart.name}'s` : "the other piece's"} count as a guide`, undo: { via: "match", segment_id: change.segment_id } };
       }
-      case "switch_back": return { ...base, title: "Switch back", text: `${name} · listed ${word}s again`, undo: { via: "switch-back", change_id: change.id } };
+      case "switch_back": if (stuck) return null; return { ...base, title: "Switch back", text: `${name} · listed ${word}s again`, undo: { via: "switch-back", change_id: change.id } };
       case "raise": {
+        if (stuck) return null;
         const added = list(details.added).length;
         return { ...base, title: `Added ${word}s`, text: `${added} ${many(word, added)} added${part ? ` to ${part.name}` : ""}`, undo: { via: "raise", change_id: change.id } };
       }
-      case "add_back": return { ...base, title: "Add back", text: `${minutesText(Number(details.cut_minutes ?? 0))} added back to a sitting`, undo: { via: "add-back", change_id: change.id } };
+      case "add_back": {
+        const sitting = ctx.sessions?.find((entry) => entry.id === details.session_id);
+        if (ctx.sessions && sitting?.minutes !== details.minutes_after) { stuck = true; continue; }
+        return { ...base, title: "Add back", text: `${minutesText(Number(details.cut_minutes ?? 0))} added back to a sitting`, undo: { via: "add-back", change_id: change.id } };
+      }
       default: continue;
     }
   }

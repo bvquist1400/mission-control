@@ -9,6 +9,7 @@ import {
   AddRowsSheet, BandCloseSheet, ChangeTotalSheet, CheckFirstSheet, ConvertSheet, CounterUndoSheet, FixCountSheet, LogSittingSheet, MarkReachedSheet, NoteSheet, PartsSheet,
   RaiseUndoSheet, ReachConfirmSheet, RelabelSheet, SwitchBackSheet, UndoRowsSheet, type BandCheck, type Send, type SendReply,
 } from "@/components/craft/CraftSheets";
+import { AdjustTimeSheet } from "@/components/craft/CraftAdjustTime";
 import { useWakeLock } from "@/components/craft/useWakeLock";
 import { CraftPaceSheet, useCraftPace } from "@/components/craft/CraftPace";
 import {
@@ -26,6 +27,7 @@ import { arrivalText, carryAfter, counterModel, dayClockSeconds, noticeMs, type 
 import { undoKey, type LastChange, type UndoRequest } from "@/lib/craft/last-change";
 import { createQuietTimer, type QuietOutcome } from "@/lib/craft/quiet-timer";
 import { savedElsewhereText, switchUnsavedText, takeNote, type QuietSaved } from "@/lib/craft/project-switch";
+import { adjustOutcome, adjustTargetOf, adjustedMinutes, sittingAdjustBody, timerAdjustBody, type AdjustOutcome, type AdjustReply, type AdjustTarget } from "@/lib/craft/adjust-time";
 import { useProjectSwitch } from "@/components/craft/useProjectSwitch";
 import "./craft.css";
 import "./craft-clay.css";
@@ -49,7 +51,7 @@ const OFFLINE_RETRY_MS = 5000;
  * away), Pace behind the header. Every tap is one server write guarded by a one-time key and the place the screen showed,
  * and each reply carries the fresh view, so the count is always the server's: nothing is ever counted on the screen
  * alone. The timer is quiet (085): it saves its own sittings on pause, on a switch of project and past the break time;
- * the screen asks it to settle on load and whenever it is visible again. 074's timer route is never called from here.
+ * the screen asks it to settle on load and whenever it is visible again. 074's timer route is only called for Adjust time.
  */
 export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { view: Screen; mode?: CraftMode }) {
   const [view, setView] = useState<Screen>(initial);
@@ -72,6 +74,8 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   // 084: the raise whose Undo sheet is open.
   const [raiseUndo, setRaiseUndo] = useState<{ changeId: string; partName: string } | null>(null);
   const [reachPlan, setReachPlan] = useState<ReachPlan | null>(null);
+  // Adjust time: the sitting whose sheet is open.
+  const [adjusting, setAdjusting] = useState<AdjustTarget | null>(null);
   const [undoTo, setUndoTo] = useState<number | undefined>(undefined);
   const [undoMode, setUndoMode] = useState<"undo" | "rip">("undo");
   const [ravelrySheet, setRavelrySheet] = useState<"link" | "again" | "send" | "card" | null>(null);
@@ -166,7 +170,10 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     const saved = result?.saved ?? null;
     const today = result?.today_minutes ?? fresh?.today.minutes ?? 0;
     if (saved && saved.project_id !== projectId) { if (saved.ended_by === "break") setCarry(null); say(savedElsewhereText(saved, other)); return; }
-    if (saved?.ended_by === "break") { setCarry(null); say(`Timer ended at your break time · ${minutesText(saved.minutes)} saved. Add back is in Pace.`); return; }
+    // The sitting just saved can be put right at once (forgot to start, forgot to pause).
+    const adjust = saved ? { button: { label: "Adjust", onClick: () => setAdjusting({ kind: "sitting", sitting: { id: saved.session_id, date: saved.session_date, minutes: saved.minutes, started_at: saved.started_at, ended_at: saved.ended_at } }) } } : {};
+    if (saved?.ended_by === "break") { setCarry(null); say(`Timer ended at your break time · ${minutesText(saved.minutes)} saved. Add back is in Pace.`, adjust); return; }
+    if (saved && out.action === "pause") say(`${minutesText(saved.minutes)} saved`, adjust);
     if (saved && shown !== null && fresh) { setCarry({ date: fresh.today.date, minutes: today, seconds: carryAfter(shown, today) }); return; }
     if (out.action === "pause" && result?.status === "ok" && !saved) { setCarry(null); say("Under a minute, so nothing was saved."); }
   }, [fail, say, projectId, refresh]);
@@ -224,6 +231,34 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     setBusy(null);
     timerSaid(out, other, shown);
     if (out.state === "unanswered" && out.reply.status !== null) fail(out.reply.error ?? "The timer wasn't saved.", () => { void quiet.retry()?.then((again) => timerSaid(again, other, shown)); });
+  }
+
+  // ── Adjust time ────────────────────────────────────────────────────────────
+  /** The running sitting, else today's newest; with neither, Log sitting…. */
+  function openAdjust() {
+    const target = adjustTargetOf(view);
+    if (target) { hush(); setAdjusting(target); } else if (part) setSheet("log");
+  }
+  /** PATCH /api/work-sessions/[id]: the minutes, and the ones the sheet opened with. */
+  async function patchSitting(id: string, body: Record<string, unknown>): Promise<AdjustReply> {
+    try {
+      const res = await fetch(`/api/work-sessions/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      setOffline(false);
+      const json = await res.json().catch(() => null) as Record<string, unknown> | null;
+      return { ok: res.ok, status: res.status, body: json, error: res.ok ? null : writeFailureText(res.status, json as { error?: string } | null) };
+    } catch { setOffline(true); return { ok: false, status: null, body: null, error: null }; }
+  }
+  async function saveAdjust(target: AdjustTarget, delta: number, again: boolean): Promise<AdjustOutcome> {
+    // The pill waits for the answer, so no pause goes out with the version this changes.
+    if (target.kind === "timer") setBusy("timer");
+    const reply = target.kind === "sitting" ? await patchSitting(target.sitting.id, sittingAdjustBody(target.sitting, delta))
+      : await quiet.adjust(async () => { const sent = await send("timer", timerAdjustBody(target.timer, delta)); return { ...sent, reason: (sent.body?.reason as string | undefined) ?? null }; });
+    if (target.kind === "timer") setBusy(null);
+    if (!reply) return { state: "refused", closed: false, text: "The timer is still saving your last tap. Nothing was changed. Try again in a moment." };
+    const out = adjustOutcome(target, delta, reply, again);
+    if (target.kind === "sitting") { if (out.state === "saved") setWrites((n) => n + 1); if (out.state !== "unanswered") await refresh(); }
+    if (out.state === "saved") { setAdjusting(null); say(`Time adjusted · ${minutesText(adjustedMinutes(target, delta, Date.now() + offset))}`); }
+    return out;
   }
 
   /** The timer running on another project, paused from here (this screen never stops it by itself). */
@@ -507,6 +542,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     ] : []),
     { label: "Undo last change…", icon: "undo", note: view.last_change ? `${view.last_change.title} · ${view.last_change.text}` : null, disabled: !view.last_change, onSelect: () => setSheet("last-change") },
     ...(hasRows || (part && !part.finished) ? [{ label: `Undo ${word}s…`, icon: "undo" as const, onSelect: () => openUndo("undo") }] : []),
+    ...(part || adjustTargetOf(view) ? [{ label: "Adjust time…", icon: "timer" as const, onSelect: openAdjust }] : []),
     { label: "Add a note…", icon: "pen", onSelect: () => setSheet("note") },
     { label: "Yarn & tools", icon: "needle", onSelect: () => showTab("gear", true) },
     ...(ravelryOpen ? [{ label: "Ravelry…", icon: "yarn" as const, onSelect: openRavelry }] : []),
@@ -536,13 +572,13 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
         menu={mode === "pace" ? null : <CraftScreenMenu projectId={view.project.id} projectName={view.project.name} canRemove={view.can_remove} partCount={view.parts.length} blockers={view.remove_blockers} actions={actions} setup={setup} />} />
       {mode === "pace" ? (
         <CraftPaceView view={view} estimate={estimate} projectId={projectId} reload={paceKey} onOpenPace={() => setSheet("pace")} onAddRows={addRows} onLog={part ? () => setSheet("log") : null}
-          locked={busy !== null || offline} busy={busy} onAddBack={addBack}
+          locked={busy !== null || offline} busy={busy} onAddBack={addBack} onAdjust={(sitting) => { hush(); setAdjusting({ kind: "sitting", sitting }); }}
           onUndoAddBack={(sitting) => { if (sitting.cut?.change_id) undoAddBack(`add-back-${sitting.id}`, sitting.cut.change_id, minutesText(sitting.cut.minutes)); }} />
       ) : (
         <div className="ck-panes">
           <CraftCounter model={model} view={view} offset={offset} carry={carrySeconds} busy={busy} offline={offline} hidden={reading} notice={notice}
             onDismiss={() => { hush(); setUnsent(null); }} onRetry={retry} awake={screenOn} ravelry={ravelryOpen} notes={rowNotes} undoFinish={Boolean(finishing || reachedUndo || hasRows)} patternRef={patternButton}
-            on={{ projects: () => setSheet("projects"), parts: () => setSheet("parts"), timer: () => { void toggleTimer(); }, elsewhere: () => { void pauseElsewhere(); }, awake: toggleAwake, cue, next: nextRow, undo: undoFinish, count: setCount,
+            on={{ projects: () => setSheet("projects"), parts: () => setSheet("parts"), timer: () => { void toggleTimer(); }, elsewhere: () => { void pauseElsewhere(); }, adjust: openAdjust, awake: toggleAwake, cue, next: nextRow, undo: undoFinish, count: setCount,
               note: () => setSheet("note"), pattern: () => showTab("pattern"), ravelry: openRavelry }} />
           <CraftDetails view={view} busy={busy} hidden={!reading} tab={tab} ravelryLink={ravelryLink} ravelryOpen={ravelryOpen} lastSend={lastSend} offline={offline} send={send} closeRef={closeButton} paneRef={patternPane}
             on={{ close: () => setReading(false), tab: showTab, checks: (label, ids) => { void markChecks(label, ids); }, addNote: () => setSheet("note"),
@@ -552,6 +588,8 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
       )}
       {mode === "pace" && <PaceNote offline={offline} retry={retry} notice={notice} onDismiss={() => { hush(); setUnsent(null); }} />}
 
+      {adjusting && <AdjustTimeSheet target={adjusting} serverNow={view.server_now} offset={offset} rows={view.row_states} today={view.today.date} word={word} onSave={saveAdjust}
+        onClose={(unsure) => { setAdjusting(null); if (unsure) void refresh(); }} />}
       {sheet === "projects" && <ProjectsDialog projects={view.projects ?? []} currentId={projectId} currentName={view.project.name} change={change} unsaved={switchUnsavedText(runningName)} onClose={() => { change.cancel(); close(); }} />}
       {sheet === "match" && offer && <MatchDialog offer={offer} onPick={match} onClose={close} />}
       {sheet === "last-change" && view.last_change && <LastChangeDialog change={view.last_change} partCount={view.parts.length} busy={busy !== null} onClose={close} onUndo={() => { const change = view.last_change!; close(); takeBack(change); }} />}

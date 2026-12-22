@@ -13,6 +13,9 @@
  *  - pause names the timer version the screen showed: a sitting changed since on another screen answers 'stale' and
  *    changes nothing. (Versions start again at 1 with each new sitting, so this alone doesn't tell an old pause from a
  *    new one: the rules above do.)
+ *  - Adjust time (074's `adjust`, which has no one-time key) waits its turn in the same line and never takes a tap's
+ *    place: with a tap queued, on its way or unanswered it isn't sent. It moves the timer's version, so after one with no
+ *    answer the next pause names no version: that pause must not be refused for a change this screen made itself.
  */
 export type QuietAction = "start" | "pause" | "settle" | "switch";
 export interface QuietBody { action: QuietAction; client_key: string; part_id?: string; expected_version?: number }
@@ -33,6 +36,8 @@ export function createQuietTimer<R extends QuietReply>(post: (body: QuietBody, t
   /** Taps queued or on their way. Their reply brings the timer, so a settle at that moment has nothing to add. */
   let taps = 0;
   let line: Promise<unknown> = Promise.resolve();
+  /** The last adjust got no answer: the version on the screen may be behind. */
+  let adjustOpen = false;
 
   async function deliver(sent: QuietCall): Promise<QuietOutcome<R>> {
     const { call, body, to } = sent;
@@ -40,6 +45,7 @@ export function createQuietTimer<R extends QuietReply>(post: (body: QuietBody, t
     const reply = await post(body, to);
     const open = quietUnanswered(reply);
     if (call === latest) unanswered = open ? sent : null;
+    if (!open) adjustOpen = false;
     return { state: open ? "unanswered" : "answered", action: body.action, reply };
   }
   function queue(sent: QuietCall): Promise<QuietOutcome<R>> {
@@ -52,9 +58,10 @@ export function createQuietTimer<R extends QuietReply>(post: (body: QuietBody, t
   function begin(action: QuietAction, { part_id, expected_version, to }: { part_id?: string | null; expected_version?: number | null; to?: string | null }) {
     unanswered = null;
     const body: QuietBody = { action, client_key: makeKey(), ...(part_id ? { part_id } : {}),
-      ...(action === "pause" && typeof expected_version === "number" ? { expected_version } : {}) };
+      ...(action === "pause" && typeof expected_version === "number" && !adjustOpen ? { expected_version } : {}) };
     return queue({ call: ++latest, body, to: to ?? null });
   }
+  const tapOpen = () => taps > 0 || (unanswered !== null && unanswered.body.action !== "settle");
   const isSwitch = () => unanswered?.body.action === "switch";
   return {
     /** A tap on play. */
@@ -67,6 +74,17 @@ export function createQuietTimer<R extends QuietReply>(post: (body: QuietBody, t
     settle: (part_id: string | null): Promise<QuietOutcome<R>> => {
       if (taps || isSwitch()) return Promise.resolve({ state: "superseded", action: "settle", reply: null });
       return unanswered ? queue(unanswered) : begin("settle", { part_id });
+    },
+    /** Adjust time on the timer: `send` is called in turn, or not at all (null) while a tap is still open. */
+    adjust: (send: () => Promise<R>): Promise<R | null> => {
+      const turn = line.then(async () => {
+        if (tapOpen()) return null;
+        const reply = await send();
+        adjustOpen = quietUnanswered(reply);
+        return reply;
+      });
+      line = turn.catch(() => undefined);
+      return turn;
     },
     /** The latest call again, only while it is unanswered and not already going again; null when there is nothing to send. */
     retry: () => (unanswered && !taps ? queue(unanswered) : null),

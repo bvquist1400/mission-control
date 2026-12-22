@@ -26,7 +26,7 @@ import {
 } from "@/lib/craft/counter";
 import { counterRefusalText, fixCountSectionText } from "@/lib/craft/measured";
 
-export type Send = (kind: "row" | "quiet-timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows" | "reach" | "relabel"
+export type Send = (kind: "row" | "quiet-timer" | "timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows" | "reach" | "relabel"
   | "reached" | "convert" | "switch-back" | "raise-undo" | "match" | "add-back" | "row-gauge", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
 export interface SendReply { ok: boolean; status: number | null; body: Record<string, unknown> | null; error: string | null }
 type Part = NonNullable<CraftView["active_part"]>;

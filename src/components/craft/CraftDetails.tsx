@@ -131,10 +131,10 @@ function NotesTab({ view, busy, onAdd, onDelete }: { view: CraftView; busy: stri
 // ── Pace ─────────────────────────────────────────────────────────────────────
 type Sitting = CraftView["recent_sittings"][number];
 /** Pace until slice 3 (`?view=pace`): today's Pace, sittings (with Add back) and Log sitting…, off the counter. */
-export function CraftPaceView({ view, estimate, projectId, reload, onOpenPace, onAddRows, onLog, locked = false, busy = null, onAddBack, onUndoAddBack }: {
+export function CraftPaceView({ view, estimate, projectId, reload, onOpenPace, onAddRows, onLog, locked = false, busy = null, onAddBack, onUndoAddBack, onAdjust }: {
   view: CraftView; estimate: CraftEstimate | null; projectId: string; reload: string; onOpenPace: () => void; onAddRows?: () => void; onLog: (() => void) | null;
   /** A write is on its way, or the connection is down. */
-  locked?: boolean; busy?: string | null; onAddBack: (sitting: Sitting) => void; onUndoAddBack: (sitting: Sitting) => void;
+  locked?: boolean; busy?: string | null; onAddBack: (sitting: Sitting) => void; onUndoAddBack: (sitting: Sitting) => void; onAdjust: (sitting: Sitting) => void;
 }) {
   const namesOfPart = (partId: string) => (partId === view.active_part?.id ? view.row_numbers : view.row_numbers_by_part[partId]);
   return (
@@ -146,7 +146,7 @@ export function CraftPaceView({ view, estimate, projectId, reload, onOpenPace, o
           : <section className="craft-today" aria-label="Today"><h3>Today</h3><p><strong>{view.today.rows}</strong> rows ticked <span>·</span> <strong>{view.today.minutes}</strong> min</p></section>}
         <CraftPaceSection estimate={estimate} projectId={projectId} reload={reload} onAddRows={onAddRows} />
       </div><div className="craft-inside">
-        <section><h2>Recent sittings</h2>{view.recent_sittings.length > 0 && <p className="craft-meta craft-wholepiece">Whole-piece history: rows here count from the piece&apos;s first row, not from each section.</p>}{view.recent_sittings.length ? <ol className="craft-sittings">{view.recent_sittings.map((sitting) => <li key={sitting.id}><div><time dateTime={sitting.date}>{sitting.date}</time><strong>{sitting.minutes} min</strong></div><p>{sittingRowsText(sitting)}</p>{sitting.cut && <SittingCutLine sitting={sitting} locked={locked} busy={busy === `add-back-${sitting.id}`} onAdd={() => onAddBack(sitting)} onUndo={() => onUndoAddBack(sitting)} />}{sitting.note && <p>{sitting.note}</p>}{sitting.excluded_from_stats && <p className="craft-meta">{sitting.exclude_reason ? `Left out of speed: ${sitting.exclude_reason}` : "Excluded from pace stats"}</p>}</li>)}</ol> : <p>No sittings logged yet.</p>}</section>
+        <section><h2>Recent sittings</h2>{view.recent_sittings.length > 0 && <p className="craft-meta craft-wholepiece">Whole-piece history: rows here count from the piece&apos;s first row, not from each section.</p>}{view.recent_sittings.length ? <ol className="craft-sittings">{view.recent_sittings.map((sitting) => <li key={sitting.id}><div><time dateTime={sitting.date}>{sitting.date}</time><strong>{sitting.minutes} min</strong></div><p>{sittingRowsText(sitting)}</p><SittingTimeLine sitting={sitting} locked={locked} busy={busy === `add-back-${sitting.id}`} onAdd={() => onAddBack(sitting)} onUndo={() => onUndoAddBack(sitting)} onAdjust={() => onAdjust(sitting)} />{sitting.note && <p>{sitting.note}</p>}{sitting.excluded_from_stats && <p className="craft-meta">{sitting.exclude_reason ? `Left out of speed: ${sitting.exclude_reason}` : "Excluded from pace stats"}</p>}</li>)}</ol> : <p>No sittings logged yet.</p>}</section>
         {view.frogs.length > 0 && (
           <section className="craft-frogs">
             <h3>Ripped back</h3>
@@ -165,16 +165,18 @@ export function CraftPaceView({ view, estimate, projectId, reload, onOpenPace, o
   );
 }
 
-/** Rule 6: "Ended by the timer · Add back 3 h 40 min", then "3 h 40 min added back · Undo". */
-function SittingCutLine({ sitting, locked, busy, onAdd, onUndo }: { sitting: Sitting; locked: boolean; busy: boolean; onAdd: () => void; onUndo: () => void }) {
+/** "Adjust time" on each sitting, after rule 6's "Ended by the timer · Add back 3 h 40 min", then "3 h 40 min added back · Undo". */
+function SittingTimeLine({ sitting, locked, busy, onAdd, onUndo, onAdjust }: { sitting: Sitting; locked: boolean; busy: boolean; onAdd: () => void; onUndo: () => void; onAdjust: () => void }) {
   const cut = sitting.cut;
-  if (!cut) return null;
+  const adjust = <button type="button" onClick={onAdjust} aria-label={`Adjust time: ${sitting.date}, ${sitting.minutes} min`}>Adjust time</button>;
+  if (!cut) return <p className="ck-cut">{adjust}</p>;
   const time = minutesText(cut.minutes);
   return (
     <p className="ck-cut"><span>Ended by the timer</span>
       {cut.state === "offer" ? <button type="button" onClick={onAdd} disabled={locked} aria-busy={busy || undefined}>Add back {time}</button>
         : cut.state === "added" ? <><span>{time} added back</span>{cut.change_id && <button type="button" onClick={onUndo} disabled={locked} aria-busy={busy || undefined} aria-label={`Undo: take off the ${time} added back`}>Undo</button>}</>
           : <span>{time} can&apos;t be added back: the sitting would be over 24 hours</span>}
+      {adjust}
     </p>
   );
 }

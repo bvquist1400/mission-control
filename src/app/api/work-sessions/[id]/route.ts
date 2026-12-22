@@ -1,19 +1,22 @@
 import { NextRequest } from "next/server";
 import { requireAuthenticatedRoute } from "@/lib/supabase/route-auth";
 import { handlePaceRouteError, paceJson, paceOptions, readPaceJsonBody } from "@/lib/work-sessions/http";
-import { deleteWorkSession, updateWorkSession } from "@/lib/work-sessions/service";
+import { adjustSessionMinutes, deleteWorkSession, updateWorkSession } from "@/lib/work-sessions/service";
 
 export function OPTIONS(request: NextRequest) {
   return paceOptions(request);
 }
 
-// PATCH /api/work-sessions/[id] — change a session (item_ids/rows replace its linked rows).
+// PATCH /api/work-sessions/[id] — change a session (item_ids/rows replace its linked rows). With expected_minutes
+// (Craft's Adjust time) only { minutes, expected_minutes }: 409 changed_since when the minutes aren't those any more.
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const auth = await requireAuthenticatedRoute(request);
     if (auth.response || !auth.context) return auth.response as Response;
     const { id } = await params;
-    const result = await updateWorkSession(auth.context.supabase, auth.context.userId, id, await readPaceJsonBody(request));
+    const body = await readPaceJsonBody(request);
+    const change = body && typeof body === "object" && "expected_minutes" in body ? adjustSessionMinutes : updateWorkSession;
+    const result = await change(auth.context.supabase, auth.context.userId, id, body);
     return paceJson(request, result);
   } catch (error) {
     return handlePaceRouteError(request, error, "Error updating work session:");

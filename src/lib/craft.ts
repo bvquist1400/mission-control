@@ -19,7 +19,7 @@ export type CraftItem = Pick<Row<"task_checklist_items">, "id" | "craft_part_id"
 /** S3 FR3: a plain checklist item (no craft row) on a task that holds rows of the project's parts. */
 export type CraftPlainItem = Pick<Row<"task_checklist_items">, "id" | "task_id" | "text" | "is_done" | "sort_order">;
 export type CraftSession = Pick<Row<"work_sessions">, "id" | "session_date" | "created_at" | "minutes" | "note" | "exclude_from_stats">
-  & Partial<Pick<Row<"work_sessions">, "exclude_reason" | "extra_units">>;
+  & Partial<Pick<Row<"work_sessions">, "exclude_reason" | "extra_units" | "started_at" | "ended_at">>;
 /** S3 (074): one rip-back, as the history list shows it. */
 export type CraftFrog = Pick<Row<"craft_frogs">, "id" | "part_id" | "from_row" | "to_row" | "note" | "session_ids" | "created_at">;
 export interface CraftInput {
@@ -505,7 +505,7 @@ export function buildCraftView(input: CraftInput) {
   const detailOf = (sessionId: string) => input.sitting_details.find((detail) => detail.session_id === sessionId) ?? null;
   const recent_sittings = [...input.sessions].sort((a, b) => b.session_date.localeCompare(a.session_date)
     || b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)).slice(0, 10).map((session) => ({
-    id: session.id, date: session.session_date, minutes: session.minutes, note: session.note,
+    id: session.id, date: session.session_date, minutes: session.minutes, started_at: session.started_at ?? null, ended_at: session.ended_at ?? null, note: session.note,
     excluded_from_stats: session.exclude_from_stats, exclude_reason: session.exclude_reason ?? null,
     rows: linkRows(session.id, false),
     /** S3: rows worked on in this sitting but not finished ("part of row 63"). */
@@ -570,7 +570,7 @@ export function buildCraftView(input: CraftInput) {
       .filter((check) => !check.after_last).map((check) => ({ part_id: check.part_id, row: check.row, size: needleChangeIn(check.text)?.size ?? null })),
   ];
   const last_change = lastChangeOf(input.recent_changes ?? [], {
-    parts: allParts, active_part_id: active_part?.id ?? null, items: input.items, segments: input.segments,
+    parts: allParts, active_part_id: active_part?.id ?? null, items: input.items, segments: input.segments, sessions: input.sessions,
   });
   return {
     project: input.project, craft: input.craft_project.craft, gear: input.craft_project.gear, row_gauge: input.craft_project.row_gauge ?? null,

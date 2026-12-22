@@ -188,15 +188,31 @@ async function writeCount(client: Client, userId: string, projectId: string, bod
 
 // ── Timer ───────────────────────────────────────────────────────────────────
 const TIMER_ACTIONS = ["start", "pause", "resume", "toggle", "discard", "adjust", "stopped_ago"] as const;
+const TIMER_WORDS: Record<string, string> = {
+  stale: "Not saved: the timer changed on another screen. The screen now shows it.",
+  conflict: "Another project's timer has time that isn't saved yet.",
+  new_day: "This sitting started on an earlier day.",
+  none: "There is no timer running on this project.",
+  not_running: "The timer isn't running.",
+};
 export async function writeTimer(client: Client, userId: string, projectId: string, raw: unknown) {
   const body = record(raw);
-  onlyKeys(body, ["action", "part_id", "minutes", "expected_version", "force"]);
+  onlyKeys(body, ["action", "part_id", "minutes", "expected_version", "force", "sitting_started_at"]);
   if (!TIMER_ACTIONS.includes(body.action as (typeof TIMER_ACTIONS)[number])) bad(`action must be one of ${TIMER_ACTIONS.join(", ")}`);
   const partId = optional(body.part_id, (v) => uuid(v, "part_id"));
   const minutes = optional(body.minutes, (v) => int(v, "minutes", -1440, 1440));
   const version = optional(body.expected_version, (v) => int(v, "expected_version", 0, 2_000_000_000));
   if (body.force !== undefined && typeof body.force !== "boolean") bad("force must be true or false");
+  const startedAt = optional(body.sitting_started_at, (v) => (typeof v === "string" && Number.isFinite(Date.parse(v)) ? v : bad("sitting_started_at must be a time")));
   if (partId) await partIn(client, userId, projectId, partId);
+  if (startedAt) {
+    // Versions start again at 1 with a new sitting, so the version alone can't tell it from the one the screen shows.
+    const { data: now, error: failed } = await client.from("craft_timers").select("*").eq("user_id", userId).eq("project_id", projectId).maybeSingle();
+    if (failed) throw failed;
+    if (now && Date.parse(now.sitting_started_at) !== Date.parse(startedAt)) {
+      throw new CraftWriteError(409, TIMER_WORDS.stale, "stale", { result: { status: "stale", timer: now }, view: await view(client, userId, projectId) });
+    }
+  }
   const { data, error } = await client.rpc("craft_timer", {
     p_user_id: userId, p_action: body.action as string, p_project_id: projectId,
     ...(partId ? { p_part_id: partId } : {}), ...(minutes !== null ? { p_minutes: minutes } : {}),
@@ -206,14 +222,7 @@ export async function writeTimer(client: Client, userId: string, projectId: stri
   const result = data as RpcResult;
   const fresh = await view(client, userId, projectId);
   if (result.status === "ok") return { result, view: fresh };
-  const words: Record<string, string> = {
-    stale: "Not saved: the timer changed on another screen. The screen now shows it.",
-    conflict: "Another project's timer has time that isn't saved yet.",
-    new_day: "This sitting started on an earlier day.",
-    none: "There is no timer running on this project.",
-    not_running: "The timer isn't running.",
-  };
-  throw new CraftWriteError(409, words[result.status] ?? "Not saved.", result.status, { result, view: fresh });
+  throw new CraftWriteError(409, TIMER_WORDS[result.status] ?? "Not saved.", result.status, { result, view: fresh });
 }
 
 // ── The quiet timer (085, rule 6) ───────────────────────────────────────────

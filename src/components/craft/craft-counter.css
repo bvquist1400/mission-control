@@ -52,6 +52,12 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-timer { flex: none; display: flex; align-items: center; gap: 4px; color: var(--clay-soft); }
 .ck-left .ck-clock { padding: 0 10px; border-radius: 40px; background: var(--clay-paper); font-size: 14px; font-variant-numeric: tabular-nums; }
 .ck-clock .ck-i { width: 15px; color: var(--clay-accent); }
+/* Under the pill: "Today · Adjust". The line is as tight as the piece's; the tap area reaches 44 px, down and to the sides. */
+.ck-time { flex: none; display: flex; flex-direction: column; align-items: flex-start; }
+.ck-today { display: flex; align-items: center; gap: 6px; padding-left: 10px; color: var(--clay-soft); font-size: 13px; line-height: 20px; }
+.ck-today > span::after { content: "·"; margin-left: 6px; }
+.ck-left .ck-today button { position: relative; min-height: 20px; color: var(--clay-accent); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
+.ck-today button::after { content: ""; position: absolute; inset: -2px -8px -22px; }
 .ck-left .ck-awake[aria-pressed="true"] { background: var(--clay-active); color: var(--clay-accent); }
 /* ── Left: the count ── */
 .ck-counter { flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: clamp(12px, 2vh, 24px) var(--ck-pad); text-align: center; }
@@ -141,6 +147,16 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-status .ck-i { width: 14px; height: 14px; }
 .ck-status[data-state="now"] { border: 1.5px solid var(--clay-accent); }
 .ck-status[data-state="now"]::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--clay-accent); }
+/* Adjust time */
+.ck-adjust-time { display: block; margin: 16px 0 14px; text-align: center; }
+.ck-adjust-time strong { display: block; font: normal 44px/1.1 var(--ck-serif); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.ck-adjust-time small { display: block; min-height: 20px; margin-top: 4px; color: var(--clay-soft); font-size: 14px; }
+.ck-adjust-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.ck-dialog .ck-adjust-steps button { min-height: 52px; color: var(--clay-accent); font-size: 19px; font-variant-numeric: tabular-nums; }
+.ck-dialog .ck-adjust-said { padding: 10px 12px; border-radius: 12px; background: var(--clay-active); color: var(--clay-accent); outline: 1px solid var(--clay-accent); outline-offset: -1px; }
+.ck-adjust-end { display: grid; grid-template-columns: 1fr 1.6fr; gap: 10px; margin-top: 18px; }
+.ck-adjust-end > :only-child { grid-column: 1 / -1; }
+.ck-dialog .ck-adjust-end button { min-height: 50px; }
 .ck-dialog .ck-wide { width: 100%; min-height: 50px; margin-top: 14px; }
 
 /* ── Right: the tabs ── */
