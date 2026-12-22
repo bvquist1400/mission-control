@@ -1062,36 +1062,35 @@ export async function updateWorkSession(
   return { session, forecast_line: forecast.line };
 }
 
+const ADJUST_KEYS = ["minutes", "expected_minutes", "expected_updated_at"];
 /**
- * Adjust time on a saved sitting (Craft): `minutes` is the new time, `expected_minutes` what the screen showed. Only the
- * minutes change, and the start when they need the room (startForMinutes): the day, the end, the rows and being left
- * out of speed all stay. One conditional update, so a sitting changed since is never overwritten: 409 `changed_since`
- * with the sitting as it is. Already at `minutes` (the same call sent again) is a success that changes nothing.
+ * Adjust time on a saved sitting (Craft): `minutes` is the new time, `expected_minutes` and `expected_updated_at` the
+ * sitting as the sheet opened on it. Only the minutes change, and the start when they need the room (startForMinutes): the
+ * day, the end, the rows and being left out of speed all stay. One conditional update on that opening version, never on a
+ * newer one, so a sitting changed since (and even put back, or given a note) is not overwritten: 409 `changed_since` with
+ * the sitting as it is. Already at `minutes` (the same call sent again) is a success that changes nothing.
  */
 export async function adjustSessionMinutes(supabase: SupabaseClient, userId: string, id: string, rawBody: unknown, options: { now?: Date } = {}): Promise<{ session: WorkSessionView; forecast_line: string }> {
   requireUuid(id, "id");
   const body = asRecord(rawBody);
-  const unknownKeys = Object.keys(body).filter((key) => key !== "minutes" && key !== "expected_minutes");
-  if (unknownKeys.length > 0) bad(`Unknown fields with expected_minutes: ${unknownKeys.join(", ")}`, { allowed: ["minutes", "expected_minutes"] });
+  const unknownKeys = Object.keys(body).filter((key) => !ADJUST_KEYS.includes(key));
+  if (unknownKeys.length > 0) bad(`Unknown fields with expected_minutes: ${unknownKeys.join(", ")}`, { allowed: ADJUST_KEYS });
   for (const key of ["minutes", "expected_minutes"]) {
     const value = body[key];
     if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 1440) bad(`${key} must be a whole number from 1 to 1440`);
   }
-  const minutes = body.minutes as number, expected = body.expected_minutes as number;
-  for (let tries = 0; ; tries++) {
-    const current = await readSession(supabase, userId, id);
-    if (current.minutes === minutes) break;
-    // Changed since; or its other fields keep changing under this call.
-    if (current.minutes !== expected || tries === 3) {
-      throw new WorkSessionServiceError(409, "Not saved: this sitting changed since. Nothing was changed.", { reason: "changed_since", session: current });
-    }
-    const { data, error } = await supabase.from("work_sessions")
-      .update({ minutes, started_at: startForMinutes(current, current.session_date, minutes) })
-      .eq("id", id).eq("user_id", userId).eq("minutes", expected).eq("updated_at", current.updated_at).select("id");
+  const minutes = body.minutes as number, expected = body.expected_minutes as number, opened = body.expected_updated_at;
+  if (typeof opened !== "string" || !Number.isFinite(Date.parse(opened))) bad("expected_updated_at must be the sitting's updated_at");
+  let session = await readSession(supabase, userId, id);
+  if (session.minutes !== minutes && session.minutes === expected && session.updated_at === opened) {
+    const { error } = await supabase.from("work_sessions")
+      .update({ minutes, started_at: startForMinutes(session, session.session_date, minutes) })
+      .eq("id", id).eq("user_id", userId).eq("minutes", expected).eq("updated_at", opened).select("id");
     if (error) throw rpcError(error);
-    if (data.length) break;
+    session = await readSession(supabase, userId, id);
   }
-  const session = await readSession(supabase, userId, id);
+  // Another version than the one that opened, or one that came in between.
+  if (session.minutes !== minutes) throw new WorkSessionServiceError(409, "Not saved: this sitting changed since. Nothing was changed.", { reason: "changed_since", session });
   const forecast = await getProjectForecast(supabase, userId, session.project_id, { now: options.now });
   return { session, forecast_line: forecast.line };
 }

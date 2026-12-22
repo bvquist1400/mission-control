@@ -19,7 +19,7 @@
  */
 export type QuietAction = "start" | "pause" | "settle" | "switch";
 export interface QuietBody { action: QuietAction; client_key: string; part_id?: string; expected_version?: number }
-export interface QuietReply { ok: boolean; status: number | null; reason?: string | null }
+export interface QuietReply { ok: boolean; status: number | null; reason?: string | null; /** It was a yes, but its words were lost: the screen didn't get the timer from it. */ unread?: boolean }
 /** What came of a call, and which call it was (a settle can send an unanswered tap again). `superseded`: nothing was sent, because a tap was made since, or is still going. */
 export type QuietOutcome<R extends QuietReply> = { state: "answered" | "unanswered"; action: QuietAction; reply: R } | { state: "superseded"; action: QuietAction; reply: null };
 
@@ -45,7 +45,8 @@ export function createQuietTimer<R extends QuietReply>(post: (body: QuietBody, t
     const reply = await post(body, to);
     const open = quietUnanswered(reply);
     if (call === latest) unanswered = open ? sent : null;
-    if (!open) adjustOpen = false;
+    // Only an answer that brought the timer puts the version on the screen right again.
+    if (!open && !reply.unread) adjustOpen = false;
     return { state: open ? "unanswered" : "answered", action: body.action, reply };
   }
   function queue(sent: QuietCall): Promise<QuietOutcome<R>> {

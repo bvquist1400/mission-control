@@ -8,7 +8,7 @@ export function OPTIONS(request: NextRequest) {
 }
 
 // PATCH /api/work-sessions/[id] — change a session (item_ids/rows replace its linked rows). With expected_minutes
-// (Craft's Adjust time) only { minutes, expected_minutes }: 409 changed_since when the minutes aren't those any more.
+// (Craft's Adjust time) only { minutes, expected_minutes, expected_updated_at }: 409 changed_since when it isn't that version any more.
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const auth = await requireAuthenticatedRoute(request);

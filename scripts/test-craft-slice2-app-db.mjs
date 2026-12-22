@@ -783,16 +783,19 @@ try {
     const start = sat(id).start; await save(-5); assert.deepEqual([sat(id).minutes, sat(id).start, sat(id).end], [12, start, was.end], "a break taken out");
     v = await getView(m.projectId); await save(5); assert.deepEqual([sat(id).minutes, sat(id).start], [17, start], "the room is there");
     assert.equal(everythingElse(id), rest); assert.equal(shown(m.projectId), count, "no round changed");
-    // Another field changed since: the minutes still go through. Two Saves at once from the same sheet: one wins.
-    v = await getView(m.projectId); psql(`UPDATE work_sessions SET note = 'fake note' WHERE id='${id}';`); assert.equal((await save(1)).status, 200); assert.equal(sat(id).minutes, 18);
+    // Another field changed since: said, shown as it is, nothing saved (fix round 1). Two Saves at once from the same sheet: one wins.
+    v = await getView(m.projectId); psql(`UPDATE work_sessions SET note = 'fake note' WHERE id='${id}';`); const noted = Adj.adjustOutcome(shot(v), 1, await save(1), false);
+    assert.deepEqual([noted.state, noted.target.sitting.minutes, sat(id).minutes], ["changed", 17, 17]);
+    assert.equal((await patch(id, Adj.sittingAdjustBody(noted.target.sitting, 1))).status, 200, "set again on what the sheet shows now"); assert.equal(sat(id).minutes, 18);
     v = await getView(m.projectId); const both = await Promise.all([save(5), save(1)]);
     assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]); assert.equal(sat(id).minutes, both[0].status === 200 ? 23 : 19);
     // Left out of speed stays left out.
     psql(`UPDATE work_sessions SET exclude_from_stats = true, exclude_reason = 'ripped back round 21' WHERE id='${id}';`);
     v = await getView(m.projectId); await save(1); assert.deepEqual([sat(id).out, sat(id).reason], ["t", "ripped back round 21"]);
     // Limits, unknown fields, another person's sitting, a deleted one; the plain PATCH is as it was.
-    for (const body of [{ minutes: 0, expected_minutes: 5 }, { minutes: 1441, expected_minutes: 5 }, { minutes: 5.5, expected_minutes: 5 }, { expected_minutes: 5 }, { minutes: 6, expected_minutes: 5, note: "x" }]) assert.equal((await patch(id, body)).status, 400, JSON.stringify(body));
-    const b = await user("craft-slice2-app-c"); assert.equal((await patch(id, { minutes: 30, expected_minutes: sat(id).minutes }, b)).status, 404);
+    const version = { expected_updated_at: psql(`SELECT to_json(updated_at) #>> '{}' FROM work_sessions WHERE id='${id}';`) };
+    for (const body of [{ minutes: 0, expected_minutes: 5, ...version }, { minutes: 1441, expected_minutes: 5, ...version }, { minutes: 5.5, expected_minutes: 5, ...version }, { expected_minutes: 5, ...version }, { minutes: 6, expected_minutes: 5, note: "x", ...version }, { minutes: 6, expected_minutes: 5 }, { minutes: 6, expected_minutes: 5, expected_updated_at: null }, { minutes: 6, expected_minutes: 5, expected_updated_at: "soon" }]) assert.equal((await patch(id, body)).status, 400, JSON.stringify(body));
+    const b = await user("craft-slice2-app-c"); assert.equal((await patch(id, { minutes: 30, expected_minutes: sat(id).minutes, ...version }, b)).status, 404);
     const far = await patch(id, { minutes: 300 }); assert.deepEqual([far.status, /more than start/.test(far.body.error)], [400, true]);
     // Across midnight, and with no stored times.
     const at = (iso) => `${iso}'::timestamptz`, set = (date, from, to, minutes) => psql(`UPDATE work_sessions SET session_date='${date}', started_at=${from ? `'${at(from)}` : "NULL"}, ended_at=${to ? `'${at(to)}` : "NULL"}, minutes=${minutes} WHERE id='${id}';`);
@@ -801,7 +804,7 @@ try {
     set("2026-12-19", "2026-12-20T04:50:00Z", "2026-12-20T05:20:00Z", 30); v = await getView(m.projectId); await save(10);
     assert.deepEqual([sat(id).minutes, sat(id).date, sat(id).start], [40, "2026-12-19", Date.parse("2026-12-20T04:40:00Z") / 1000]);
     set("2026-12-20", null, null, 45); v = await getView(m.projectId); await save(5); assert.deepEqual([sat(id).minutes, sat(id).date, sat(id).start, sat(id).end], [50, "2026-12-20", null, null], "two days ago, minutes only");
-    psql(`DELETE FROM work_sessions WHERE id='${id}';`); assert.equal((await patch(id, { minutes: 30, expected_minutes: 50 })).status, 404);
+    psql(`DELETE FROM work_sessions WHERE id='${id}';`); assert.equal((await patch(id, { minutes: 30, expected_minutes: 50, ...version })).status, 404);
     clearTimer();
   });
 
@@ -858,7 +861,7 @@ try {
     await correct(a, hat.m1, 2); assert.equal((await read(hat)).n, 8, "the minus");
     await undoLast(hat.projectId, await getView(hat.projectId)); assert.equal((await read(hat)).n, 7, "Undo last change");
     beganAgo(30); const sitting = (await quietly(hat, "pause")).result.saved; const paused = await read(hat); assert.equal(paused.n, paused.estimate.rows_to_go_today);
-    await patch(sitting.session_id, { minutes: 45, expected_minutes: sitting.minutes }); const longer = await read(hat);
+    await patch(sitting.session_id, Adj.sittingAdjustBody(paused.v.recent_sittings.find((x) => x.id === sitting.session_id), 45 - sitting.minutes)); const longer = await read(hat);
     assert.equal(longer.n, longer.estimate.rows_to_go_today); assert.ok(longer.estimate.minutes_to_go_today > paused.estimate.minutes_to_go_today, "more time for the same rounds: more minutes to go");
     await press.next(hat, 9); assert.deepEqual((await read(hat)).line, { text: "Done for today", bar: 1 });
     // The mittens: the Hand is open until Mark reached, so the day is a floor; then Mitten 2's Hand still is.
@@ -866,6 +869,33 @@ try {
     assert.match(open.line.text, /^At least \d+ rounds to go today/); assert.equal(open.n, open.estimate.rows_to_go_today);
     assert.equal(await reachedAt(m, "Mark reached"), 21); const after = await read(m);
     assert.match(after.line.text, /^At least /); assert.deepEqual([after.n, after.line.bar], [after.estimate.rows_to_go_today, after.estimate.front.bar]);
+    clearTimer();
+  });
+
+  await test("CT db 8 (P2-1) two screens on one saved sitting: a lost Save sent again never undoes the other's correction, nor does a first Save on a sitting changed and put back; at the wanted time already nothing is written; the pause's own reply has the version", async () => {
+    const m = await mittensAt20(); clearTimer(); await quietly(m, "start"); await press.next(m, 1); beganAgo(20);
+    const reply = await quietly(m, "pause"), id = reply.result.saved.session_id;
+    const row = () => psql(`SELECT concat_ws('|', minutes, updated_at, coalesce(note, '-')) FROM work_sessions WHERE id='${id}';`), minutes = () => sat(id).minutes;
+    const opened = async () => ({ kind: "sitting", sitting: (await getView(m.projectId)).recent_sittings.find((x) => x.id === id) }), was = minutes();
+    const save = (target, delta) => patch(id, Adj.sittingAdjustBody(target.sitting, delta));
+    // Codex's steps. A adds 5 and loses the answer; B takes the 5 off again; A's Retry is the same request.
+    const a1 = await opened(); assert.equal((await save(a1, 5)).status, 200); assert.equal(minutes(), was + 5);
+    const b1 = await opened(); assert.equal((await save(b1, -5)).status, 200); const after = row();
+    const again = Adj.adjustOutcome(a1, 5, await save(a1, 5), true);
+    assert.deepEqual([again.state, again.target?.sitting.minutes, row() === after], ["changed", was, true], "B's correction stands");
+    // Changed and put back before A's first Save.
+    const a2 = await opened(); for (const delta of [3, -3]) assert.equal((await save(await opened(), delta)).status, 200);
+    const put = row(); assert.equal(minutes(), was); assert.equal(Adj.adjustOutcome(a2, 5, await save(a2, 5), false).state, "changed"); assert.equal(row(), put);
+    // A lost Save that did land, sent again; and one another screen made first: the time is right already, so nothing is written.
+    const a3 = await opened(); await save(a3, 5); const landed = row(); assert.equal((await save(a3, 5)).status, 200); assert.equal(row(), landed);
+    psql(`UPDATE work_sessions SET note = 'fake' WHERE id='${id}';`); const withNote = row(); assert.equal((await save(a3, 5)).status, 200); assert.equal(row(), withNote);
+    // The pause's reply: its fresh view has the sitting with its version, the one a save goes through on.
+    assert.equal(reply.view.recent_sittings.find((x) => x.id === id).updated_at !== null, true);
+    const n = await mittensAt20(); await quietly(n, "start"); await press.next(n, 1); beganAgo(18); const p = await quietly(n, "pause"), fresh = p.view.recent_sittings.find((x) => x.id === p.result.saved.session_id);
+    const own = await patch(fresh.id, Adj.sittingAdjustBody(fresh, 5)); assert.deepEqual([own.status, own.body.session.minutes], [200, fresh.minutes + 5]);
+    // The read for a sitting without one gives the same version as the view.
+    const listed = await (await (await import("../src/app/api/work-sessions/route.ts")).GET(req(a, "GET", `/api/work-sessions?project_id=${n.projectId}&since=${fresh.date}`))).json();
+    assert.equal(listed.sessions.find((x) => x.id === fresh.id).updated_at, (await getView(n.projectId)).recent_sittings.find((x) => x.id === fresh.id).updated_at);
     clearTimer();
   });
 

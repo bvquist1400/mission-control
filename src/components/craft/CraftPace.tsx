@@ -22,9 +22,10 @@ export type PaceTab = "this" | "all";
 
 /**
  * The project's estimate, re-read whenever `reload` changes (rows ticked, a sitting saved, another part). A read that a newer
- * one has replaced is dropped. `behind`: the read for what is on the screen now failed, so the estimate kept is an older one.
+ * one has replaced is dropped, and the last estimate is kept: `fresh` says it is for what is on the screen now, `failed` that
+ * the read for that failed. The counter's line about today goes by both (useTodayLine).
  */
-export function useCraftPace(projectId: string, reload: string): { estimate: CraftEstimate | null; behind: boolean } {
+export function useCraftPace(projectId: string, reload: string): { estimate: CraftEstimate | null; fresh: boolean; failed: boolean } {
   const [failed, setFailed] = useState<string | null>(null);
   const [state, setState] = useState<{ key: string; estimate: CraftEstimate | null } | null>(null);
   useEffect(() => {
@@ -42,7 +43,8 @@ export function useCraftPace(projectId: string, reload: string): { estimate: Cra
     return () => { live = false; };
   }, [projectId, reload]);
   const now = `${projectId}|${reload}`;
-  return { estimate: state?.estimate ?? null, behind: failed === now && state?.key !== now };
+  const fresh = state?.key === now;
+  return { estimate: state?.estimate ?? null, fresh, failed: !fresh && failed === now };
 }
 
 /**
