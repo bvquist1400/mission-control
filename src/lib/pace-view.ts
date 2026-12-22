@@ -481,6 +481,8 @@ export interface PaceSessionLite {
   item_ids: string[];
   /** 074: rows worked on but not finished in this sitting. */
   in_progress_item_ids?: string[];
+  /** Craft slice 3: the minutes speed counts, when not all of `minutes`. */
+  speed_minutes?: number;
   extra_units: number | null;
   extra_work_type: string | null;
 }
@@ -599,7 +601,7 @@ export function buildSessionRows(
       detailParts.push(`Not counted: ${reason}`);
     } else if (byType.size === 1) {
       const [[type, units]] = [...byType];
-      const speed = Math.round(((session.minutes * 60) / units) * 10) / 10;
+      const speed = Math.round((((session.speed_minutes ?? session.minutes) * 60) / units) * 10) / 10;
       detailParts.push(`${units} ${type === "units" ? unit : type}`, `${speed.toFixed(1)} s/${unit}`);
     } else if (byType.size > 1) {
       detailParts.push(`${[...byType.values()].reduce((sum, value) => sum + value, 0)} ${unit}s, ${byType.size} work types`);

@@ -184,9 +184,9 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
     || Boolean(item.completed_at && etDateOf(item.completed_at) === today);
   const reopenedTasks = new Set(pace.items.filter((item) => item.is_done && tickedToday(item as { id: string; completed_at?: string | null }))
     .map((item) => item.task_id).filter((taskId) => taskById.get(taskId)?.status === "Done"));
-  // A round paused partway on an earlier day and finished today wasn't finished this morning: its minutes come in tomorrow.
-  const earlier = pace.sessions.filter((session) => session.session_date < today).map((session) => (session.partway_round_ids?.length
-    ? { ...session, partway_round_ids: session.partway_round_ids.filter((id) => !doneTodayIds.has(id)) } : session));
+  // A round paused partway on an earlier day and finished today wasn't finished this morning (no earlier sitting has it):
+  // its minutes come into speed tomorrow.
+  const earlier = pace.sessions.filter((session) => session.session_date < today);
   const morning = computeForecast({
     ...pace,
     tasks: pace.tasks.map((task) => (reopenedTasks.has(task.id) ? { ...task, status: "In Progress" } : task)),

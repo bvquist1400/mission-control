@@ -307,6 +307,11 @@ export interface PaceSessionInput {
    * sitting finished it. Its minutes count as a row in progress does (0 units). Absent = none.
    */
   partway_round_ids?: string[];
+  /**
+   * Craft slice 3: the minutes speed counts, when not all of `minutes` (the wait before the timer ended the sitting is
+   * left out). A day's minutes and minutes a day always use `minutes`. Absent = all.
+   */
+  speed_minutes?: number;
   extra_units: number | null;
   extra_work_type: string | null;
 }
@@ -520,6 +525,10 @@ export interface SessionAllocation {
  * adds 0 units, so its minutes land with its work type instead of the sitting
  * being dropped; the row's units are counted once, by the sitting that
  * finishes it. With no in-progress links every number is as before.
+ *
+ * Craft slice 3: a sitting that finished nothing counts toward speed only once a counted sitting in the list has
+ * finished its row, so minutes never go into speed without the row's units (not finished yet, or finished with the
+ * timer off). Until then its allocation is there, not `counted`.
  */
 export function allocateSessions(
   sessions: PaceSessionInput[],
@@ -531,6 +540,7 @@ export function allocateSessions(
   for (const entry of entries) if (entry.item_id) entryByItem.set(entry.item_id, entry);
   const taskById = new Map(tasks.map((task) => [task.id, task]));
   const allocations: SessionAllocation[] = [];
+  const finishedInSpeed = new Set(sessions.flatMap((session) => (session.exclude_from_stats ? [] : session.item_ids)));
 
   for (const session of sessions) {
     // `share` = the units that set the minutes' split; `units` = the units counted (0 for a row in progress).
@@ -548,7 +558,8 @@ export function allocateSessions(
       const entry = entryByItem.get(itemId);
       if (entry) add(entry.work_type, entry.scope, entry.units);
     }
-    for (const itemId of new Set([...(session.in_progress_item_ids ?? []), ...(session.partway_round_ids ?? [])])) {
+    const partway = [...new Set([...(session.in_progress_item_ids ?? []), ...(session.partway_round_ids ?? [])])];
+    for (const itemId of partway) {
       if (finished.has(itemId)) continue;
       const entry = entryByItem.get(itemId);
       if (entry) add(entry.work_type, entry.scope, 0, entry.units);
@@ -565,6 +576,8 @@ export function allocateSessions(
     if (parts.size === 0) continue;
 
     const list = [...parts.values()];
+    const counted = !session.exclude_from_stats && (list.some((part) => part.units > 0) || partway.every((id) => finishedInSpeed.has(id)));
+    const minutes = session.speed_minutes ?? session.minutes;
     const allPlanned = list.every((part) => planSpeeds.has(part.work_type));
     const weights = list.map((part) => part.share * (allPlanned ? planSpeeds.get(part.work_type)! : 1));
     const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
@@ -577,8 +590,8 @@ export function allocateSessions(
         work_type: part.work_type,
         scope: part.scope,
         units: part.units,
-        minutes: totalWeight > 0 ? (session.minutes * weights[index]) / totalWeight : 0,
-        counted: !session.exclude_from_stats,
+        minutes: totalWeight > 0 ? (minutes * weights[index]) / totalWeight : 0,
+        counted,
       });
     });
   }

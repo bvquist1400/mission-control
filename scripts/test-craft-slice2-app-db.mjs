@@ -869,6 +869,48 @@ try {
     clearTimer();
   });
 
+  // ── Slice 3 (Pace) ─────────────────────────────────────────────────────────
+  /** A hat of 60 even rounds, its first two knitted in 20 minutes. */
+  const paceHat = async () => {
+    clearTimer();
+    const p = seedPiece(a.id, { name: "Fake Pace Hat", stitches: 60, sections: [{ name: "Body", word: "round", rows: rows(60, (n) => `Rnd ${n} · knit`), ticked: 0 }] }), m = { projectId: p.projectId, m1: p.part };
+    await quietly(m, "start"); await press.next(m, 2); beganAgo(20); await quietly(m, "pause");
+    return m;
+  };
+  const roundSpeed = async (m) => (await speedOf(m.projectId)).speed.match(/[\d.]+/)[0];
+  const todayOf = async (m) => (await getView(m.projectId)).today.minutes;
+
+  await test("C3 db 1 (Q1) the wait before the timer stopped is in today's minutes, not in speed; Add back counts it all, its Undo takes it out again; an Adjust, and a round undone and counted again, leave it out", async () => {
+    const m = await paceHat(); assert.equal(await roundSpeed(m), "10.0");
+    // Started 200 minutes ago, rounds 3 and 4 at 10 and 20 minutes, then nothing: the timer ends 45 minutes after the last tap.
+    psql(`SET session_replication_role = replica; UPDATE work_sessions SET started_at = started_at - interval '5 hours', ended_at = ended_at - interval '5 hours' WHERE project_id='${m.projectId}';`);
+    await quietly(m, "start"); await press.next(m, 2); beganAgo(200);
+    for (const [row, ago] of [[1, 320], [2, 310], [3, 190], [4, 180]]) psql(`SET session_replication_role = replica; UPDATE craft_counter_changes SET created_at = now() - interval '${ago} minutes' WHERE kind='next' AND ticked_ids @> ARRAY(SELECT id FROM task_checklist_items WHERE craft_part_id='${m.m1}' AND craft_row=${row}) AND project_id='${m.projectId}';
+UPDATE task_checklist_items SET completed_at = now() - interval '${ago} minutes' WHERE craft_part_id='${m.m1}' AND craft_row=${row};`);
+    const cut = (await quietly(m, "settle")).result.saved; assert.deepEqual([cut.ended_by, cut.minutes, cut.rows], ["break", 65, 2]);
+    const before = await todayOf(m);
+    assert.equal(await roundSpeed(m), "10.0", "20 of its 65 minutes (before slice 3: 21.3)");
+    const added = await saved(m.projectId, "add-back", { action: "add", session_id: cut.session_id });
+    assert.equal(await todayOf(m), before + cut.cut_minutes); assert.equal(await roundSpeed(m), "55.0", "all 200 minutes");
+    await saved(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id }); assert.equal(await roundSpeed(m), "10.0");
+    await patch(cut.session_id, { minutes: 50, expected_minutes: 65 }); assert.equal(await roundSpeed(m), "10.0", "Adjusted to 50: still 20 to the last tap");
+    await patch(cut.session_id, { minutes: 65, expected_minutes: 50 });
+    await correct(a, m.m1, 3); await press.next(m, 1); const again = Number(await roundSpeed(m));
+    assert.ok(again >= 9.7 && again <= 10, `round 4 undone and counted again: its first tap is still in the log (these tests age the log a few seconds a call; without it, 7.5): ${again}`);
+    clearTimer();
+  });
+
+  await test("C3 db 2 a pause in the middle of a round: no speed while the round is open (was 25.0 min a round), nor once it is finished with the timer off; with the round's other minutes when a sitting finishes it; today always has them", async () => {
+    const m = await paceHat(), start = await todayOf(m);
+    await quietly(m, "start"); beganAgo(30); const half = (await quietly(m, "pause")).result.saved; assert.deepEqual([half.minutes, half.rows, half.partway], [30, 0, true]);
+    assert.equal(await roundSpeed(m), "10.0"); assert.equal(await todayOf(m), start + 30);
+    await press.next(m, 1); assert.equal(await roundSpeed(m), "10.0", "round 3 finished with the timer off");
+    const other = await paceHat(); await quietly(other, "start"); beganAgo(30); await quietly(other, "pause");
+    await quietly(other, "start"); await press.next(other, 1); beganAgo(4); await quietly(other, "pause");
+    assert.equal(await roundSpeed(other), "18.0", "20 + 30 + 4 minutes over 3 rounds"); assert.equal(await todayOf(other), start + 34);
+    clearTimer();
+  });
+
 } finally {
   clearTimer();
   await dropUsers();

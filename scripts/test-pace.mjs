@@ -1678,9 +1678,9 @@ test("S3: the 8-sitting window counts in-progress sittings of that type; the pla
   const sessions = [];
   for (let day = 1; day <= 9; day += 1) {
     items.push(item(`r${day}`, "t", 10, null));
-    // Odd days finish a row in 1 min; even days are 2 min on a row not finished yet.
+    // Odd days finish a row in 1 min; even days are 2 min on the row the next day finishes (slice 3: only then do they count).
     sessions.push(session({ id: `d${day}`, task_id: "t", session_date: `2026-10-${String(day).padStart(2, "0")}`, minutes: day % 2 ? 1 : 2,
-      ...(day % 2 ? { item_ids: [`r${day}`] } : { in_progress_item_ids: [`r${day}`] }) }));
+      ...(day % 2 ? { item_ids: [`r${day}`] } : { in_progress_item_ids: [`r${day + 1}`] }) }));
   }
   const entries = buildUnitEntries(tasks, items);
   const planSpeeds = computePlanSpeeds(tasks, entries); // 6 s per stitch
@@ -1692,6 +1692,41 @@ test("S3: the 8-sitting window counts in-progress sittings of that type; the pla
   near(speed.seconds_per_unit, 18, 1e-9);
   const ratio = pace.computePlanRatio(allocs, planSpeeds);
   near(ratio.ratio, (5 + 8) / ((50 * 6) / 60), 1e-9, "13 measured minutes ÷ 5 plan minutes for the 50 finished stitches");
+});
+
+test("C3: a sitting that finished nothing counts toward speed only once a counted sitting finishes its row: not while it is open, nor when it was finished with the timer off or in a sitting left out", () => {
+  const tasks = [task("t", { work_type: "knit" })];
+  const items = ["r1", "r2", "r3"].map((id) => item(id, "t", 60, null));
+  const sessions = (...more) => [session({ id: "a", task_id: "t", session_date: "2026-10-01", minutes: 20, item_ids: ["r1", "r2"] }), ...more];
+  const paused = { id: "b", task_id: "t", session_date: "2026-10-02", minutes: 30 };
+  const read = (list) => { const allocs = allocateSessions(list, tasks, buildUnitEntries(tasks, items), new Map()); const [speed] = computeMeasuredSpeeds(allocs); return [speed.seconds_per_unit, speed.n_sessions]; };
+  for (const link of ["in_progress_item_ids", "partway_round_ids"]) {
+    const b = session({ ...paused, [link]: ["r3"] });
+    assert.deepEqual(read(sessions(b)), [10, 1], `${link}: r3 is in no sitting (open, or finished with the timer off)`);
+    assert.deepEqual(read(sessions(b, session({ id: "c", task_id: "t", session_date: "2026-10-03", minutes: 4, item_ids: ["r3"] }))), [18, 3], `${link}: 54 min over 180 stitches`);
+    assert.deepEqual(read(sessions(b, session({ id: "c", task_id: "t", session_date: "2026-10-03", minutes: 4, item_ids: ["r3"], exclude_from_stats: true }))), [10, 1], `${link}: finished in a sitting left out of speed`);
+  }
+  const forecast = computeForecast(input({ tasks, items, sessions: sessions(session({ ...paused, in_progress_item_ids: ["r3"] })) }));
+  assert.equal(forecast.minutes_in_cadence_window, 50, "the days still count all of it");
+});
+
+const { minutesToLastTap } = await import("../src/lib/work-sessions/speed-minutes.ts").catch(() => ({}));
+test("C3: a sitting the timer ended counts up to its last tap in speed, all of it in the day; with an Adjust, never more than it has", () => {
+  const at = (time) => Date.parse(`2026-10-02T${time}:00Z`), sit = (minutes, start = "17:00") => ({ minutes, started_at: start && `2026-10-02T${start}:00Z`, ended_at: "2026-10-02T18:05:00Z" });
+  const taps = [at("16:50"), at("17:10"), at("17:20"), at("19:00")];
+  assert.equal(minutesToLastTap(sit(65), taps, true), 20, "17:00 to 17:20; the 45 minute wait is out");
+  assert.equal(minutesToLastTap(sit(50), taps, true), 20, "taken down to 50: he still knitted 20 to the last tap");
+  assert.equal(minutesToLastTap(sit(15), taps, true), 15, "taken down to 15: 15");
+  assert.equal(minutesToLastTap(sit(95, "16:30"), taps, true), 50, "30 more at the start (he forgot to start)");
+  assert.equal(minutesToLastTap(sit(65, null), taps, true), 20, "no start: the minutes before its end");
+  assert.equal(minutesToLastTap(sit(65), [at("17:00")], true), 1, "a tap right at the start: a minute, as a pause there would save");
+  assert.equal(minutesToLastTap(sit(65), [at("16:50")], false), 0, "no tap in it: all of it is the wait");
+  assert.equal(minutesToLastTap(sit(65), [], true), null, "rounds in it, but none of their taps left: not known, so it counts as it is");
+  assert.equal(minutesToLastTap({ minutes: 65, started_at: null, ended_at: null }, taps, true), null);
+  const tasks = [task("t", { work_type: "knit" })], items = ["r1", "r2"].map((id) => item(id, "t", 60, null));
+  const forecast = computeForecast(input({ tasks, items, sessions: [session({ id: "a", task_id: "t", session_date: "2026-10-02", minutes: 65, speed_minutes: 20, item_ids: ["r1", "r2"] })] }));
+  assert.equal(forecast.measured_speeds[0].seconds_per_unit, 10);
+  assert.deepEqual([forecast.minutes_in_cadence_window, forecast.longest_day_minutes], [65, 65], "the day keeps the wait");
 });
 
 test("S3 project page sittings: a row in progress reads \"part of row 63\", never as a finished row; a ripped-back sitting shows its reason", () => {
