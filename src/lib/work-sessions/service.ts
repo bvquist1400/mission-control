@@ -231,7 +231,30 @@ async function loadProjectSessions(supabase: SupabaseClient, userId: string, pro
   return sessions.map((session) => withLinks(session, links));
 }
 
-function toPaceSession(session: WorkSessionView): PaceSessionInput {
+/** Where 085's quiet timer saves a sitting (`source_ref`). */
+const QUIET_SITTING = "client:quiet:";
+let warnedNoPartwayRounds = false;
+/**
+ * Craft slice 2 (085's craft_partway_rounds): on an open measured section the quiet timer saves a pause with no finished
+ * round as minutes with no row (a link to an unticked round would stop Mark reached). Once the round is finished, this
+ * names it per sitting, so its speed counts all its minutes. Asked only when the project has such a sitting; before 085: none.
+ */
+async function loadPartwayRounds(supabase: SupabaseClient, userId: string, projectId: string, sessions: WorkSessionView[]): Promise<Map<string, string[]>> {
+  const rounds = new Map<string, string[]>();
+  if (!sessions.some((session) => session.source_ref?.startsWith(QUIET_SITTING) && !session.item_ids.length && !session.in_progress_item_ids.length)) return rounds;
+  const { data, error } = await supabase.rpc("craft_partway_rounds", { p_user_id: userId, p_project_id: projectId });
+  if (error) {
+    if (error.code !== "PGRST202" && error.code !== "42883") throw error;
+    if (!warnedNoPartwayRounds) console.error("craft_partway_rounds is missing (migration 085 not applied); minutes before a pause are left out of speed");
+    warnedNoPartwayRounds = true;
+    return rounds;
+  }
+  for (const row of (data ?? []) as Array<{ session_id: string; item_id: string }>) rounds.set(row.session_id, [row.item_id]);
+  return rounds;
+}
+
+const toPaceSession = (partway: Map<string, string[]>) => (session: WorkSessionView): PaceSessionInput => {
+  const rounds = partway.get(session.id);
   return {
     id: session.id,
     task_id: session.task_id,
@@ -243,10 +266,11 @@ function toPaceSession(session: WorkSessionView): PaceSessionInput {
     exclude_from_stats: session.exclude_from_stats,
     item_ids: session.item_ids,
     in_progress_item_ids: session.in_progress_item_ids,
+    ...(rounds ? { partway_round_ids: rounds } : {}),
     extra_units: session.extra_units,
     extra_work_type: session.extra_work_type,
   };
-}
+};
 
 interface LoadedProject {
   project: ProjectRow;
@@ -254,6 +278,8 @@ interface LoadedProject {
   tasks: TaskRow[];
   items: ItemRow[];
   sessions: WorkSessionView[];
+  /** Slice 2: the round each quiet sitting with no rows was spent on (`loadPartwayRounds`), by sitting. */
+  partwayRounds: Map<string, string[]>;
   /** Slice 2 (Pace P3): every open measured section with rows still left (left ≥ 1), whether or not any are unsaved. */
   openSections: OpenMeasuredSection[];
 }
@@ -273,7 +299,10 @@ async function loadProjectData(supabase: SupabaseClient, userId: string, project
     loadProjectSessions(supabase, userId, projectId),
   ]);
   if (sectionsResult.error) throw sectionsResult.error;
-  const items = await loadItems(supabase, userId, tasks.map((task) => task.id));
+  const [items, partwayRounds] = await Promise.all([
+    loadItems(supabase, userId, tasks.map((task) => task.id)),
+    loadPartwayRounds(supabase, userId, projectId, sessions),
+  ]);
   const open = await openMeasuredItems(supabase, userId, projectId, items);
   return {
     project,
@@ -281,6 +310,7 @@ async function loadProjectData(supabase: SupabaseClient, userId: string, project
     tasks,
     items: [...items, ...open.items],
     sessions,
+    partwayRounds,
     openSections: open.sections,
   };
 }
@@ -393,7 +423,8 @@ async function pooledRatesForUnit(
   for (const project of projects) {
     const tasks = await loadProjectTasks(supabase, userId, project.id);
     const items = await loadItems(supabase, userId, tasks.map((task) => task.id));
-    const sessions = (await loadProjectSessions(supabase, userId, project.id)).map(toPaceSession);
+    const saved = await loadProjectSessions(supabase, userId, project.id);
+    const sessions = saved.map(toPaceSession(await loadPartwayRounds(supabase, userId, project.id, saved)));
     loaded.push({ project, tasks, items, sessions });
   }
   return {
@@ -417,7 +448,7 @@ function paceInputFrom(data: LoadedProject, today: string, otherProjectRates: Cr
     sections: data.sections.map((section) => ({ id: section.id, planned_start: section.planned_start, planned_end: section.planned_end })),
     tasks: data.tasks,
     items: data.items,
-    sessions: data.sessions.map(toPaceSession),
+    sessions: data.sessions.map(toPaceSession(data.partwayRounds)),
     today,
     otherProjectRates,
   };

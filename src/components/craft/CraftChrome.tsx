@@ -7,6 +7,7 @@
 import Link from "next/link";
 import { useEffect, useId, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { craftProjectHref, type CraftProjectOption, type MatchOffer } from "@/lib/craft";
+import type { ProjectSwitch } from "@/components/craft/useProjectSwitch";
 import type { LastChange } from "@/lib/craft/last-change";
 import { applyThemeColorMeta, pageIsDark, themeCookieString, watchPageDark } from "@/lib/theme";
 
@@ -85,18 +86,23 @@ export function CraftHeader({ mode, onMode, onProjects, menu }: { mode: CraftMod
 }
 
 // ── The dialogs ──────────────────────────────────────────────────────────────
-/** "Your projects": each opens at its own place, so the count you left is the count you find. */
-export function ProjectsDialog({ projects, currentId, currentName, onClose }: { projects: CraftProjectOption[]; currentId: string; currentName: string; onClose: () => void }) {
+/**
+ * "Your projects": each opens at its own place, so the count you left is the count you find. Choosing one saves the
+ * running sitting first (`change`); with no answer the list stays, says so (`unsaved`) and offers Retry.
+ */
+export function ProjectsDialog({ projects, currentId, currentName, change, unsaved, onClose }: { projects: CraftProjectOption[]; currentId: string; currentName: string; change: ProjectSwitch; unsaved: string; onClose: () => void }) {
   // The shown project is always listed, even if the list was read a moment before it existed.
   const list = projects.some((project) => project.id === currentId) ? projects : [{ id: currentId, name: currentName, craft: "", progress: null }, ...projects];
   return (
     <CraftDialog title="Your projects" onClose={onClose}>
-      <p>Resume where you left off.</p>
+      {change.failed ? (
+        <div className="ck-unsaved" role="alert"><p>{unsaved}</p><button type="button" className="ck-outline" onClick={change.retry}>Retry</button><button type="button" onClick={change.onAnyway}>Open {list.find((project) => project.id === change.failed)?.name ?? "it"} anyway</button></div>
+      ) : <p>Resume where you left off.</p>}
       <div className="ck-lines">{list.map((project) => {
         const here = project.id === currentId;
         const body = <><i className="ck-status" data-state={here ? "now" : "later"} aria-hidden="true" /><span>{project.name}<small>{[project.section, project.place].filter(Boolean).join(" · ") || (here ? "On the screen" : "No parts yet")}</small></span><Icon name="right" /></>;
         return here ? <button key={project.id} type="button" className="ck-line" aria-current="page" onClick={onClose}>{body}</button>
-          : <Link key={project.id} href={craftProjectHref(project.id)} className="ck-line">{body}</Link>;
+          : <Link key={project.id} href={craftProjectHref(project.id)} className="ck-line" onClick={(event) => change.onLink(event, project.id)} aria-busy={change.busy === project.id || undefined}>{body}</Link>;
       })}</div>
     </CraftDialog>
   );

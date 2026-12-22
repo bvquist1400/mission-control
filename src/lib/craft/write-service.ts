@@ -217,12 +217,13 @@ export async function writeTimer(client: Client, userId: string, projectId: stri
 }
 
 // ── The quiet timer (085, rule 6) ───────────────────────────────────────────
-const QUIET_ACTIONS = ["start", "pause", "settle"] as const;
+const QUIET_ACTIONS = ["start", "pause", "settle", "switch"] as const;
 /**
- * POST /api/craft/[id]/quiet-timer: { action: start | pause | settle, client_key, part_id?, expected_version? }.
+ * POST /api/craft/[id]/quiet-timer: { action: start | pause | settle | switch, client_key, part_id?, expected_version? }.
  * One call to 085's craft_timer_quiet: start (a running timer elsewhere, or a paused one, is saved first), pause (the
- * sitting is saved now, or cut at the last tap + break time) and settle (saved only when past the break time; the
- * screen sends it on load and when it is visible again). `client_key` is the tap's one-time key: a retry sends the same
+ * sitting is saved now, or cut at the last tap + break time), settle (saved only when past the break time; the screen
+ * sends it on load and when it is visible again) and switch (this project was chosen in the app: a timer running on
+ * another one is saved, and none starts here). `client_key` is the tap's one-time key: a retry sends the same
  * one and gets the first reply (`duplicate`). Replies `{ result, view }`: result.saved is the sitting saved (or null),
  * result.timer the timer (or null; it can be another project's), result.today_minutes this project's minutes today.
  * Pause with nothing running here is 200 with status `none`; a pause from an out-of-date screen is 409 `stale`.

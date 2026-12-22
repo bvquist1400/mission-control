@@ -40,7 +40,7 @@ export interface CounterProps {
   /** A tap that never got an answer: the same one-time key again. */
   onRetry: (() => void) | null;
   awake: boolean; ravelry: boolean; notes: { id: string; text: string }[]; undoFinish: boolean;
-  on: { projects: () => void; parts: () => void; timer: () => void; awake: () => void; cue: (does: CueAction) => void; next: () => void; undo: () => void; count: (to: number) => void; note: () => void; pattern: () => void; ravelry: () => void };
+  on: { projects: () => void; parts: () => void; timer: () => void; elsewhere: () => void; awake: () => void; cue: (does: CueAction) => void; next: () => void; undo: () => void; count: (to: number) => void; note: () => void; pattern: () => void; ravelry: () => void };
   patternRef?: Ref<HTMLButtonElement>;
 }
 
@@ -104,7 +104,11 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
           ) : (
             <>
               <button type="button" className="ck-note" onClick={on.note} aria-label="Add a note" title="Add a note"><Icon name="pen" /><span>Note</span></button>
-              <LastTap view={view} offset={offset} />
+              {view.other_timer?.running
+                // Another project's timer is running (this screen never stops it by itself): said where "Last tap" is, so the count keeps its room.
+                ? <div className="ck-elsewhere" role="status"><span><span className="ck-other">{view.other_timer.project_name}</span> <span>timer is running</span></span>
+                    <button type="button" onClick={on.elsewhere} disabled={locked} aria-busy={busy === "other-timer" || undefined} aria-label={`Pause the ${view.other_timer.project_name} timer`}>Pause</button></div>
+                : <LastTap view={view} offset={offset} />}
               <button type="button" className="ck-phone" onClick={on.pattern} ref={patternRef}><Icon name="book" />Pattern</button>
               {ravelry ? <button type="button" className="ck-desk" onClick={on.ravelry} aria-label="Ravelry" title="Ravelry"><Icon name="yarn" /><span>Ravelry</span></button> : <span className="ck-desk" />}
             </>

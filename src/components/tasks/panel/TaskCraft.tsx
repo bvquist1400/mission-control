@@ -4,11 +4,15 @@
  * Craft slice 2: a task that holds a craft section or rows shows one line in the task panel, the project's place as its
  * counter shows it, and one Resume button to the counter. Nothing is counted from the panel.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { buttonClasses } from "@/components/ui/Button";
+import { Button, buttonClasses } from "@/components/ui/Button";
+import { useProjectSwitch } from "@/components/craft/useProjectSwitch";
 import type { TaskCraft } from "@/lib/craft/loader";
+import { newIdempotencyKey } from "@/lib/craft/actions";
 import { isMeasureStepText } from "@/lib/craft/measured";
+import { switchUnsavedText, type SwitchReply } from "@/lib/craft/project-switch";
+import { createQuietTimer } from "@/lib/craft/quiet-timer";
 
 export type TaskCraftState = { status: "loading" } | { status: "failed" } | { status: "ready"; craft: TaskCraft };
 
@@ -43,14 +47,29 @@ export function craftStepState(state: TaskCraftState, item: { id: string; text: 
   return state.status === "loading" && isMeasureStepText(item.text) ? "wait" : null;
 }
 
-/** "Winter mittens · Hand · Repeats completed 20" and Resume knitting; nothing for a task with no craft in it. */
+/** The switch, sent to the project being opened (085 saves a timer running on any other one). */
+async function postSwitch(body: object, to: string | null): Promise<SwitchReply> {
+  try {
+    const res = await fetch(`/api/craft/${to}/quiet-timer`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const json = await res.json().catch(() => null) as Record<string, unknown> | null;
+    return { ok: res.ok, status: res.status, reason: (json?.reason as string | undefined) ?? null, body: json };
+  } catch { return { ok: false, status: null, body: null }; }
+}
+
+/**
+ * "Winter mittens · Hand · Repeats completed 20" and Resume knitting; nothing for a task with no craft in it. Resume is a
+ * choice of project, so a timer running on another one is saved first; with no answer it says so and offers Retry.
+ */
 export function TaskCraftLine({ state }: { state: TaskCraftState }) {
+  const quiet = useMemo(() => createQuietTimer(postSwitch, newIdempotencyKey), []);
+  const change = useProjectSwitch(quiet, { needsAnswer: true });
   const resume = state.status === "ready" ? state.craft.resume : null;
   if (!resume) return null;
   return (
     <section className="tp-craft" aria-label="Craft">
       <p>{resume.line}</p>
-      <Link href={`/craft/${resume.project_id}`} className={buttonClasses({ variant: "primary" })}>{resume.craft === "crochet" ? "Resume crochet" : "Resume knitting"}</Link>
+      <Link href={`/craft/${resume.project_id}`} className={buttonClasses({ variant: "primary" })} onClick={(event) => change.onLink(event, resume.project_id)} aria-busy={change.busy !== null || undefined}>{resume.craft === "crochet" ? "Resume crochet" : "Resume knitting"}</Link>
+      {change.failed && <div className="tp-craft-unsaved" role="alert"><p>{switchUnsavedText(null)}</p><Button type="button" variant="secondary" size="sm" onClick={change.retry}>Retry</Button><Button type="button" variant="ghost" size="sm" onClick={change.onAnyway}>Open anyway</Button></div>}
     </section>
   );
 }

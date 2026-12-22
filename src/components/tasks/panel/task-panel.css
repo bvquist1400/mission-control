@@ -315,6 +315,14 @@ html.tp-resizing .tp-reflow {
   font: 500 15px/1.4 var(--font-sans);
   overflow-wrap: anywhere;
 }
+.tp-craft-unsaved {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.tp-craft-unsaved p { flex: 1 1 100%; }
 .tp-craft a {
   display: inline-flex;
   align-items: center;

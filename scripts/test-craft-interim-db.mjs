@@ -53,6 +53,7 @@ async function user() {
   const client = createClient(url, anon, { auth: { persistSession: false, autoRefreshToken: false } });
   const login = await client.auth.signInWithPassword({ email, password });
   if (login.error) throw login.error;
+  for (let i = 0; i < 20 && /issued at future/i.test((await client.from("craft_projects").select("project_id").limit(1)).error?.message ?? ""); i++) await new Promise((wait) => setTimeout(wait, 500)); // the stack's clock can run behind
   return { id: data.user.id, client };
 }
 process.env.NEXT_PUBLIC_SUPABASE_URL = url;

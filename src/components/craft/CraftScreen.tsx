@@ -25,6 +25,8 @@ import { checkFirstActions } from "@/lib/craft/check-first";
 import { arrivalText, carryAfter, counterModel, dayClockSeconds, noticeMs, type CueAction } from "@/lib/craft/counter-view";
 import { undoKey, type LastChange, type UndoRequest } from "@/lib/craft/last-change";
 import { createQuietTimer, type QuietOutcome } from "@/lib/craft/quiet-timer";
+import { savedElsewhereText, switchUnsavedText, takeNote, type QuietSaved } from "@/lib/craft/project-switch";
+import { useProjectSwitch } from "@/components/craft/useProjectSwitch";
 import "./craft.css";
 import "./craft-clay.css";
 import "./craft-counter.css";
@@ -112,10 +114,10 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     } catch { setOffline(true); }
   }, [projectId, accept]);
 
-  const send: Send = useCallback(async (kind, body, method = "POST") => {
+  const sendTo = useCallback(async (target: string, kind: Parameters<Send>[0], body: Record<string, unknown>, method: "POST" | "DELETE" = "POST"): Promise<SendReply> => {
     let res: Response;
     try {
-      res = await fetch(`/api/craft/${projectId}/${kind}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      res = await fetch(`/api/craft/${target}/${kind}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     } catch {
       setOffline(true);
       return { ok: false, status: null, body: null, error: writeFailureText(null, null) };
@@ -126,7 +128,8 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     const saved = kind === "quiet-timer" ? Boolean((json?.result as { saved?: unknown } | undefined)?.saved) : kind !== "notes" && kind !== "match";
     if (res.ok && saved) setWrites((n) => n + 1);
     return { ok: res.ok, status: res.status, body: json, error: res.ok ? null : writeFailureText(res.status, json as { error?: string } | null) };
-  }, [projectId, accept]);
+  }, [accept]);
+  const send: Send = useCallback((kind, body, method) => sendTo(projectId, kind, body, method), [projectId, sendTo]);
 
   /**
    * A write from the screen itself (not a sheet). No answer: the same body, with the same one-time key, can be sent
@@ -147,24 +150,26 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   }, [send, hush, fail]);
 
   // ── The quiet timer ────────────────────────────────────────────────────────
-  const quiet = useMemo(() => createQuietTimer(async (body) => {
-    const reply = await send("quiet-timer", { ...body });
+  const quiet = useMemo(() => createQuietTimer(async (body, to) => {
+    const reply = await sendTo(to ?? projectId, "quiet-timer", { ...body });
     return { ...reply, reason: (reply.body?.reason as string | undefined) ?? null };
-  }, newIdempotencyKey), [send]);
+  }, newIdempotencyKey), [projectId, sendTo]);
   /** What a timer call did, in a few words (nothing when it simply runs or saved as expected). */
   const timerSaid = useCallback((out: QuietOutcome<SendReply & { reason: string | null }>, other: string | null, shown: number | null) => {
     if (out.state !== "answered") return;
     if (!out.reply.ok) { fail(out.reply.error ?? "The timer wasn't saved. Try again."); return; }
-    const result = out.reply.body?.result as { status?: string; saved?: { minutes: number; ended_by: string | null; project_id: string } | null; today_minutes?: number } | undefined;
-    const fresh = out.reply.body?.view as Screen | undefined;
+    const result = out.reply.body?.result as { status?: string; saved?: QuietSaved | null; today_minutes?: number } | undefined;
+    const reply = out.reply.body?.view as Screen | undefined;
+    // Paused from here, the timer was another project's: that project's view isn't this screen's, so it is read again.
+    const elsewhere = Boolean(reply && reply.project?.id !== projectId), fresh = elsewhere ? undefined : reply;
+    if (elsewhere) void refresh();
     const saved = result?.saved ?? null;
     const today = result?.today_minutes ?? fresh?.today.minutes ?? 0;
-    if (saved?.ended_by === "break") { setCarry(null); say(`${saved.project_id === projectId ? "Timer" : `${other ?? "The other"} timer`} ended at your break time · ${minutesText(saved.minutes)} saved. Add back is in Pace.`); return; }
-    if (out.action === "start" && saved && saved.project_id !== projectId) { say(`${minutesText(saved.minutes)} saved on ${other ?? "the other project"}.`); return; }
+    if (saved && saved.project_id !== projectId) { if (saved.ended_by === "break") setCarry(null); say(savedElsewhereText(saved, other)); return; }
+    if (saved?.ended_by === "break") { setCarry(null); say(`Timer ended at your break time · ${minutesText(saved.minutes)} saved. Add back is in Pace.`); return; }
     if (saved && shown !== null && fresh) { setCarry({ date: fresh.today.date, minutes: today, seconds: carryAfter(shown, today) }); return; }
     if (out.action === "pause" && result?.status === "ok" && !saved) { setCarry(null); say("Under a minute, so nothing was saved."); }
-  }, [fail, say, projectId]);
-
+  }, [fail, say, projectId, refresh]);
   // Settle on load and when the page is visible again (a GET never writes); every 30 s while visible, read only.
   useEffect(() => {
     let live = true;
@@ -174,7 +179,12 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
       timerSaid(out, null, null);
       if (out.state !== "answered" || !out.reply.ok) void refresh();
     };
-    const first = setTimeout(() => { void settle(); }, 0);
+    const first = setTimeout(() => {
+      // Opened by a choice that saved another project's sitting: its words, once.
+      const said = takeNote(projectId);
+      if (said) say(said);
+      void settle();
+    }, 0);
     let interval: ReturnType<typeof setInterval> | null = null;
     const start = () => { if (!interval) interval = setInterval(() => { void refresh(); }, VIEW_REFRESH_MS); };
     const stop = () => { if (interval) { clearInterval(interval); interval = null; } };
@@ -191,7 +201,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
       document.removeEventListener("visibilitychange", onVisibility); window.removeEventListener("pageshow", onVisibility);
       window.removeEventListener("online", onOnline); window.removeEventListener("offline", onOffline);
     };
-  }, [quiet, refresh, timerSaid]);
+  }, [quiet, refresh, timerSaid, projectId, say]);
   // Offline: ask again every few seconds, sending an unanswered timer tap first; the buttons come back with the answer.
   useEffect(() => {
     if (!offline) return;
@@ -215,6 +225,20 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     timerSaid(out, other, shown);
     if (out.state === "unanswered" && out.reply.status !== null) fail(out.reply.error ?? "The timer wasn't saved.", () => { void quiet.retry()?.then((again) => timerSaid(again, other, shown)); });
   }
+
+  /** The timer running on another project, paused from here (this screen never stops it by itself). */
+  const elsewhere = view.other_timer?.running ? view.other_timer : null;
+  async function pauseElsewhere() {
+    if (!elsewhere) return;
+    const name = elsewhere.project_name;
+    setBusy("other-timer"); hush();
+    const out = await quiet.pause(null, elsewhere.version, elsewhere.project_id);
+    setBusy(null);
+    timerSaid(out, name, null);
+    if (out.state === "unanswered" && out.reply.status !== null) fail(out.reply.error ?? "The timer wasn't saved.", () => { void quiet.retry()?.then((again) => timerSaid(again, name, null)); });
+  }
+  const runningName = running ? view.project.name : elsewhere?.project_name ?? null;
+  const change = useProjectSwitch(quiet, { needsAnswer: runningName !== null, onStayed: (saved) => { say(savedElsewhereText(saved)); void refresh(); } });
 
   // ── The page around it ─────────────────────────────────────────────────────
   // Unfolding or rotating into two panes brings a scrolled page back to the top (each pane scrolls on its own).
@@ -518,7 +542,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
         <div className="ck-panes">
           <CraftCounter model={model} view={view} offset={offset} carry={carrySeconds} busy={busy} offline={offline} hidden={reading} notice={notice}
             onDismiss={() => { hush(); setUnsent(null); }} onRetry={retry} awake={screenOn} ravelry={ravelryOpen} notes={rowNotes} undoFinish={Boolean(finishing || reachedUndo || hasRows)} patternRef={patternButton}
-            on={{ projects: () => setSheet("projects"), parts: () => setSheet("parts"), timer: () => { void toggleTimer(); }, awake: toggleAwake, cue, next: nextRow, undo: undoFinish, count: setCount,
+            on={{ projects: () => setSheet("projects"), parts: () => setSheet("parts"), timer: () => { void toggleTimer(); }, elsewhere: () => { void pauseElsewhere(); }, awake: toggleAwake, cue, next: nextRow, undo: undoFinish, count: setCount,
               note: () => setSheet("note"), pattern: () => showTab("pattern"), ravelry: openRavelry }} />
           <CraftDetails view={view} busy={busy} hidden={!reading} tab={tab} ravelryLink={ravelryLink} ravelryOpen={ravelryOpen} lastSend={lastSend} offline={offline} send={send} closeRef={closeButton} paneRef={patternPane}
             on={{ close: () => setReading(false), tab: showTab, checks: (label, ids) => { void markChecks(label, ids); }, addNote: () => setSheet("note"),
@@ -528,7 +552,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
       )}
       {mode === "pace" && <PaceNote offline={offline} retry={retry} notice={notice} onDismiss={() => { hush(); setUnsent(null); }} />}
 
-      {sheet === "projects" && <ProjectsDialog projects={view.projects ?? []} currentId={projectId} currentName={view.project.name} onClose={close} />}
+      {sheet === "projects" && <ProjectsDialog projects={view.projects ?? []} currentId={projectId} currentName={view.project.name} change={change} unsaved={switchUnsavedText(runningName)} onClose={() => { change.cancel(); close(); }} />}
       {sheet === "match" && offer && <MatchDialog offer={offer} onPick={match} onClose={close} />}
       {sheet === "last-change" && view.last_change && <LastChangeDialog change={view.last_change} partCount={view.parts.length} busy={busy !== null} onClose={close} onUndo={() => { const change = view.last_change!; close(); takeBack(change); }} />}
       {part && sheet === "log" && <LogSittingSheet open onClose={close} view={view} part={part} send={send} onSaved={(reply) => { close(); onSittingSaved(reply); }} />}

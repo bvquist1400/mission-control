@@ -410,7 +410,8 @@ await test("Screen copy: plain words, no vendor names; the header has no Read on
 });
 await test("Screen wiring: every write goes to /api/craft/<id>/<row|quiet-timer|sittings|total|notes>; replies' view replaces the screen; re-read on show and every 30 s; Wake Lock re-asked on visibilitychange and resize", () => {
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(src, /fetch\(`\/api\/craft\/\$\{projectId\}\/\$\{kind\}`/);
+  assert.match(src, /fetch\(`\/api\/craft\/\$\{target\}\/\$\{kind\}`/);
+  assert.match(src, /const send: Send = useCallback\(\(kind, body, method\) => sendTo\(projectId, kind, body, method\)/, "the screen's own writes go to its own project");
   assert.match(src, /if \(json && typeof json === "object" && "view" in json\) accept\(json\.view as Screen\)/);
   assert.match(src, /setInterval\(\(\) => \{ void refresh\(\); \}, VIEW_REFRESH_MS\)/);
   assert.match(src, /addEventListener\("visibilitychange", onVisibility\)/);

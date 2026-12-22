@@ -302,6 +302,11 @@ export interface PaceSessionInput {
    * their share of the minutes to the row's work type with 0 units. Absent = none.
    */
   in_progress_item_ids?: string[];
+  /**
+   * Craft slice 2 (085's `craft_partway_rounds`): the round a sitting saved with no rows was spent on, once a later
+   * sitting finished it. Its minutes count as a row in progress does (0 units). Absent = none.
+   */
+  partway_round_ids?: string[];
   extra_units: number | null;
   extra_work_type: string | null;
 }
@@ -543,7 +548,7 @@ export function allocateSessions(
       const entry = entryByItem.get(itemId);
       if (entry) add(entry.work_type, entry.scope, entry.units);
     }
-    for (const itemId of new Set(session.in_progress_item_ids ?? [])) {
+    for (const itemId of new Set([...(session.in_progress_item_ids ?? []), ...(session.partway_round_ids ?? [])])) {
       if (finished.has(itemId)) continue;
       const entry = entryByItem.get(itemId);
       if (entry) add(entry.work_type, entry.scope, 0, entry.units);

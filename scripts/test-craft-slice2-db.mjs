@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import {
-  url, anon, key, psql, sleep, test, finish, user, dropUsers, rpc, rpcError, age, tapKey, next, nexts, correct, seedMittens, seedPiece, snapshot,
+  url, anon, key, psql, sleep, test, finish, user, dropUsers, rpc, rpcError, age, tapKey, next, nexts, correct, seedMittens, seedPiece, snapshot, convert, doneIn,
 } from "./fixtures/craft/slice1.mjs";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = url;
@@ -25,6 +25,7 @@ const addBackRoute = await import("../src/app/api/craft/[projectId]/add-back/rou
 const quietRoute = await soft("../src/app/api/craft/[projectId]/quiet-timer/route.ts");
 const gaugeRoute = await soft("../src/app/api/craft/[projectId]/row-gauge/route.ts");
 const { getCraftPace } = await import("../src/lib/craft/pace-service.ts");
+const { getProjectForecast } = await import("../src/lib/work-sessions/service.ts");
 
 const ctx = (projectId) => ({ params: Promise.resolve({ projectId }) });
 const req = (who, path, body) => {
@@ -331,6 +332,213 @@ INSERT INTO work_session_items (session_id, checklist_item_id, user_id, in_progr
     const left = est.sheet.facts.find((f) => f.key === "left");
     assert.equal(left?.strong, "At least 1 round", JSON.stringify(left));
     assert.deepEqual(est.parts.map((line) => line.text.replace(/ · .*$/, "")), ["At least 1 round left"], JSON.stringify(est.parts));
+  });
+
+  // ── Fix round 1: time before a pause, Mark reached, and switching projects ──
+  /** Moves the whole project's past back, so the next sitting comes later. `days` moves the sittings' days too. */
+  const later = (projectId, minutes, days = 0) => psql(`SET session_replication_role = replica;
+UPDATE work_sessions SET started_at = started_at - interval '${minutes} minutes', ended_at = ended_at - interval '${minutes} minutes', created_at = created_at - interval '${minutes} minutes', session_date = session_date - ${days} WHERE project_id = '${projectId}';
+UPDATE craft_counter_changes SET created_at = created_at - interval '${minutes} minutes' WHERE project_id = '${projectId}';
+UPDATE craft_frogs SET created_at = created_at - interval '${minutes} minutes' WHERE part_id IN (SELECT id FROM craft_parts WHERE project_id = '${projectId}');
+UPDATE task_checklist_items SET completed_at = completed_at - interval '${minutes} minutes' WHERE completed_at IS NOT NULL AND task_id IN (SELECT id FROM tasks WHERE project_id = '${projectId}');`);
+  let hat = null;
+  /** One quiet sitting of `min` minutes with `rounds` Nexts, ended by pause, a switch or the break cut. */
+  const sit = async (m, min, { rounds = 0, end = "pause", days = 0 } = {}) => {
+    clearTimer(a);
+    await quiet(a, "start", m.projectId, { part: m.m1 });
+    if (rounds) await nexts(a, m.projectId, m.m1, rounds);
+    timerAt(a, m.projectId, { sittingAgoMin: end === "break" ? min + 200 : min });
+    let r;
+    if (end === "switch") { hat ??= seedHat(a); r = await quiet(a, "switch", hat.projectId); } else r = await quiet(a, end === "break" ? "settle" : "pause", m.projectId, { part: m.m1 });
+    assert.deepEqual([r.saved?.minutes, r.saved?.ended_by, r.saved?.rows], [min, end, rounds], JSON.stringify(r));
+    later(m.projectId, 10 + days * 1440, days);
+    return r.saved;
+  };
+  /** Two mittens alike: the Hand listed (the control), and measured by Convert. 15 rounds knitted, round 16 is next. */
+  const pair = async () => {
+    const listed = seedMittens(a.id, { damaged: false }), measured = seedMittens(a.id, { damaged: false });
+    await convert(a, measured.projectId, [measured.segs.hand]);
+    later(measured.projectId, 60);
+    return { listed, measured };
+  };
+  /** Seconds a round (36 sts; the app rounds the seconds a stitch) for knit rounds here (null = no measured speed), minutes behind it, the work left and the finish. */
+  const paceOf = async (m) => {
+    const { forecast: f } = await getProjectForecast(a.client, a.id, m.projectId);
+    const t = f.work_types.find((x) => x.work_type === "stockinette");
+    return { speed: t.source === "measured" ? Math.round(t.seconds_per_unit * 36) : null, sittings: t.n_sessions, left: f.work_left_minutes === null ? null : Math.round(f.work_left_minutes * 100) / 100, finish: f.projected_finish };
+  };
+  const hand = (m) => doneIn(m.m1, m.segs.hand);
+  const reach = (m, extra = {}) => rpc(a, "craft_mark_reached", { p_part_id: m.m1, p_segment_id: m.segs.hand, ...extra });
+
+  await test("S2R db 1 Codex's case: 12 minutes, a pause, then 1 minute to finish the round is 780 s a round on a measured section, the same speed, work left and finish as a listed round paused partway", async () => {
+    const { listed, measured } = await pair();
+    for (const m of [listed, measured]) await sit(m, 12);
+    assert.deepEqual([savedOf(listed.projectId), savedOf(measured.projectId)], ["12|pause|-||43", "12|pause|-||"], "listed: linked partway; measured: minutes with no row");
+    assert.equal((await paceOf(measured)).speed, null, "no round finished yet, so no speed");
+    assert.equal(hand(measured), 15, "no made-up round");
+    for (const m of [listed, measured]) await sit(m, 1, { rounds: 1 });
+    const [l, m] = [await paceOf(listed), await paceOf(measured)];
+    assert.equal(m.speed, 780, JSON.stringify(m));
+    assert.deepEqual(m, l);
+    assert.equal(hand(measured), 16);
+  });
+
+  await test("S2R db 2 the same over several pauses, across midnight, and with enough days for a finish date", async () => {
+    const { listed, measured } = await pair();
+    for (const m of [listed, measured]) {
+      await sit(m, 20, { rounds: 2, days: 1 });
+      await sit(m, 12); await sit(m, 7, { days: 1 });
+      await sit(m, 1, { rounds: 1, days: 1 });
+      await sit(m, 30, { rounds: 2 }); // one short of the estimate: past it, a measured section always has "at least 1 round" left
+    }
+    const [l, m] = [await paceOf(listed), await paceOf(measured)];
+    assert.equal(m.speed, 840, "70 minutes over 5 rounds");
+    assert.ok(m.finish, "a finish date");
+    assert.deepEqual(m, l);
+  });
+
+  await test("S2R db 3 a sitting cut at the break time counts toward its round too, and follows Add back and its Undo", async () => {
+    const { listed, measured } = await pair(), seen = [];
+    for (const m of [listed, measured]) {
+      const cut = await sit(m, 45, { end: "break" });
+      await sit(m, 5, { rounds: 1 });
+      const plain = await paceOf(m), added = await rpc(a, "craft_add_back", { p_session_id: cut.session_id });
+      assert.equal(added.status, "ok", JSON.stringify(added));
+      const more = await paceOf(m);
+      assert.equal((await rpc(a, "craft_add_back_undo", { p_change_id: added.change_id })).status, "ok");
+      seen.push([plain, more, await paceOf(m)]);
+    }
+    assert.deepEqual(seen[1], seen[0], "as on the listed round");
+    assert.deepEqual(seen[1].map((x) => x.speed), [50 * 60, 250 * 60, 50 * 60]);
+  });
+
+  await test("S2R db 4 never finished: Mark reached, its Undo and Match work with such a sitting, the count and 'at least' don't move, and the minutes stay in the totals with no speed", async () => {
+    const { measured: m } = await pair();
+    const before = await getCraftPace(a.client, a.id, m.projectId), was = [hand(m), before.projects[0].estimate.sheet.facts.find((f) => f.key === "left").strong];
+    await sit(m, 12);
+    const after = await getCraftPace(a.client, a.id, m.projectId);
+    assert.deepEqual([hand(m), after.projects[0].estimate.sheet.facts.find((f) => f.key === "left").strong], was);
+    const rows = snapshot(m.projectId), reached = await reach(m);
+    assert.deepEqual([reached.status, reached.repeats], ["ok", 15], JSON.stringify(reached));
+    assert.equal((await rpc(a, "craft_unreach", { p_change_id: reached.change_id })).status, "ok");
+    assert.equal(snapshot(m.projectId), rows, "every row as it was");
+    assert.equal((await reach(m)).status, "ok");
+    later(m.projectId, 1);
+    await sit(m, 10, { rounds: 1 }); // Top decreases round 1: another section's round takes none of the Hand's minutes
+    assert.equal((await paceOf(m)).speed, null);
+    assert.equal(psql(`SELECT sum(minutes) FROM work_sessions WHERE project_id='${m.projectId}';`), "22");
+    assert.equal(psql(`SELECT count(*) FROM craft_partway_rounds('${a.id}', '${m.projectId}');`), "0");
+  });
+
+  await test("S2R db 5 Fix count, an Undo of the Next and Ripped back after such a sitting: a correction never takes its minutes, the next knitted round does; ripped back, they stay out of speed", async () => {
+    const roundOf = (m) => psql(`SELECT coalesce(string_agg(i.craft_row::text, ','), '-') FROM craft_partway_rounds('${a.id}', '${m.projectId}') r JOIN task_checklist_items i ON i.id = r.item_id;`);
+    const up = (await pair()).measured;
+    await sit(up, 12);
+    assert.equal((await correct(a, up.m1, 18)).status, "ok"); age(up.projectId);
+    assert.equal(roundOf(up), "-", "Fix count to 18 is not knitting");
+    await sit(up, 1, { rounds: 1 });
+    assert.deepEqual([roundOf(up), (await paceOf(up)).speed, hand(up)], ["46", 780, 19]);
+    // The Next taken back: its minutes wait again; the round knitted again has them once.
+    assert.equal((await correct(a, up.m1, 18)).status, "ok");
+    assert.equal(roundOf(up), "-");
+    later(up.projectId, 5);
+    await nexts(a, up.projectId, up.m1, 1);
+    assert.equal(roundOf(up), "46");
+    // Finished with the timer off, a round has no time of its own: nothing is guessed until a sitting has it.
+    const off = (await pair()).measured;
+    await sit(off, 12);
+    await next(a, off.projectId, off.m1, { age: false });
+    assert.equal(roundOf(off), "-");
+    // Ripped back past the place it was spent on.
+    const rip = (await pair()).measured;
+    await sit(rip, 12);
+    const f = await rpc(a, "craft_frog", { p_part_id: rip.m1, p_expected_row: 43, p_from_row: 40, p_to_row: 42, p_note: null, p_exclude_session_ids: [], p_idempotency_key: tapKey() });
+    assert.equal(f.status, "ok", JSON.stringify(f));
+    later(rip.projectId, 5);
+    await sit(rip, 3, { rounds: 3 });
+    assert.deepEqual([hand(rip), roundOf(rip), (await paceOf(rip)).speed], [15, "-", 60]);
+  });
+
+  await test("S2R db 6 after a −, an Undo of a Next and a Fix count down, a sitting with no Next ended by pause, a switch or the break never stops Mark reached; finishing the round instead gives the right speed", async () => {
+    const leave = {
+      minus: async (m) => { await correct(a, m.m1, 14); },
+      undo: async (m) => { await nexts(a, m.projectId, m.m1, 1); await correct(a, m.m1, 15); },
+      fix: async (m) => { await correct(a, m.m1, 11); },
+    };
+    for (const [how, take] of Object.entries(leave)) for (const end of ["pause", "switch", "break"]) {
+      const min = end === "break" ? 45 : 12, label = `${how}, ${end}`;
+      const run = async () => {
+        const { measured: m } = await pair();
+        await take(m); age(m.projectId);
+        assert.equal(psql(`SELECT count(*) > 0 FROM task_checklist_items WHERE craft_part_id='${m.m1}' AND craft_row BETWEEN 28 AND 48 AND NOT is_done;`), "t", `${label}: a saved round isn't ticked`);
+        const saved = await sit(m, min, { end });
+        assert.equal(saved.partway, false, label);
+        return m;
+      };
+      const one = await run(), done = hand(one), r = await reach(one);
+      assert.deepEqual([r.status, r.repeats], ["ok", done], `${label}: ${JSON.stringify(r).slice(0, 200)}`);
+      const two = await run(), at = hand(two);
+      await sit(two, 1, { rounds: 1 });
+      assert.deepEqual([(await paceOf(two)).speed, hand(two)], [(min + 1) * 60, at + 1], label);
+    }
+    // A listed section keeps the partway link.
+    const { listed } = await pair();
+    await correct(a, listed.m1, 14); age(listed.projectId);
+    assert.equal((await sit(listed, 12)).partway, true);
+    assert.equal(savedOf(listed.projectId), "12|pause|-||42");
+  });
+
+  await test("S2R db 7 a link the knitter chose in Log sitting keeps slice 1's rule: Mark reached still names it", async () => {
+    const { measured: m } = await pair();
+    await correct(a, m.m1, 14); age(m.projectId);
+    const now = new Date();
+    const s = await rpc(a, "craft_save_sitting", { p_part_id: m.m1, p_use_timer: false, p_timer_version: null, p_minutes: 10, p_date: null, p_started_at: new Date(now - 1200000).toISOString(), p_ended_at: new Date(now - 600000).toISOString(),
+      p_from_row: 41, p_to_row: 41, p_to_quarter: 0, p_expected_row: 42, p_note: null, p_idempotency_key: tapKey(), p_in_progress: true });
+    assert.equal(s.status, "ok", JSON.stringify(s));
+    assert.deepEqual([(await reach(m)).reason], ["in_sitting"]);
+  });
+
+  await test("S2R db 8 choosing another project saves the running sitting once and starts nothing: running, under a minute, past the break, a paused one, the timer's own project, the same key again, and none", async () => {
+    clearTimer(a);
+    const m = seedMittens(a.id), h = seedHat(a), k = tapKey();
+    await quiet(a, "start", m.projectId, { part: m.m1 });
+    await nexts(a, m.projectId, m.m1, 2);
+    timerAt(a, m.projectId, { sittingAgoMin: 12 });
+    // Opening the mittens' own screen from the hat is no switch away from them.
+    assert.deepEqual([(await quiet(a, "switch", m.projectId)).saved, timerOf(a)], [null, `${m.projectId}|true`]);
+    // A second screen (the hat) loading or coming back settles its own project only.
+    assert.deepEqual([(await quiet(a, "settle", h.projectId)).saved, timerOf(a)], [null, `${m.projectId}|true`]);
+    const s = await quiet(a, "switch", h.projectId, { key: k });
+    assert.deepEqual([s.saved.project_id, s.saved.project_name, s.saved.minutes, s.saved.ended_by, s.saved.rows, s.timer], [m.projectId, "Fake Mittens", 12, "switch", 2, null]);
+    assert.equal(timerOf(a), "none", "the hat's timer starts only by a tap");
+    const again = await quiet(a, "switch", h.projectId, { key: k });
+    assert.deepEqual([again.duplicate, again.saved], [true, s.saved], "a lost answer, sent again");
+    assert.deepEqual([(await quiet(a, "switch", h.projectId)).saved, sessionsOf(m.projectId), sessionsOf(h.projectId)], [null, "1", "0"]);
+    await quiet(a, "start", m.projectId, { part: m.m1 });
+    assert.deepEqual([(await quiet(a, "switch", h.projectId)).saved, timerOf(a), sessionsOf(m.projectId)], [null, "none", "1"], "under a minute: nothing saved");
+    await quiet(a, "start", m.projectId, { part: m.m1 });
+    timerAt(a, m.projectId, { sittingAgoMin: 300, lastTapAgoMin: 301 });
+    const cut = (await quiet(a, "switch", h.projectId)).saved;
+    assert.deepEqual([cut.ended_by, cut.minutes, cut.cut_minutes], ["break", 45, 255]);
+    psql(`INSERT INTO craft_timers (user_id, project_id, part_id, sitting_started_at, running_since, paused_at, banked_seconds, adjust_seconds, start_row, start_quarter, version) VALUES ('${a.id}','${m.projectId}','${m.m1}', now() - interval '3 hours', NULL, now() - interval '2 hours', 3000, 0, 45, 0, 1);`);
+    assert.deepEqual([(await quiet(a, "switch", h.projectId)).saved, timerOf(a)], [null, `${m.projectId}|false`], "a paused one isn't running: Start saves it, as before");
+    clearTimer(a);
+    const b = await user("craft-slice2-c"), theirs = seedHat(b);
+    assert.equal((await rpcError(a, "craft_timer_quiet", { p_action: "switch", p_project_id: theirs.projectId, p_client_key: tapKey() })).code, "P0002");
+    assert.equal((await rpcError(b, "craft_partway_rounds", { p_user_id: a.id, p_project_id: m.projectId })).code !== null, true, "another person's sittings");
+  });
+
+  await test("S2R db 9 at the route: a switch is one call to the chosen project; Start there afterwards is what starts its timer", async () => {
+    clearTimer(a);
+    const m = seedMittens(a.id), h = seedHat(a), key = tapKey();
+    await quiet(a, "start", m.projectId, { part: m.m1 });
+    timerAt(a, m.projectId, { sittingAgoMin: 12 });
+    const go = () => post(quietRoute, a, h.projectId, "quiet-timer", { action: "switch", client_key: key });
+    const [one, two] = [await go(), await go()];
+    assert.deepEqual([one.status, one.body.result.saved.minutes, one.body.view.project.id, one.body.view.timer], [200, 12, h.projectId, null]);
+    assert.deepEqual([two.status, two.body.result.saved], [200, one.body.result.saved]);
+    assert.equal(sessionsOf(m.projectId), "1");
+    assert.equal((await post(quietRoute, a, h.projectId, "quiet-timer", { action: "start", client_key: tapKey() })).body.view.timer.running, true);
   });
 } finally {
   clearTimer(a);

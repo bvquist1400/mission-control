@@ -16,6 +16,7 @@ import { CraftYarnTools, type YarnToolsProps } from "@/components/craft/CraftYar
 import { checkBeforeText, sectionWordOf, upcomingWithChecks, type CraftView, type UpcomingEntry } from "@/lib/craft";
 import { minutesText, namedRowText, namedRowsText } from "@/lib/craft/actions";
 import type { CraftEstimate } from "@/lib/craft/estimate";
+import { roundWords } from "@/lib/craft/measured";
 import { patternModel, type PatternSection } from "@/lib/craft/pattern-view";
 import type { RavelryState } from "@/lib/ravelry/types";
 
@@ -109,7 +110,7 @@ function NextRows({ view, section }: { view: CraftView; section: PatternSection 
     <>
       <h3 className="ck-next-head">{section.rows ? `Next ${part.row_word}s` : "Steps coming up"}</h3>
       <ol className="craft-next">{all.map((entry) => entry.kind === "row"
-        ? <li key={entry.id} className="craft-next-row" data-section-start={starts.has(entry.id) ? "" : undefined}>{starts.has(entry.id) && <b className="craft-then-sec">{entry.section}</b>}<span>{entry.word ?? part.row_word} {entry.n ?? entry.row}</span><p>{entry.words || entry.text}</p></li>
+        ? <li key={entry.id} className="craft-next-row" data-section-start={starts.has(entry.id) ? "" : undefined}>{starts.has(entry.id) && <b className="craft-then-sec">{entry.section}</b>}<span>{entry.word ?? part.row_word} {entry.n ?? entry.row}</span><p>{(entry.row === part.current_row && roundWords(view.current_facts)) || entry.words || entry.text}</p></li>
         : <li key={`check-${entry.check.id}`} className="craft-next-check">{before(entry.check)} {entry.check.text}</li>)}</ol>
     </>
   );

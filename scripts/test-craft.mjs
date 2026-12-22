@@ -257,7 +257,7 @@ await test("Switcher navigation target: /craft/<projectId>", () => {
 // Slice 2: the title opens "Your projects" (the ⋯ menu and the header do too), a dialog of links instead of the native select.
 const { ProjectsDialog } = await import("../src/components/craft/CraftChrome.tsx");
 const projectLines = (projects, currentId, currentName) => {
-    const html = renderToStaticMarkup(createElement(ProjectsDialog, { projects, currentId, currentName, onClose() { } }));
+    const html = renderToStaticMarkup(createElement(ProjectsDialog, { change: { busy: null, failed: null, onLink() {}, retry() {}, onAnyway() {}, cancel() {} }, unsaved: "", projects, currentId, currentName, onClose() { } }));
     return { html, lines: [...html.matchAll(/<(button|a)[^>]*class="ck-line"([^>]*)>[\s\S]*?<span>([^<]*)<small>([^<]*)<\/small><\/span>/g)].map((m) => [m[3], m[4], m[1] === "a" ? "link" : "here"]) };
 };
 await test("SSR switcher: the title always opens Your projects; no select, no caret letter", () => {

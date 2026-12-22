@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import ts from "typescript";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { url, anon, key, psql, sleep, test, finish, user, dropUsers, age, tapKey, seedMittens, seedPiece, shown, sittings, doneIn, convert, correct } from "./fixtures/craft/slice1.mjs";
+import { url, anon, key, psql, rpc, sleep, test, finish, user, dropUsers, age, tapKey, seedMittens, seedPiece, shown, sittings, doneIn, convert, correct } from "./fixtures/craft/slice1.mjs";
 import { counter } from "./fixtures/craft/counter-html.mjs";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = url;
@@ -117,8 +117,11 @@ try {
     const reached = await saved(m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
     const c = shows(reached.view);
     assert.deepEqual([c.section, c.eyebrow, c.number, c.of, c.primary], ["Top decreases", "Round", "1", "of 6 rounds", "Next round"]);
-    assert.deepEqual(c.cue, { kind: "complete", title: "Hand complete · 20 repeats", text: "Use this count on Mitten 2?", button: "Match Mitten 2" });
-    assert.equal(V.arrivalText(reached.view, m.m1), "Top decreases · Round 1", "the toast");
+    // The thumb step is due before round 1, so it comes first (fix round 1, item 7); Match follows once it is done.
+    assert.deepEqual(c.cue, { kind: "check", title: "Before round 1", text: "Thumb: put 13 sts on waste yarn", button: "Done" });
+    const cleared = await saved(m.projectId, "check", { item_ids: [m.items.thumbNote] });
+    assert.deepEqual([place(cleared.view ?? await getView(m.projectId)), shows(await getView(m.projectId)).cue], ["Top decreases · Round 1", { kind: "complete", title: "Hand complete · 20 repeats", text: "Use this count on Mitten 2?", button: "Match Mitten 2" }]);
+    assert.equal(V.arrivalText(reached.view, m.m1), "Hand complete · Top decreases · Round 1", "the toast (the cue is the thumb step)");
     assert.deepEqual([shown(m.projectId, others), sittings(m.projectId), doneIn(m.m1, m.segs.hand)], [rest, sat, 20], "no other section, no sitting, no extra round");
     const back = await saved(m.projectId, "reached", { action: "undo", change_id: reached.result.change_id });
     assert.equal(place(back.view), "Hand · Repeats completed 20");
@@ -138,15 +141,22 @@ try {
     const reached = await saved(m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
     const offer = reached.view.match_offer;
     assert.deepEqual([offer.segment_id, offer.targets], [m.segs.hand, [{ segment_id: m.segs.hand2, part_name: "Mitten 2" }]], "Mitten 3's Hand is listed, not measured: not offered");
+    await saved(m.projectId, "check", { item_ids: [m.items.thumbNote] });
     const items = shown(m.projectId), structure = segs(m.projectId, m.segs.hand2);
     const matched = await saved(m.projectId, "match", { action: "match", segment_id: offer.targets[0].segment_id, match_segment_id: offer.segment_id });
     assert.deepEqual([matchOf(m.segs.hand2), shown(m.projectId), segs(m.projectId, m.segs.hand2), sittings(m.projectId)], [m.segs.hand, items, structure, sat], "a reference only");
     assert.deepEqual([shows(matched.view).cue.text, shows(matched.view).cue.button], ["Mitten 2 will use this as a guide.", "Undo match"]);
+    // Matched with a step due again: the step first, then Undo match.
+    psql(`UPDATE task_checklist_items SET is_done=false, completed_at=NULL WHERE id='${m.items.thumbNote}';`);
+    assert.equal(shows(await getView(m.projectId)).cue.button, "Done");
+    await saved(m.projectId, "check", { item_ids: [m.items.thumbNote] });
+    assert.equal(shows(await getView(m.projectId)).cue.button, "Undo match");
+    const ticked = shown(m.projectId);
     psql(`UPDATE craft_projects SET active_part_id='${m.m2}' WHERE project_id='${m.projectId}';`);
     const two = shows(await getView(m.projectId));
     assert.deepEqual([two.part, two.number, two.cue.text], ["Mitten 2", "0", "Above the thumb gap · Mitten 1 reached at 20"]);
     await saved(m.projectId, "match", { action: "unmatch", segment_id: m.segs.hand2 });
-    assert.deepEqual([matchOf(m.segs.hand2), shown(m.projectId), segs(m.projectId, m.segs.hand2)], ["-", items, structure]);
+    assert.deepEqual([matchOf(m.segs.hand2), shown(m.projectId), segs(m.projectId, m.segs.hand2)], ["-", ticked, structure]);
   });
 
   await test("S2B db 3 the hat's needle change, the scarf's sides row by row, and every project resuming at its own place in Projects", async () => {
@@ -476,6 +486,24 @@ try {
     const q = seed(), yes = await press(q, "yes");
     assert.deepEqual([yes.sent, ticks(q)], [[["check", [q.step]], ["row", "next", 17, true]], "18|true"]);
     assert.deepEqual([shows(yes.view).number, yes.view.due_checks, yes.view.earlier_checks], ["19", [], []]);
+  });
+
+  await test("S2R app db 1 the sleeve's rounds 31, 32 and 33: the Pattern pane gives the counter's instruction, the decrease on 32 only, with 54 → 52 stitches", async () => {
+    const p = seedPiece(a.id, { name: "Fake Sleeve", stitches: 60, sections: [{ name: "Cuff", word: "round", rows: rows(4, (n) => `Rnd ${n} · k2, p2`), ticked: 4 }, { name: "Sleeve", word: "round", rows: [], room: 80, check: "Check: sleeve 17 in from the cuff?" }] });
+    const DEC = "knit to 3 before the marker, k2tog, k1, slip marker, k1, ssk, knit to end";
+    const changes = { kind: "measured", measure_text: "sleeve 17 in from the cuff", measure_amount: 17, measure_unit: "in", estimate_repeats: 72, start_stitches: 60, lines: [{ words: "knit, slipping the marker" }],
+      steps: [{ every_rows: 8, times: 6, words: DEC, stitch_change: -2 }, { every_rows: 6, times: 4, words: DEC, stitch_change: -2 }] };
+    const pv = await rpc(a, "craft_section_structure", { p_segment_id: p.segs.Sleeve, p_action: "preview", p_changes: changes });
+    await rpc(a, "craft_section_structure", { p_segment_id: p.segs.Sleeve, p_action: "commit", p_changes: changes, p_fingerprint: pv.fingerprint });
+    await correct(a, p.part, 30); age(p.projectId);
+    const seen = [];
+    for (let i = 0; i < 3; i++) {
+      const view = await getView(p.projectId), c = shows(view), now = PV.patternModel(view).sections.find((x) => x.state === "now");
+      seen.push([c.number, c.instruction, c.meta[0]]);
+      assert.equal(now.text[0], c.instruction, `round ${31 + i}`);
+      if (i < 2) await saved(p.projectId, "row", tapNext(view));
+    }
+    assert.deepEqual(seen, [["30", "Knit, slipping the marker", "54 stitches"], ["31", `K${DEC.slice(1)}`, "54 → 52 stitches"], ["32", "Knit, slipping the marker", "52 stitches"]]);
   });
 } finally {
   clearTimer();

@@ -9,7 +9,7 @@
 --
 -- What it adds or changes:
 --  1. craft_timer_quiet(p_user_id, p_action, p_project_id, p_part_id, p_expected_version, p_client_key): the quiet
---     timer (rule 6). Actions start | pause | settle, one transaction each, 074's lock order (the timer's project's
+--     timer (rule 6). Actions start | pause | settle | switch, one transaction each, 074's lock order (the timer's project's
 --     tasks in id order, its craft project, its pieces in id order, then the timer: craft_save_sitting's own order).
 --     The sitting is saved through 084's craft_save_sitting (its timer path), so the rows it links, the corrections it
 --     skips (rule 14) and the partway link are 074/084's own. A repeated key answers the first reply.
@@ -17,9 +17,11 @@
 --     craft_section_facts' so_far gives "about 16 in so far". NULL clears it; 0 < value ≤ 1000.
 --  3. craft_rows (084's, same signature and grants): the old part-wide p_mode 'fix' is refused in plain words
 --     ("Fix count works on one section now. …"); every other mode is 084's body byte for byte.
+--  4. craft_partway_rounds(p_user_id, p_project_id): which round a quiet sitting's minutes belong to, when it was saved
+--     with no row on an open measured section (fix round 1). A read; Pace adds the minutes to that round's speed.
 -- 074's craft_timer stays as it is (the slice 1 app uses it while the new app deploys); the slice 2 screen never calls it.
 --
--- Rollback: supabase/rollbacks/085_craft_quiet_timer.down.sql (roll the app back first). It drops the two functions and
+-- Rollback: supabase/rollbacks/085_craft_quiet_timer.down.sql (roll the app back first). It drops the three functions and
 -- puts 084's craft_rows back byte for byte. Every sitting 085 saved is an ordinary 084 sitting (an ended_by 084 already
 -- allows) and every row gauge is 084's column, so nothing needs a kept table.
 BEGIN;
@@ -40,13 +42,18 @@ SET LOCAL lock_timeout = '10s';
 --    'stale' and nothing changes. No timer on this project → 'none'.
 --  * settle: this project's timer running past the break time (last tap + break < now) → saved as 'break' and
 --    cleared; otherwise nothing. The screen sends it when it loads and when it is visible again (a GET never writes).
+--  * switch (fix round 1): p_project_id is the project the knitter chose to open. A running timer on another project →
+--    its sitting is saved ('switch', or 'break' past its break time), as start does, but no timer starts. A timer on
+--    p_project_id, a paused one (slice 1's; start saves it) or none → nothing. Only a choice in the app sends it, never
+--    a page that loads, refreshes or comes back.
 -- The last tap is the latest row of the project's pieces ticked in this sitting, else when the sitting started or
 -- resumed. The break time is craft_break_minutes' (the project's, by craft when unset, never under 3× the usual round
 -- here); 0 ("only when I pause") never cuts.
 -- Rows linked: what craft_save_sitting's timer path links (rows finished since the sitting began, never a correction).
--- Time but no finished round: the current round is linked partway (074's in-progress link), so no minute is lost or
--- counted toward speed; when there is no saved row to link (an open measured section's next round, a finished piece)
--- the minutes are saved with no row. Under 1 minute with no finished round: nothing is saved (the timer still clears).
+-- Time but no finished round: on a listed (fixed) section the current round is linked partway (074's in-progress link).
+-- On an open measured section, and on a finished piece, the minutes are saved with no row, whether or not the round has
+-- a saved row (a − or an Undo leaves one): a link to an unticked round would stop Mark reached (084's in_sitting).
+-- craft_partway_rounds gives those minutes to their round once it is finished. Under 1 minute with no finished round: nothing is saved (the timer still clears).
 -- The sitting is saved on p_part_id when the timer is this project's, else the project's last tapped piece, else the
 -- timer's. Replies: { status ok | none | stale, action, project_id, server_now, saved (the sitting, or null), timer
 -- (craft_timer_state, or null), today_minutes (this project's minutes saved today, ET) }, plus duplicate: true.
@@ -89,8 +96,8 @@ DECLARE
   v_row INTEGER;
 BEGIN
   PERFORM work_sessions_assert_caller(p_user_id);
-  IF p_project_id IS NULL OR p_action IS NULL OR p_action NOT IN ('start', 'pause', 'settle') THEN
-    RAISE EXCEPTION 'project id and an action (start, pause, settle) are required' USING ERRCODE = '22023';
+  IF p_project_id IS NULL OR p_action IS NULL OR p_action NOT IN ('start', 'pause', 'settle', 'switch') THEN
+    RAISE EXCEPTION 'project id and an action (start, pause, settle, switch) are required' USING ERRCODE = '22023';
   END IF;
   IF v_key IS NULL OR char_length(v_key) NOT BETWEEN 1 AND 180 THEN
     RAISE EXCEPTION 'a one-time key (1 to 180 characters) is required' USING ERRCODE = '22023';
@@ -114,6 +121,8 @@ BEGIN
     IF p_action = 'start' THEN
       v_start_new := NOT (v_had AND v_seen.project_id = p_project_id AND v_seen.running_since IS NOT NULL);
       v_save := v_had AND v_start_new;
+    ELSIF p_action = 'switch' THEN
+      v_save := v_had AND v_seen.project_id <> p_project_id AND v_seen.running_since IS NOT NULL;
     ELSIF NOT v_had OR v_seen.project_id <> p_project_id THEN
       v_status := CASE WHEN p_action = 'pause' THEN 'none' ELSE 'ok' END;
     ELSIF p_action = 'pause' THEN
@@ -229,7 +238,8 @@ BEGIN
       IF v_secs < 60 THEN
         DELETE FROM craft_timers WHERE user_id = p_user_id;
       ELSE
-        v_partway := NOT COALESCE((v_pos->>'finished')::boolean, false) AND NOT COALESCE((v_pos->>'virtual')::boolean, true);
+        v_partway := NOT COALESCE((v_pos->>'finished')::boolean, false) AND NOT COALESCE((v_pos->>'virtual')::boolean, true)
+          AND COALESCE(v_pos->>'kind', 'fixed') = 'fixed';
         v_saved := craft_save_sitting(p_user_id, v_part.id, true, v_t.version, v_minutes, NULL, NULL, NULL, NULL,
           LEAST(v_cur - 1, v_part.total_rows), 0, v_cur, NULL, 'quiet:' || v_key, v_partway);
       END IF;
@@ -270,7 +280,8 @@ BEGIN
 
   v_now := clock_timestamp();
   RETURN jsonb_build_object('status', v_status, 'action', p_action, 'project_id', p_project_id, 'server_now', v_now,
-    'saved', (SELECT jsonb_build_object('session_id', w.id, 'project_id', w.project_id, 'part_id', d.part_id, 'session_date', w.session_date,
+    'saved', (SELECT jsonb_build_object('session_id', w.id, 'project_id', w.project_id,
+        'project_name', (SELECT p.name FROM projects p WHERE p.id = w.project_id AND p.user_id = p_user_id), 'part_id', d.part_id, 'session_date', w.session_date,
         'minutes', w.minutes, 'started_at', w.started_at, 'ended_at', w.ended_at, 'ended_by', d.ended_by, 'cut_minutes', d.cut_minutes,
         'rows', (SELECT count(*) FROM work_session_items x WHERE x.session_id = w.id AND NOT x.in_progress),
         'partway', EXISTS (SELECT 1 FROM work_session_items x WHERE x.session_id = w.id AND x.in_progress))
@@ -280,6 +291,48 @@ BEGIN
     'today_minutes', (SELECT COALESCE(sum(s.minutes), 0) FROM work_sessions s
       WHERE s.user_id = p_user_id AND s.project_id = p_project_id AND s.session_date = (v_now AT TIME ZONE c_tz)::date))
     || CASE WHEN v_dup THEN jsonb_build_object('duplicate', true) ELSE '{}'::jsonb END;
+END;
+$$;
+
+-- Fix round 1 (Codex P2-2, Fable P2): the round each quiet sitting saved with no row was spent on, once that round is
+-- finished. A read: no link is stored, so nothing here can stop Mark reached, make up a round or change a count.
+-- The sitting's details keep its place (to_row = the last row before the current one; 084 moves it with the rows), so
+-- its section is the one holding to_row + 1. The round is the first one of that section knitted after the sitting ended
+-- (never a correction: rule 14), and only while it is ticked and a saved sitting finished it; its units are that
+-- sitting's, so this one adds minutes and no units, as a partway link does on a listed row. No row when:
+--  * the sitting has rows of its own, or wasn't saved by craft_timer_quiet;
+--  * no round of that section was knitted since (Mark reached, say): the minutes stay in the totals, with no speed;
+--  * that round was finished with no sitting (the timer was off): it has no time of its own to add to;
+--  * the place was ripped back since (craft_frog takes a listed row's partway link out the same way).
+CREATE OR REPLACE FUNCTION craft_partway_rounds(p_user_id UUID, p_project_id UUID)
+RETURNS TABLE (session_id UUID, item_id UUID)
+LANGUAGE plpgsql
+STABLE
+SET search_path = public
+AS $$
+BEGIN
+  PERFORM work_sessions_assert_caller(p_user_id);
+  RETURN QUERY
+  SELECT s.id, r.id
+  FROM work_sessions s
+  JOIN craft_sitting_details d ON d.session_id = s.id AND d.user_id = p_user_id
+  JOIN craft_parts p ON p.id = d.part_id AND p.user_id = p_user_id AND p.project_id = p_project_id
+  JOIN LATERAL (
+    SELECT g.id, g.from_row, g.to_row FROM craft_segments g
+    WHERE g.part_id = d.part_id AND g.user_id = p_user_id AND d.to_row + 1 BETWEEN g.from_row AND g.to_row
+      -- Measured, or listed again by Switch back.
+      AND (g.kind = 'measured' OR EXISTS (SELECT 1 FROM craft_conversions c WHERE c.segment_id = g.id AND c.user_id = p_user_id))
+    ORDER BY g.sort_order, g.from_row, g.id LIMIT 1) sg ON true
+  JOIN LATERAL (
+    SELECT i.id FROM task_checklist_items i
+    WHERE i.craft_part_id = d.part_id AND i.user_id = p_user_id AND i.craft_row BETWEEN sg.from_row AND sg.to_row
+      AND i.is_done AND i.completed_at > COALESCE(s.ended_at, s.created_at) AND NOT craft_tick_is_correction(p_user_id, i.id)
+    ORDER BY i.completed_at, i.craft_row LIMIT 1) r ON true
+  WHERE s.user_id = p_user_id AND s.project_id = p_project_id AND s.source_ref LIKE 'client:quiet:%'
+    AND NOT EXISTS (SELECT 1 FROM work_session_items w WHERE w.session_id = s.id)
+    AND EXISTS (SELECT 1 FROM work_session_items w WHERE w.checklist_item_id = r.id AND w.user_id = p_user_id AND NOT w.in_progress)
+    AND NOT EXISTS (SELECT 1 FROM craft_frogs f WHERE f.part_id = d.part_id AND f.user_id = p_user_id
+                    AND f.created_at > COALESCE(s.ended_at, s.created_at) AND f.from_row <= d.to_row + 1);
 END;
 $$;
 
@@ -382,8 +435,10 @@ $$;
 -- ── Rights ─────────────────────────────────────────────────────────────────
 REVOKE ALL ON FUNCTION craft_timer_quiet(UUID, TEXT, UUID, UUID, INTEGER, TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION craft_set_row_gauge(UUID, UUID, NUMERIC) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION craft_partway_rounds(UUID, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION craft_timer_quiet(UUID, TEXT, UUID, UUID, INTEGER, TEXT) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION craft_set_row_gauge(UUID, UUID, NUMERIC) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION craft_partway_rounds(UUID, UUID) TO authenticated, service_role;
 
 COMMIT;
 NOTIFY pgrst, 'reload schema';

@@ -7,6 +7,7 @@
 // on 532c4a9 (Part A only) each Part B test fails on its own. The routes and the database are test-craft-slice2-app-db.mjs.
 // Part C: the right pane's tabs, Pace's Add back, Log sitting on measured sections and the task panel (S2C, on 14b8630 each fails).
 // Before the reviews: Not yet on a step due before this round counts nothing (S2N, on 9257e1f each fails).
+// Fix round 1: taps a settle can't drop, minutes before a pause, switching projects, plain fabric only, one instruction for both panes, a due step before Match (S2R, on f73ddff each fails).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -346,7 +347,7 @@ await test("S2B 15 quiet timer: coming back to the page sends an unanswered tap 
   assert.deepEqual(busy.sent, [{ action: "pause", client_key: "key-1", part_id: "m1", expected_version: 4 }]);
   const s = src("src/components/craft/CraftScreen.tsx");
   assert.match(s, /quiet\.pause\(part\?\.id \?\? null, timer\.version\)/);
-  assert.match(s, /setTimeout\(\(\) => \{ void settle\(\); \}, 0\)/, "settles on load");
+  assert.match(s, /setTimeout\(\(\) => \{[^}]*void settle\(\);\n    \}, 0\)/, "settles on load");
   assert.match(s, /visibilityState === "visible"\) \{ void settle\(\); start\(\); \}/, "and when it is visible again");
 });
 
@@ -398,12 +399,14 @@ await test("S2B 19 − and + send one correction with a one-time key and the pla
   assert.deepEqual([m.minus, m.plus], [19, 21]);
 });
 
+/** Your projects with nothing being opened. */
+const STILL = { busy: null, failed: null, onLink() {}, retry() {}, onAnyway() {}, cancel() {} };
 await test("S2B 20 Projects: every project with its section and place, the shown one marked; the others are links to their own counter; no native select", () => {
   const list = (pieces, id, name) => { const p = project(pieces); return { craft_projects: [{ project_id: id, craft: "knit", active_part_id: p.craft_project.active_part_id }], projects: [{ id, name }], parts: p.parts.map((x) => ({ ...x, project_id: id })), items: p.items, segments: p.segments }; };
   const all = [list([mitten1(HAND(20)), mitten2()], "a", "Winter mittens"), list([piece("h", "Hat", [{ name: "Body", rows: range(24, () => "knit"), ticked: 2 }])], "b", "Ember hat"), list([piece("c", "Cowl", [{ name: "Body", rows: range(3, () => "knit"), ticked: 3 }])], "c", "Cowl")]
     .flatMap((input) => buildCraftProjectList(input));
   assert.deepEqual(all.map((p) => [p.name, p.section, p.place]), [["Winter mittens", "Hand", "20 repeats completed"], ["Ember hat", "Body", "Round 3 of 24"], ["Cowl", null, "Finished"]]);
-  const html = renderToStaticMarkup(createElement(Chrome.ProjectsDialog, { projects: all, currentId: "a", currentName: "Winter mittens", onClose() {} }));
+  const html = renderToStaticMarkup(createElement(Chrome.ProjectsDialog, { projects: all, currentId: "a", currentName: "Winter mittens", change: STILL, unsaved: "", onClose() {} }));
   assert.match(html, /<h2[^>]*>Your projects<\/h2>/);
   assert.match(html, /<button type="button" class="ck-line" aria-current="page">[\s\S]*?Winter mittens<small>Hand · 20 repeats completed<\/small>/);
   assert.match(html, /href="\/craft\/b"[\s\S]*?Ember hat<small>Body · Round 3 of 24<\/small>/);
@@ -668,6 +671,175 @@ await test("S2N 3 the general line when no stitch plainly carries on: no earlier
   assert.match(words(sheet(cuff({ rib: range(4, () => "k1, ssk, knit to last 3, k2tog, k1") }))), GENERAL("round"));
   assert.match(words(sheet(cuff({ steps: ["Check: 48 sts, 13 between BOR and marker"] }))), GENERAL("round"));
   assert.match(words(sheet(cuff({ steps: ["Check: gauge 20 sts = 4 in?"] }))), GENERAL("round"));
+});
+
+// ── Fix round 1 (after both reviews of f73ddff) ──────────────────────────────
+const held = () => { let go; const wait = new Promise((done) => { go = done; }); return { answer: { ok: true, status: 200, wait }, go: () => go() }; };
+const actionsOf = (sent) => sent.map((b) => b.action);
+
+await test("S2R 1 a tap is never dropped by a settle: Pause or Start queued behind a settle that is still out is sent, whatever settles come after; a later tap still wins; an unanswered Pause goes again as the same call", async () => {
+  for (const tap of ["pause", "start"]) {
+    const out = held(), { sent, quiet } = fakeTimer([out.answer]);
+    const load = quiet.settle(null); await Promise.resolve(); await Promise.resolve(); // on its way
+    const tapped = tap === "pause" ? quiet.pause("m1", 3) : quiet.start("m1");
+    const back = quiet.settle(null); // hide and return, while the tap waits its turn
+    const again = quiet.settle(null);
+    out.go();
+    assert.deepEqual([(await load).state, (await tapped).state, (await back).state, (await again).state], ["answered", "answered", "superseded", "superseded"], tap);
+    assert.deepEqual(actionsOf(sent), ["settle", tap], "the tap was sent, and no settle after it");
+    await quiet.settle(null);
+    assert.deepEqual(actionsOf(sent), ["settle", tap, "settle"], "settling works again after the tap's answer");
+  }
+  const out = held(), later = fakeTimer([out.answer]);
+  const load = later.quiet.settle(null); await Promise.resolve(); await Promise.resolve();
+  const pause = later.quiet.pause("m1", 3), start = later.quiet.start("m1"), settle = later.quiet.settle(null);
+  out.go(); await load;
+  assert.deepEqual([(await pause).state, (await start).state, (await settle).state], ["superseded", "answered", "superseded"], "Pause then Start: the later tap wins");
+  assert.deepEqual(actionsOf(later.sent), ["settle", "start"]);
+  const slow = held(), lost = fakeTimer(["drop", slow.answer]);
+  assert.equal((await lost.quiet.pause("m1", 3)).state, "unanswered");
+  const first = lost.quiet.settle(null), second = lost.quiet.settle(null);
+  assert.equal(lost.quiet.retry(), null, "it is already going again");
+  slow.go();
+  assert.deepEqual([(await first).action, (await first).state, (await second).state], ["pause", "answered", "superseded"]);
+  assert.deepEqual(lost.sent.map((b) => [b.action, b.client_key]), [["pause", "key-1"], ["pause", "key-1"]], "the same call, the same key, once");
+  assert.equal(lost.quiet.waiting(), null);
+});
+
+const P = await import("../src/lib/pace.ts"), CE = await import("../src/lib/craft/estimate.ts");
+await test("S2R 2 the minutes before a pause count toward their round's speed (12 min + 1 min = 780 s a round) with no units of their own; several pauses add up; without a finished round there is no speed", () => {
+  const session = (id, minutes, items, round = null) => ({ id, minutes, item_ids: items, in_progress_item_ids: [], ...(round ? { partway_round_ids: [round] } : {}), session_date: "2026-12-21", task_id: null, extra_units: null, extra_work_type: null, exclude_from_stats: false });
+  const entries = [{ item_id: "r21", work_type: "knit", scope: "main", units: 1 }];
+  const speed = (sessions) => { const [s] = P.computeMeasuredSpeeds(P.allocateSessions(sessions, [], entries, new Map())); return s ? [s.seconds_per_unit, s.units, s.minutes] : null; };
+  assert.deepEqual(speed([session("a", 12, [], "r21"), session("b", 1, ["r21"])]), [780, 1, 13]);
+  assert.deepEqual(speed([session("a", 12, [], "r21"), session("b", 5, [], "r21"), session("c", 1, ["r21"])]), [1080, 1, 18]);
+  assert.equal(speed([session("a", 12, [])]), null);
+  assert.deepEqual(speed([session("a", 12, []), session("b", 1, ["r21"])]), [60, 1, 1], "a sitting that names no round is time only");
+});
+
+await test("S2R 3 today's target holds: a round paused yesterday and finished today adds its minutes to today's speed, not to this morning's; that sitting no longer asks for its rows", () => {
+  const rows = range(6, (n) => ({ id: `r${n}`, task_id: "t", text: `Rnd ${n} · knit`, is_done: n < 5, sort_order: n, unit_count: 10, work_type: "knit", completed_at: n < 4 ? "2026-12-19T18:00:00Z" : n === 4 ? "2026-12-21T18:00:00Z" : null, craft_part_id: "p", craft_row: n }));
+  const session = (id, date, minutes, items, round) => ({ id, minutes, item_ids: items, in_progress_item_ids: [], ...(round ? { partway_round_ids: [round] } : {}), session_date: date, task_id: "t", extra_units: null, extra_work_type: null, exclude_from_stats: false, ended_at: `${date}T18:00:00Z` });
+  const estimate = (round) => CE.buildCraftEstimate({ parts: [{ id: "p", name: "Hat", sort_order: 0, total_rows: 6, row_word: "round" }], active_part_id: "p",
+    rows: rows.map((r) => ({ item_id: r.id, part_id: "p", row: r.craft_row, is_done: r.is_done, completed_at: r.completed_at })),
+    pace: { project: { unit_label: "stitches", target_date: "2026-12-22", pace_settings: null }, sections: [], items: rows, today: "2026-12-21",
+      tasks: [{ id: "t", title: "Body", status: "In Progress", section_id: null, is_sample: false, estimated_minutes: null, unit_count: null, work_type: "knit" }],
+      sessions: [session("a", "2026-12-19", 30, ["r1", "r2", "r3"]), session("b", "2026-12-20", 40, [], round), session("c", "2026-12-21", 5, ["r4"])] } });
+  const plain = estimate(null), counted = estimate("r4");
+  assert.deepEqual(counted.today_target, plain.today_target, "this morning's target");
+  assert.deepEqual([plain, counted].map((e) => e.sittings_without_rows.map((s) => s.id)), [["b"], []]);
+  assert.notDeepEqual(plain.sheet.facts, counted.sheet.facts, "today's speed has the 40 minutes");
+});
+
+const Sw = await soft("../src/lib/craft/project-switch.ts");
+await test("S2R 4 choosing another project: one call to that project, before it opens; a double tap is one call; no answer stays and says so, and Retry or choosing it again sends the same call; a load or return never sends one", async () => {
+  const saved = (minutes, ended_by = "switch") => ({ ok: true, status: 200, body: { result: { saved: { minutes, ended_by, project_id: "mittens", project_name: "Winter mittens" } } } });
+  const make = (answers) => { const sent = []; let n = 0; const quiet = Q.createQuietTimer(async (body, to) => { sent.push([body.action, body.client_key, to]); const a = answers.shift() ?? { ok: true, status: 200, body: { result: { saved: null } } }; await a.wait; return a === "drop" ? { ok: false, status: null } : a; }, () => `key-${++n}`); return { sent, quiet, chooser: Sw.createProjectSwitch(quiet) }; };
+  const one = make([saved(12)]);
+  const [first, second] = await Promise.all([one.chooser.choose("hat"), one.chooser.choose("hat")]);
+  assert.deepEqual([first.does, first.saved.minutes, second.does], ["go", 12, "stay"]);
+  assert.deepEqual(one.sent, [["switch", "key-1", "hat"]]);
+  const none = make([]);
+  assert.deepEqual(await none.chooser.choose("hat"), { does: "go", saved: null }, "no timer running: it opens and says nothing");
+  const lost = make(["drop", { ok: false, status: 503 }, saved(12)]);
+  assert.equal((await lost.chooser.choose("hat")).does, "failed");
+  assert.deepEqual([lost.quiet.switching(), lost.quiet.waiting()], ["hat", null]);
+  assert.equal((await lost.quiet.settle(null)).state, "superseded", "a return to the page doesn't switch by itself");
+  assert.equal((await lost.chooser.choose("hat")).does, "failed");
+  assert.deepEqual([(await lost.chooser.choose("hat")).saved.minutes, lost.quiet.switching()], [12, null]);
+  assert.deepEqual(lost.sent, [["switch", "key-1", "hat"], ["switch", "key-1", "hat"], ["switch", "key-1", "hat"]], "one key, so one sitting");
+  const stayed = make(["drop"]);
+  await stayed.chooser.choose("hat"); stayed.quiet.forgetSwitch();
+  await stayed.quiet.settle(null);
+  assert.deepEqual(stayed.sent.map((s) => s[0]), ["switch", "settle"], "closing the list drops the choice for good");
+  assert.equal(Sw.savedElsewhereText(saved(12).body.result.saved), "12 min saved on Winter mittens.");
+  assert.equal(Sw.savedElsewhereText(saved(45, "break").body.result.saved), "Winter mittens timer ended at your break time · 45 min saved. Add back is in Pace.");
+  Sw.leaveNote("hat", "12 min saved on Winter mittens.", 1000);
+  assert.deepEqual([Sw.takeNote("scarf", 1000), Sw.takeNote("hat", 1000), Sw.takeNote("hat", 1000)], [null, "12 min saved on Winter mittens.", null], "said once, on the project it was left for");
+  const s = src("src/components/craft/CraftScreen.tsx");
+  assert.doesNotMatch(s, /switchTo/, "the screen itself never switches: only the links do");
+  assert.match(src("src/components/tasks/panel/TaskCraft.tsx"), /onClick=\{\(event\) => change\.onLink\(event, resume\.project_id\)\}/);
+});
+
+await test("S2R 5 the list says when the sitting got no answer, with Retry and a way on; another project's running timer is one quiet line with Pause where 'Last tap' is, and none when it is paused or here", () => {
+  const projects = [{ id: "a", name: "Winter mittens", craft: "knit", progress: null }, { id: "b", name: "Ember hat", craft: "knit", progress: null }];
+  const dialog = (change) => html(Chrome.ProjectsDialog, { projects, currentId: "a", currentName: "Winter mittens", change: { ...STILL, ...change }, unsaved: Sw.switchUnsavedText("Winter mittens"), onClose() {} });
+  assert.match(words(dialog({ failed: "b" })), /No answer\. The Winter mittens timer may not be saved yet\. ?Retry ?Open Ember hat anyway/);
+  assert.match(dialog({ failed: "b" }), /role="alert"/);
+  assert.doesNotMatch(words(dialog({})), /No answer|Retry|anyway/);
+  assert.match(dialog({ busy: "b" }), /<a[^>]*aria-busy="true"[^>]*href="\/craft\/b"|<a[^>]*href="\/craft\/b"[^>]*aria-busy="true"/);
+  assert.equal(Sw.switchUnsavedText(null), "No answer. A running timer may not be saved yet.");
+  const timer = (running) => ({ user_id: "u", project_id: "mittens", part_id: null, sitting_started_at: "2026-12-19T17:40:00Z", running_since: running ? "2026-12-19T17:40:00Z" : null, paused_at: null, banked_seconds: 60, adjust_seconds: 0, start_row: 1, start_quarter: 0, version: 4, last_done_seconds: null });
+  const line = (extra) => render(buildCraftView({ ...hat(2), ...extra })).match(/<div class="ck-elsewhere"[\s\S]*?<\/div>/)?.[0] ?? null;
+  const other = { timer: timer(true), timer_project: { id: "mittens", name: "Winter mittens" } };
+  assert.match(words(line(other)), /^Winter mittens timer is running ?Pause$/);
+  assert.match(render(buildCraftView({ ...hat(2), ...other })).match(/<div class="ck-footnote">[\s\S]*/)[0], /class="ck-elsewhere"/, "in the footnote, so it takes no room from the count");
+  assert.match(line(other), /<button type="button" aria-label="Pause the Winter mittens timer">Pause<\/button>/);
+  assert.equal(line({ timer: timer(false), timer_project: other.timer_project }), null);
+  assert.equal(line({ timer: { ...timer(true), project_id: "project" } }), null);
+  assert.match(src("src/components/craft/CraftScreen.tsx"), /quiet\.pause\(null, elsewhere\.version, elsewhere\.project_id\)/, "for the timer version on the screen, sent to its own project");
+});
+
+await test("S2R 6 'Keep going with …' only for plain fabric: Fable's nine all get the general line; Brent's cuff still says k1, p1 rib", () => {
+  const GENERAL = /Not yet counts nothing\. Extra (?:round|row)s you work first aren't counted\./;
+  const says = (input) => words(sheet(input));
+  const twice = (text) => range(2, () => text);
+  const nine = [twice("k to marker, cdd, k to end"), twice("knit to 3 before gap, w&t"), ["pick up 12 sts along the gap"], twice("k1, m1p, k to end"), twice("2 sc in each st around"),
+    twice("BO 4, k to end"), ["k1, pm, k to end"], ["purl", "purl", "knit", "knit"]];
+  for (const rib of nine) assert.match(says(cuff({ rib, steps: ["Check: 3 in from cast-on?"] })), GENERAL, rib.join(" / "));
+  assert.match(says(cuff({ steps: ["Check: move to the 16 in circular needle"] })), GENERAL, "a needle's length is not a length to reach");
+  assert.match(says(cuff({ steps: ["Move to the 16 in circular needle"] })), GENERAL);
+  for (const plain of ["k1, p1 rib", "K2, P2 ribbing", "knit 1, purl 1 around", "2x2 rib", "rib", "work in rib", "knit", "Knit every stitch", "purl all sts", "knit around", "garter stitch", "stockinette", "sc in each st across", "hdc in each stitch around", "dc around"]) {
+    assert.match(says(cuff({ rib: twice(plain) })), new RegExp(`Keep going with ${plain.charAt(0).toLowerCase()}${plain.slice(1)} until it's done`, "i"), plain);
+  }
+  for (const not of ["k2, p1", "k3tog", "knit 4", "knit to end of needle", "sc 6", "knit, then join", "chart A", "rib 5, turn", "purl 2 together", "2x1 rib, cable"]) assert.match(says(cuff({ rib: twice(not) })), GENERAL, not);
+  assert.match(says(cuff()), /Keep going with k1, p1 rib until it's done; the extra rounds aren't counted\./);
+  assert.match(says(cuff({ rib: ["join, k1, p1 rib", ...range(4, () => "k1, p1 rib")] })), /Keep going with k1, p1 rib/, "a first round that joins doesn't hide the rib");
+});
+
+await test("S2R 7 the Pattern pane says what the counter says: rounds 31, 32 (the decrease, with its stitch change) and 33; a decrease on row 2 of a repeat of 4; an increase; no shaping; a listed round with shaping", () => {
+  const PAIRED = "knit to 3 before the marker, k2tog, k1, slip marker, k1, ssk, knit to end";
+  const at = (done, extra) => {
+    const one = piece("sl", "Sleeve", [{ name: "Sleeve", measured: { text: "sleeve 17 in from the cuff", estimate: 72 }, done, room: 120 }], { stitches: 60 });
+    const view = buildCraftView(withFacts(project([one], { name: "Sleeve" }), "sl", one.segments[0], done, { line: { line: 1, of: 1, words: "knit, slipping the marker", stitch_type: null, stitch_change: 0 }, ...extra }));
+    const now = secs(view).find((x) => x.now);
+    return { counter: counter(render(view)), text: now.text, small: now.small };
+  };
+  const shape = (round, next, extra = {}) => ({ done: 3, total: 10, remaining: 7, next_round: next, next_in: next - round, next_number: 4, next_change: -2, next_words: PAIRED, current: next === round, final_stitches: 40, ...extra });
+  const said = [31, 32, 33].map((round) => at(round - 1, { stitches: round === 33 ? 52 : 54, shaping: round === 33 ? shape(33, 40, { done: 4, remaining: 6, next_number: 5 }) : shape(round, 32) }));
+  assert.deepEqual(said.map((x) => x.counter.instruction), ["Knit, slipping the marker", "Knit to 3 before the marker, k2tog, k1, slip marker, k1, ssk, knit to end", "Knit, slipping the marker"]);
+  for (const x of said) assert.equal(x.text[0], x.counter.instruction);
+  assert.match(said[1].small.join(" | "), /Round 32 · Decrease round · Decrease 4 of 10 · 54 → 52 stitches/);
+  assert.equal(said[1].counter.meta[0], "54 → 52 stitches");
+  const four = at(1, { repeat_rows: 4, row_in_repeat: 2, line: { line: 2, of: 4, words: "purl", stitch_type: null, stitch_change: 0 }, stitches: 54, shaping: shape(2, 2) });
+  assert.deepEqual([four.counter.instruction, four.text[0]], [`K${PAIRED.slice(1)}`, `Round 2 of 4 · K${PAIRED.slice(1)}`]);
+  const more = at(7, { stitches: 40, shaping: shape(8, 8, { next_change: 2, next_words: "k1, m1l, knit to last st, m1r, k1" }) });
+  assert.deepEqual([more.counter.instruction, more.text[0]], ["K1, m1l, knit to last st, m1r, k1", "K1, m1l, knit to last st, m1r, k1"]);
+  assert.match(more.small.join(" | "), /Increase round · Increase 4 of 10 · 40 → 42 stitches/);
+  const plain = at(7, {});
+  assert.deepEqual([plain.counter.instruction, plain.text[0]], ["Knit, slipping the marker", "Knit, slipping the marker"]);
+  // A listed section with shaping: the round in "Next rounds" too, and no "knit" above it.
+  const listed = hat(2), body = listed.segments.find((x) => x.id === "h-Body");
+  const view = buildCraftView(withFacts(listed, "h", body, 2, { kind: "fixed", open: false, stitches: 84, shaping: shape(3, 3) })), now = secs(view).find((x) => x.now);
+  assert.equal(counter(render(view)).instruction, `K${PAIRED.slice(1)}`);
+  assert.match(words(now.body), new RegExp(`round 3 ${PAIRED} round 4 knit every stitch`, "i"));
+});
+
+await test("S2R 8 a step due before round 1 comes before Match: its words and Done, one at a time, then Match (or Undo match) while still on round 1; with none due Match shows at once", () => {
+  const THUMB = "Thumb: put 13 sts on waste yarn";
+  const step = (id, text, order, done) => ({ id, task_id: "m1-Hand", text, is_done: done, sort_order: order });
+  const cue = (steps, two = mitten2()) => read(project([mitten1(HAND(20, { reached: true })), two].filter(Boolean), { plain_items: steps })).cue;
+  const MATCH = { kind: "complete", title: "Hand complete · 20 repeats", text: "Use this count on Mitten 2?", button: "Match Mitten 2" };
+  assert.deepEqual(cue([step("a", THUMB, 100, false)]), { kind: "check", title: "Before round 1", text: THUMB, button: "Done" });
+  assert.deepEqual(cue([step("a", THUMB, 100, true)]), MATCH);
+  assert.deepEqual(cue([]), MATCH, "no step: at once, as today");
+  assert.deepEqual([[false, false], [true, false], [true, true]].map(([a, b]) => cue([step("a", THUMB, 100, a), step("b", "Weave in the thumb tail", 101, b)])).map((x) => [x.title, x.text, x.button]),
+    [["Before round 1 · 1 of 2", THUMB, "Done"], ["Before round 1", "Weave in the thumb tail", "Done"], [MATCH.title, MATCH.text, MATCH.button]]);
+  const toast = (done) => V.arrivalText(buildCraftView(project([mitten1(HAND(20, { reached: true })), mitten2()], { plain_items: [step("a", THUMB, 100, done)] })), "m1");
+  assert.deepEqual([toast(false), toast(true)], ["Hand complete · Top decreases · Round 1", "Top decreases · Round 1"], "the toast names what was finished while the step holds the cue");
+  const matched = mitten2(HAND(0, { match: "m1-Hand" }));
+  assert.deepEqual([cue([step("a", THUMB, 100, false)], matched).button, cue([step("a", THUMB, 100, true)], matched).button], ["Done", "Undo match"]);
+  assert.deepEqual([cue([step("a", THUMB, 100, false)], null).button, cue([step("a", THUMB, 100, true)], null)], ["Done", { ...MATCH, text: "5 more rounds after this one.", button: null }], "no other mitten to match");
 });
 
 console.log(`\nCraft slice 2 app: ${passed} passed, ${failed} failed`);

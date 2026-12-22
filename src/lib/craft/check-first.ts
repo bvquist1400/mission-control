@@ -6,24 +6,42 @@
 import type { CraftView } from "@/lib/craft";
 import { rowDescription, type RowWord } from "@/lib/craft/actions";
 import { craftLabelWords } from "@/lib/craft/label";
+import { isMeasureStepText } from "@/lib/craft/measured";
 
-/** A step waiting on a length ("cuff 2.5 in from cast-on?"), not a gauge, a needle or a stitch count. */
-const LENGTH = /[0-9½¼¾⅓⅔⅛⅜⅝⅞][ \t]*(?:inches|inch|cm|["”″]|in(?![A-Za-z]))/i;
-const NOT_A_LENGTH = /=|\bgauge\b/i;
-/** Words for one round only: shaping, joins, cast-ons and changes. Never "keep going with" these. */
-const ONE_ROUND = /tog\b|\bssk\b|\bs[k2]+po?\b|\bdec|\binc|\bm1[lr]?\b|\bkf&?b\b|\byo\b|\bcast|\bbind|\bswitch|\bchange|\bplace\b|\bjoin|\brepeat|\bchart\b|\b(?:round|row|rnd)s?[ \t]*[0-9]/i;
+/**
+ * A step waiting on a length to reach ("cuff 2.5 in from cast-on?"), by the measuring steps' own rule: not a gauge, a
+ * stitch count or "the 16 in circular needle". Only its first question counts ("Then switch to US 7" is what comes after).
+ */
+const waitsOnLength = (text: string) => isMeasureStepText(text.split(/[?!;]|\.(?=\s|$)/)[0].replace(/[ \t]+(?:wide|deep)\b.*$/i, ""));
 
-/** The stitch to keep going with ("k1, p1 rib"): what the round before in this section says, when it plainly carries on. */
+/**
+ * Plain fabric that carries on as it is, the only words ever named: a rib (k1, p1), knit, purl, garter, stockinette, or
+ * plain sc / hdc / dc in each stitch. Everything else (shaping, a cast-on, a marker, a count of stitches to reach, an
+ * increase) gets the general line, so an unknown word is never "keep going with".
+ */
+const REACH = "(?: (?:every|each|all) (?:stitch|stitches|st|sts|round|row))?(?: (?:around|across|to (?:the )?end))?";
+const PLAIN = [
+  "(?:k|knit) ?([1-9]),? (?:p|purl) ?\\1(?: rib(?:bing)?)?(?: (?:around|across|to (?:the )?end))?",
+  "(?:work (?:in )?)?(?:([1-9]) ?x ?\\1 )?rib(?:bing)?(?: (?:around|across))?",
+  `(?:knit|purl)${REACH}`,
+  "(?:work (?:in )?)?(?:garter|stockinette|stocking)(?: st| stitch)?",
+  "(?:sc|hdc|dc|(?:half )?double crochet|single crochet)(?: in (?:each|every) (?:st|stitch|sc|hdc|dc))?(?: (?:around|across))?",
+].map((words) => new RegExp(`^${words}$`, "i"));
+
+/** The stitch to keep going with ("k1, p1 rib"): what every round before in this section says, when it is plain fabric. */
 export function keepGoingWith(view: CraftView): string | null {
   const part = view.active_part;
-  if (!part || part.finished || !view.due_checks.length || !view.due_checks.every((check) => LENGTH.test(check.text) && !NOT_A_LENGTH.test(check.text))) return null;
+  if (!part || part.finished || !view.due_checks.length || !view.due_checks.every((check) => waitsOnLength(check.text))) return null;
   const section = view.row_numbers[part.current_row]?.section ?? null;
-  const [last, before] = view.row_states.filter((state) => state.row < part.current_row && (view.row_numbers[state.row]?.section ?? null) === section).sort((a, b) => b.row - a.row);
+  const before = view.row_states.filter((state) => state.row < part.current_row && (view.row_numbers[state.row]?.section ?? null) === section).sort((a, b) => b.row - a.row);
+  const last = before[0];
   if (!last || last.row !== part.current_row - 1) return null;
-  // Rows that take turns (knit one, purl one) aren't one stitch to keep going with; one row alone can't tell.
-  if (before ? craftLabelWords(before.text) !== craftLabelWords(last.text) : part.row_word !== "round") return null;
-  const words = rowDescription(last.text).replace(/\s*\(est\.\)\s*/gi, " ").replace(/[\s.]+$/, "").trim();
-  if (!words || words.length > 40 || /\.\s/.test(words) || ONE_ROUND.test(words)) return null;
+  // Rows that take turns (knit one, purl one; a welt) aren't one stitch to keep going with, and one flat row can't tell.
+  // Only a section's first round may differ (a cast-on or a join).
+  const same = (row: { text?: string }) => craftLabelWords(row.text) === craftLabelWords(last.text);
+  if (before.length === 1 ? part.row_word !== "round" : !before.slice(0, before.length > 2 ? -1 : undefined).every(same)) return null;
+  const words = rowDescription(last.text).replace(/\s*\(est\.\)\s*/gi, " ").replace(/\s+/g, " ").replace(/[\s.]+$/, "").trim();
+  if (!PLAIN.some((plain) => plain.test(words))) return null;
   return /^[A-Z](?![A-Z])/.test(words) ? words.charAt(0).toLowerCase() + words.slice(1) : words;
 }
 

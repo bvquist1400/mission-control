@@ -53,7 +53,6 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-left .ck-clock { padding: 0 10px; border-radius: 40px; background: var(--clay-paper); font-size: 14px; font-variant-numeric: tabular-nums; }
 .ck-clock .ck-i { width: 15px; color: var(--clay-accent); }
 .ck-left .ck-awake[aria-pressed="true"] { background: var(--clay-active); color: var(--clay-accent); }
-
 /* ── Left: the count ── */
 .ck-counter { flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: clamp(12px, 2vh, 24px) var(--ck-pad); text-align: center; }
 .ck-eyebrow { color: var(--clay-accent); font-size: 12px; font-weight: 650; letter-spacing: .15em; text-transform: uppercase; }
@@ -98,6 +97,13 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-footnote > button:first-child { justify-self: start; }
 .ck-footnote > :last-child { justify-self: end; }
 .ck-footnote .ck-i { width: 18px; }
+/* The timer is running on another project: in "Last tap"'s place. A long name is cut, never the words after it. */
+.ck-footnote:has(.ck-elsewhere) { grid-template-columns: auto minmax(0, 1fr) auto; }
+.ck-elsewhere { display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; line-height: 1.2; }
+.ck-elsewhere > span { display: flex; flex-wrap: wrap; justify-content: center; column-gap: .3em; min-width: 0; }
+.ck-elsewhere > span > span { max-width: 100%; white-space: nowrap; }
+.ck-elsewhere .ck-other { overflow: hidden; text-overflow: ellipsis; }
+.ck-footnote .ck-elsewhere button { flex: none; min-width: 44px; min-height: 44px; padding: 0 6px; text-decoration: underline; text-underline-offset: 3px; }
 .ck-left .ck-phone { display: none; }
 .ck-announce { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; min-height: 44px; padding: 0 8px; border-radius: 12px; background: var(--clay-active); color: var(--clay-accent); font-size: 14px; line-height: 1.2; text-align: center; }
 .ck-announce span { min-width: 0; padding: 6px 0; overflow-wrap: anywhere; }
@@ -118,6 +124,12 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-dialog .ck-line > span { min-width: 0; overflow-wrap: anywhere; }
 .ck-dialog .ck-line small { display: block; margin-top: 2px; color: var(--clay-soft); font-size: 14px; font-weight: 400; }
 .ck-dialog .ck-line > .ck-i:last-child { margin-left: auto; }
+.ck-dialog .ck-line[aria-busy="true"] { color: var(--clay-accent); cursor: progress; }
+.ck-unsaved { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 12px 0; padding: 4px 12px 8px; border-radius: 12px; background: var(--clay-active); outline: 1px solid var(--clay-accent); outline-offset: -1px; }
+.ck-dialog .ck-unsaved p { flex: 1 1 100%; margin: 6px 0 2px; color: var(--clay-accent); }
+.ck-dialog .ck-unsaved button { min-height: 44px; }
+.ck-dialog .ck-unsaved .ck-outline { padding: 0 16px; background: var(--clay-base); color: var(--clay-accent); }
+.ck-dialog .ck-unsaved button:last-child { padding: 0 8px; color: var(--clay-accent); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; white-space: normal; text-align: left; }
 .ck-lines-setup { margin-top: 6px; border-top: 1px solid var(--clay-outline); }
 .ck-lines-setup .ck-line { min-height: 48px; padding-block: 11px; color: var(--clay-soft); }
 .ck-dialog .craft-menu-note { max-width: none; margin: 0; padding: 12px 8px; color: var(--clay-soft); }

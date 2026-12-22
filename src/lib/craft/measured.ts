@@ -125,6 +125,12 @@ export function shapingText(facts: Pick<SectionFacts, "shaping" | "stitches">, w
 /** The scheduled instruction when a shaping round is due now (its words, e.g. "k1, k2tog, knit to last 3, ssk, k1"), else null. */
 export const dueShapingWords = (facts: Pick<SectionFacts, "shaping"> | null | undefined): string | null =>
   facts?.shaping && (facts.shaping.current || facts.shaping.next_in === 0) && facts.shaping.remaining > 0 && facts.shaping.next_words ? facts.shaping.next_words : null;
+/**
+ * What this round says, for the counter and the Pattern pane alike (one source, so they can't differ): the shaping when it
+ * is due now, else a measured section's own line in the repeat. Null: the listed round's own words.
+ */
+export const roundWords = (facts: Pick<SectionFacts, "shaping" | "kind" | "line"> | null | undefined): string | null =>
+  dueShapingWords(facts) ?? (facts?.kind === "measured" ? facts.line?.words || null : null);
 
 /** "Repeats completed" eyebrow + number on the Now card; "past the estimate" when it is (never "finished"). */
 export const repeatsLabel = "Repeats completed";

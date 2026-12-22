@@ -1,11 +1,11 @@
 -- Rollback for 085_craft_quiet_timer.sql. Returns to 084's behaviour.
 --
--- ORDER: roll the app back first (to b7aa317's build, which doesn't call craft_timer_quiet or craft_set_row_gauge and
+-- ORDER: roll the app back first (to b7aa317's build, which doesn't call 085's three functions and
 -- uses 074's craft_timer), then run this. The ship kit checks that GitHub main and the production deployment don't
 -- call 085's functions before it runs this file.
 --
 -- What it does:
---  * drops 085's two functions, craft_timer_quiet and craft_set_row_gauge;
+--  * drops 085's three functions, craft_timer_quiet, craft_set_row_gauge and craft_partway_rounds (a read; it stores nothing);
 --  * puts 084's craft_rows back byte for byte (same signature, so 084's grants stay; the part-wide 'fix' works again).
 -- Kept as they are, so no kept tables: every sitting 085 saved is an ordinary 084 sitting (work_sessions,
 -- craft_sitting_details with an ended_by 084 already allows: 'pause', 'switch' or 'break', and cut_minutes), and every
@@ -27,6 +27,7 @@ $$;
 
 DROP FUNCTION IF EXISTS craft_timer_quiet(UUID, TEXT, UUID, UUID, INTEGER, TEXT);
 DROP FUNCTION IF EXISTS craft_set_row_gauge(UUID, UUID, NUMERIC);
+DROP FUNCTION IF EXISTS craft_partway_rounds(UUID, UUID);
 
 -- 084's craft_rows, exactly as 084 defines it.
 CREATE OR REPLACE FUNCTION craft_rows(p_user_id UUID, p_part_id UUID, p_expected_row INTEGER, p_to_row INTEGER, p_mode TEXT, p_segment_id UUID DEFAULT NULL,

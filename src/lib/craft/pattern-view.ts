@@ -8,7 +8,7 @@ import type { CraftView } from "@/lib/craft";
 import { rowDescription, runsText, type RowWord } from "@/lib/craft/actions";
 import { measureRest, measureTarget, measureWords } from "@/lib/craft/counter";
 import { soFarText } from "@/lib/craft/counter-view";
-import { lineInRepeatText, shapingText } from "@/lib/craft/measured";
+import { lineInRepeatText, roundWords, shapingText } from "@/lib/craft/measured";
 
 export interface PatternSection {
   key: string; name: string; state: "done" | "now" | "later";
@@ -53,16 +53,19 @@ export function patternModel(view: CraftView): PatternModel | null {
     const runs = runsOf(rows, word);
     const total = `${count(rows.length)} ${many(word, rows.length)}`;
     // The current section's rounds are listed below its words, so only words every round shares are said once more.
-    return state === "now" ? { key, name, state, text: runs.length === 1 ? runs : [], small: [part.section ? `${Word(word)} ${count(part.section.n)} of ${count(part.section.of)}` : total], rows: true }
+    return state === "now" ? { key, name, state, text: runs.length === 1 && !roundWords(view.current_facts) ? runs : [], small: [part.section ? `${Word(word)} ${count(part.section.n)} of ${count(part.section.of)}` : total], rows: true }
       : { key, name, state, text: runs, small: [state === "done" ? `${total} worked` : total], rows: false };
   };
   const sections: (PatternSection & { at: number })[] = view.segments.map((segment) => {
     const word = wordOf(segment.row_word, partWord);
     const state = part.finished || segment.state === "done" ? "done" : segment.state === "current" ? "now" : "later";
     if (segment.kind !== "measured") return { ...listed(segment.id, segment.name, state, word, rowsIn(segment.from_row, segment.to_row)), at: segment.from_row };
-    const facts = view.structure?.sections.find((entry) => entry.segment_id === segment.id) ?? null;
+    const now = state === "now" && view.current_facts?.segment_id === segment.id ? view.current_facts : null;
+    const facts = now ?? view.structure?.sections.find((entry) => entry.segment_id === segment.id) ?? null;
+    // The section on the counter says what the counter says; the others, their repeat.
+    const words = now ? roundWords(now) : facts?.line?.words;
     const text = facts?.measure?.text ?? segment.measure_text ?? null;
-    const lines = facts?.line?.words ? [`${[lineInRepeatText(facts, word), sentence(facts.line.words)].filter(Boolean).join(" · ")}`] : [];
+    const lines = facts && words ? [[lineInRepeatText(facts, word), sentence(words)].filter(Boolean).join(" · ")] : [];
     if (text) lines.push(measureTarget(text) === measureWords(text) ? `Go until: ${measureWords(text)}.` : `Go until it measures ${[measureTarget(text), measureRest(text)].filter(Boolean).join(" ")}.`);
     const small: string[] = [];
     if (segment.reached_at) {

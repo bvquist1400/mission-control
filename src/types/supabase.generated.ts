@@ -4787,6 +4787,13 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      craft_partway_rounds: {
+        Args: { p_project_id: string; p_user_id: string }
+        Returns: {
+          item_id: string
+          session_id: string
+        }[]
+      }
       craft_pick_part: {
         Args: {
           p_expected_part_id: string
