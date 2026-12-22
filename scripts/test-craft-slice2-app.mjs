@@ -1179,8 +1179,9 @@ function counterLine() {
   };
   const inside = (fn) => { globalThis.__hooks = hooks; globalThis.fetch = () => new Promise((yes, no) => reads.push({ yes, no })); globalThis.setTimeout = (f, ms) => { timers.set(++ids, { at: now + ms, f }); return ids; }; globalThis.clearTimeout = (id) => timers.delete(id);
     try { return fn(); } finally { globalThis.fetch = real.fetch; globalThis.setTimeout = real.set; globalThis.clearTimeout = real.clear; } };
-  const paint = () => inside(() => { for (let n = 0; n < 20; n++) { i = 0; dirty = false; const pace = Pace.useCraftPace("p", props.key);
-    shown = Day.useTodayLine ? Day.useTodayLine(pace, "2026-12-22", props.mark) : pace.behind ? null : TL.todayLine(pace.estimate, "2026-12-22");
+  const { useCraftPace: readPace } = Pace, { useTodayLine: lineOf } = Day;
+  const paint = () => inside(() => { for (let n = 0; n < 20; n++) { i = 0; dirty = false; const pace = readPace("p", props.key);
+    shown = lineOf ? lineOf(pace, "2026-12-22", props.mark) : pace.behind ? null : TL.todayLine(pace.estimate, "2026-12-22");
     if (dirty) continue; effects.splice(0).forEach((run) => run()); if (!dirty) return; } assert.fail("it never settles"); });
   const flush = async () => { for (let n = 0; n < 8; n++) await Promise.resolve(); paint(); };
   return {

@@ -554,7 +554,7 @@ if (!onlyPace) {
   test("E2 wiring: the screen reads the estimate after a saved row or sitting (a key), never on a timer; the Today box, then Pace, in the Pace view", () => {
     const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
     const pace = readFileSync(new URL("../src/components/craft/CraftPace.tsx", import.meta.url), "utf8");
-    assert.match(screen, /const \{ estimate, behind \} = useCraftPace\(projectId, paceKey\);/);
+    assert.match(screen, /const pace = useCraftPace\(projectId, paceKey\), \{ estimate \} = pace;/);
     assert.match(screen, /paceKey = \[view\.today\.date, part\?\.id \?\? "", `w\$\{writes\}`, \.\.\.view\.parts\.map\(\(entry\) => `\$\{entry\.id\}:\$\{entry\.done_rows\}:\$\{entry\.row_count\}:\$\{entry\.total_rows\}`\)/);
     // E3 (Baseline f98e79da) adds onAddRows to the Today box and the Pace section; E4 passes the reload key.
     assert.match(screen, /<CraftPaceView view=\{view\} estimate=\{estimate\} projectId=\{projectId\} reload=\{paceKey\} onOpenPace=\{\(\) => setSheet\("pace"\)\} onAddRows=\{addRows\}/);
