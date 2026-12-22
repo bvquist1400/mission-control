@@ -1046,8 +1046,8 @@ INSERT INTO craft_sitting_details SELECT (jsonb_populate_record(b.d, jsonb_build
     };
     const paused = await make(false), one = await pageAt(paused.projectId); psql(`UPDATE projects SET target_date = NULL WHERE id='${paused.projectId}';`);
     const broke = await make(true), two = await pageAt(broke.projectId), total = broke.sat[3].minutes;
-    const { today: said, project_id: _one, ...card } = one.gift, { today: saidToo, project_id: _two, ...cardToo } = two.gift;
-    assert.deepEqual(cardToo, card, "time left, daily pace, forecast, today's bar and line, the shared time"); assert.match(said, /^30 of \d+ min today$/);
+    const said = one.gift.today, saidToo = two.gift.today, rest = ({ gift }) => ({ ...gift, today: "", project_id: "" });
+    assert.deepEqual(rest(two), rest(one), "time left, daily pace, forecast, today's bar and line, the shared time"); assert.match(said, /^30 of \d+ min today$/);
     assert.equal(saidToo, `${said.replace("min today", "min knit today")}, ${A.minutesText(total)} in the day`);
     assert.deepEqual([two.own.chip, two.own.finish, two.own.forecast, two.own.sheet.warn], [one.own.chip, one.own.finish, one.own.forecast, one.own.sheet.warn]); assert.equal(two.own.forecast.cadence_minutes_per_day, 30); assert.equal(one.own.chip.label, "Behind");
     console.log(`    left to the timer, minutes saved: ${broke.sat.map((x) => x.minutes).join(", ")}; the card: ${two.gift.today}; forecast ${two.gift.stats[2].value}`);
