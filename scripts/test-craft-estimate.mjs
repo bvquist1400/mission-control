@@ -548,7 +548,7 @@ if (!onlyPace) {
   test("E2 wiring: the screen reads the estimate after a saved row or sitting (a key), never on a timer; one Pace, the page", () => {
     const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
     const pace = readFileSync(new URL("../src/components/craft/CraftPace.tsx", import.meta.url), "utf8");
-    assert.match(screen, /const \{ estimate, behind \} = useCraftPace\(projectId, paceKey\);/);
+    assert.match(screen, /const own = useCraftPace\(projectId, paceKey\), \{ estimate \} = own;/);
     assert.match(screen, /paceKey = \[view\.today\.date, part\?\.id \?\? "", `w\$\{writes\}`, \.\.\.view\.parts\.map\(\(entry\) => `\$\{entry\.id\}:\$\{entry\.done_rows\}:\$\{entry\.row_count\}:\$\{entry\.total_rows\}`\)/);
     // Slice 3: the page reads every project while it is open, by the same key; Add rows… is passed to its details.
     assert.match(screen, /const pace = useAllPace\(inPace, `\$\{paceKey\}\|/);

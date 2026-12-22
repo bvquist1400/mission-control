@@ -19,7 +19,7 @@ export type CraftItem = Pick<Row<"task_checklist_items">, "id" | "craft_part_id"
 /** S3 FR3: a plain checklist item (no craft row) on a task that holds rows of the project's parts. */
 export type CraftPlainItem = Pick<Row<"task_checklist_items">, "id" | "task_id" | "text" | "is_done" | "sort_order">;
 export type CraftSession = Pick<Row<"work_sessions">, "id" | "session_date" | "created_at" | "minutes" | "note" | "exclude_from_stats">
-  & Partial<Pick<Row<"work_sessions">, "exclude_reason" | "extra_units" | "started_at" | "ended_at">>;
+  & Partial<Pick<Row<"work_sessions">, "exclude_reason" | "extra_units" | "started_at" | "ended_at" | "updated_at">>;
 /** S3 (074): one rip-back, as the history list shows it. */
 export type CraftFrog = Pick<Row<"craft_frogs">, "id" | "part_id" | "from_row" | "to_row" | "note" | "session_ids" | "created_at">;
 export interface CraftInput {
@@ -507,6 +507,8 @@ export function buildCraftView(input: CraftInput) {
   const recent_sittings = [...input.sessions].sort((a, b) => b.session_date.localeCompare(a.session_date)
     || b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)).slice(0, 10).map((session) => ({
     id: session.id, date: session.session_date, minutes: session.minutes, started_at: session.started_at ?? null, ended_at: session.ended_at ?? null, note: session.note,
+    /** The version of it on the screen: Adjust time writes only on this one. */
+    updated_at: session.updated_at ?? null,
     excluded_from_stats: session.exclude_from_stats, exclude_reason: session.exclude_reason ?? null,
     rows: linkRows(session.id, false),
     /** S3: rows worked on in this sitting but not finished ("part of row 63"). */

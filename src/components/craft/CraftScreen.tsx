@@ -29,9 +29,10 @@ import { arrivalText, carryAfter, counterModel, dayClockSeconds, noticeMs, type 
 import { undoKey, type LastChange, type UndoRequest } from "@/lib/craft/last-change";
 import { createQuietTimer, type QuietOutcome } from "@/lib/craft/quiet-timer";
 import { savedElsewhereText, switchUnsavedText, takeNote, type QuietSaved } from "@/lib/craft/project-switch";
-import { adjustOutcome, adjustTargetOf, adjustedMinutes, sittingAdjustBody, timerAdjustBody, type AdjustOutcome, type AdjustReply, type AdjustTarget } from "@/lib/craft/adjust-time";
+import { adjustOutcome, adjustTargetOf, adjustedMinutes, readAdjustReply, sittingAdjustBody, timerAdjustBody, type AdjustOutcome, type AdjustReply, type AdjustSitting, type AdjustTarget } from "@/lib/craft/adjust-time";
 import { breakLabel, craftBreak } from "@/lib/craft/break-time";
-import { todayLine } from "@/lib/craft/today-line";
+import { dayMark } from "@/lib/craft/today-line";
+import { useTodayLine } from "@/components/craft/useTodayLine";
 import { useProjectSwitch } from "@/components/craft/useProjectSwitch";
 import "./craft.css";
 import "./craft-clay.css";
@@ -171,7 +172,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   // ── The quiet timer ────────────────────────────────────────────────────────
   const quiet = useMemo(() => createQuietTimer(async (body, to) => {
     const reply = await sendTo(to ?? projectId, "quiet-timer", { ...body });
-    return { ...reply, reason: (reply.body?.reason as string | undefined) ?? null };
+    return { ...reply, reason: (reply.body?.reason as string | undefined) ?? null, unread: reply.ok && !reply.body?.view };
   }, newIdempotencyKey), [projectId, sendTo]);
   /** What a timer call did, in a few words (nothing when it simply runs or saved as expected). */
   const timerSaid = useCallback((out: QuietOutcome<SendReply & { reason: string | null }>, other: string | null, shown: number | null) => {
@@ -185,8 +186,9 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     const saved = result?.saved ?? null;
     const today = result?.today_minutes ?? fresh?.today.minutes ?? 0;
     if (saved && saved.project_id !== projectId) { if (saved.ended_by === "break") setCarry(null); say(savedElsewhereText(saved, other)); return; }
-    // The sitting just saved can be put right at once (forgot to start, forgot to pause).
-    const adjust = saved ? { button: { label: "Adjust", onClick: () => setAdjusting({ kind: "sitting", sitting: { id: saved.session_id, date: saved.session_date, minutes: saved.minutes, started_at: saved.started_at, ended_at: saved.ended_at } }) } } : {};
+    // The sitting just saved can be put right at once (forgot to start, forgot to pause). Its version comes with the fresh view; else the sheet reads it.
+    const adjust = saved ? { button: { label: "Adjust", onClick: () => setAdjusting({ kind: "sitting", sitting: fresh?.recent_sittings.find((sitting) => sitting.id === saved.session_id)
+      ?? { id: saved.session_id, date: saved.session_date, minutes: saved.minutes, started_at: saved.started_at, ended_at: saved.ended_at, updated_at: null } }) } } : {};
     if (saved?.ended_by === "break") { setCarry(null); say(`Timer ended at your break time · ${minutesText(saved.minutes)} saved. Add back is in Pace.`, adjust); return; }
     if (saved && out.action === "pause") say(`${minutesText(saved.minutes)} saved`, adjust);
     if (saved && shown !== null && fresh) { setCarry({ date: fresh.today.date, minutes: today, seconds: carryAfter(shown, today) }); return; }
@@ -254,7 +256,17 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     const target = adjustTargetOf(view);
     if (target) { hush(); setAdjusting(target); } else if (part) setSheet("log");
   }
-  /** PATCH /api/work-sessions/[id]: the minutes, and the ones the sheet opened with. */
+  /** A sitting whose version the screen doesn't have, read before its sheet can save. "gone": deleted since. Null: not read. */
+  async function readSitting({ id, date }: AdjustSitting): Promise<AdjustSitting | "gone" | null> {
+    try {
+      const res = await fetch(`/api/work-sessions?project_id=${encodeURIComponent(projectId)}&since=${date}`, { cache: "no-store" });
+      if (!res.ok) return null;
+      const { sessions } = await res.json() as { sessions: (Omit<AdjustSitting, "date"> & { session_date: string })[] };
+      const now = sessions.find((session) => session.id === id);
+      return now ? { id, date: now.session_date, minutes: now.minutes, started_at: now.started_at, ended_at: now.ended_at, updated_at: now.updated_at } : "gone";
+    } catch { return null; }
+  }
+  /** PATCH /api/work-sessions/[id]: the minutes, and the sitting as the sheet opened on it. */
   async function patchSitting(id: string, body: Record<string, unknown>): Promise<AdjustReply> {
     try {
       const res = await fetch(`/api/work-sessions/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -266,12 +278,12 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   async function saveAdjust(target: AdjustTarget, delta: number, again: boolean): Promise<AdjustOutcome> {
     // The pill waits for the answer, so no pause goes out with the version this changes.
     if (target.kind === "timer") setBusy("timer");
-    const reply = target.kind === "sitting" ? await patchSitting(target.sitting.id, sittingAdjustBody(target.sitting, delta))
-      : await quiet.adjust(async () => { const sent = await send("timer", timerAdjustBody(target.timer, delta)); return { ...sent, reason: (sent.body?.reason as string | undefined) ?? null }; });
+    const reply = target.kind === "sitting" ? readAdjustReply("sitting", await patchSitting(target.sitting.id, sittingAdjustBody(target.sitting, delta)))
+      : await quiet.adjust(async () => { const sent = readAdjustReply("timer", await send("timer", timerAdjustBody(target.timer, delta))); return { ...sent, reason: (sent.body?.reason as string | undefined) ?? null, unread: false }; });
     if (target.kind === "timer") setBusy(null);
     if (!reply) return { state: "refused", closed: false, text: "The timer is still saving your last tap. Nothing was changed. Try again in a moment." };
     const out = adjustOutcome(target, delta, reply, again);
-    if (target.kind === "sitting") { if (out.state === "saved") setWrites((n) => n + 1); if (out.state !== "unanswered") await refresh(); }
+    if (target.kind === "sitting") { if (out.state === "saved") setWrites((n) => n + 1); if (out.state !== "unanswered") { await refresh(); setLooks((n) => n + 1); } }
     if (out.state === "saved") { setAdjusting(null); say(`Time adjusted · ${minutesText(adjustedMinutes(target, delta, Date.now() + offset))}`); }
     return out;
   }
@@ -349,10 +361,10 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   // or another part on the screen), never on the 30-second refresh alone.
   const paceKey = [view.today.date, part?.id ?? "", `w${writes}`, ...view.parts.map((entry) => `${entry.id}:${entry.done_rows}:${entry.row_count}:${entry.total_rows}`),
     ...view.recent_sittings.map((sitting) => `${sitting.id}:${sitting.minutes}:${sitting.rows.length}:${sitting.in_progress_rows.length}:${sitting.excluded_from_stats}`)].join("|");
-  const { estimate, behind } = useCraftPace(projectId, paceKey);
-  // Today's line on the counter. Its place is kept from the first paint when there is a due date and something to count; after a
-  // read that failed it is empty, never an older number.
-  const dayLine = behind ? null : todayLine(estimate, view.today.date);
+  const own = useCraftPace(projectId, paceKey), { estimate } = own;
+  // Today's line on the counter. Its place is kept from the first paint when there is a due date and something to count; an
+  // older number only bridges the moment until the new one is in (useTodayLine).
+  const dayLine = useTodayLine(own, view.today.date, dayMark(view.parts));
   const dayPlace = dayLine !== null || Boolean(view.project.target_date && view.parts.some((entry) => entry.row_count > 0));
 
   // ── Pace ───────────────────────────────────────────────────────────────────
@@ -649,8 +661,8 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
       )}
       {mode === "pace" && <PaceNote offline={offline} retry={retry} notice={notice} onDismiss={() => { hush(); setUnsent(null); }} />}
 
-      {adjusting && <AdjustTimeSheet target={adjusting} serverNow={view.server_now} offset={offset} rows={(shown ?? view).row_states} today={view.today.date} word={shownPart?.row_word === "row" ? "row" : shownPart ? "round" : word} onSave={saveAdjust}
-        onClose={(unsure) => { setAdjusting(null); if (unsure) void refresh(); }} />}
+      {adjusting && <AdjustTimeSheet target={adjusting} serverNow={view.server_now} offset={offset} rows={(shown ?? view).row_states} today={view.today.date} word={shownPart?.row_word === "row" ? "row" : shownPart ? "round" : word} onRead={readSitting} onSave={saveAdjust}
+        onClose={(unsure) => { setAdjusting(null); if (unsure) { void refresh(); setLooks((n) => n + 1); } }} />}
       {sheet === "projects" && <ProjectsDialog projects={view.projects ?? []} currentId={projectId} currentName={view.project.name} change={change} unsaved={switchUnsavedText(runningName)} onClose={() => { change.cancel(); close(); }} />}
       {sheet === "match" && offer && <MatchDialog offer={offer} onPick={match} onClose={close} />}
       {sheet === "last-change" && view.last_change && <LastChangeDialog change={view.last_change} partCount={view.parts.length} busy={busy !== null} onClose={close} onUndo={() => { const change = view.last_change!; close(); takeBack(change); }} />}

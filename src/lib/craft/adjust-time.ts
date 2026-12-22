@@ -3,8 +3,9 @@
  * browser-safe; the sheet and CraftScreen use it.
  *
  *  - The running sitting: 074's craft_timer `adjust`, guarded by the timer version the sheet opened with.
- *  - A saved one: PATCH /api/work-sessions/[id] with the new minutes and the ones the sheet opened with, so a sitting
- *    changed since is never overwritten. The server moves the start earlier only when the sitting needs the room.
+ *  - A saved one: PATCH /api/work-sessions/[id] with the new minutes, and the minutes and `updated_at` the sheet opened
+ *    with, so a sitting changed since is never overwritten, even one changed and put back. A Retry sends the same ones.
+ *    The server moves the start earlier only when the sitting needs the room.
  *
  * Both can be sent again after no answer: a saved sitting's new minutes are the same however often they are sent, and
  * a timer change that did land is recognised by its version and its added seconds. Nothing is ever added twice.
@@ -18,7 +19,7 @@ export const stepLabel = (step: number) => `${step < 0 ? "Take off" : "Add"} ${M
 
 /** The timer as the view gives it. */
 export interface AdjustTimer { sitting_started_at: string; running_since: string | null; banked_seconds: number; adjust_seconds: number; version: number }
-export interface AdjustSitting { id: string; date: string; minutes: number; started_at: string | null; ended_at: string | null }
+export interface AdjustSitting { id: string; date: string; minutes: number; started_at: string | null; ended_at: string | null; /** Its version. Null: not read yet, so nothing can be saved on it. */ updated_at: string | null }
 export type AdjustTarget = { kind: "timer"; timer: AdjustTimer } | { kind: "sitting"; sitting: AdjustSitting };
 
 /** What the counter's Adjust changes: the running sitting, else the newest one today, else null (Log sitting… opens). */
@@ -82,7 +83,17 @@ export const withoutTimeText = (n: number, word: RowWord) =>
 // ── Sending it ────────────────────────────────────────────────────────────────
 export interface AdjustReply { ok: boolean; status: number | null; body: Record<string, unknown> | null; error: string | null }
 export const timerAdjustBody = (timer: AdjustTimer, delta: number) => ({ action: "adjust", minutes: delta, expected_version: timer.version, sitting_started_at: timer.sitting_started_at });
-export const sittingAdjustBody = (sitting: AdjustSitting, delta: number) => ({ minutes: sitting.minutes + delta, expected_minutes: sitting.minutes });
+export const sittingAdjustBody = (sitting: AdjustSitting, delta: number) => ({ minutes: sitting.minutes + delta, expected_minutes: sitting.minutes, expected_updated_at: sitting.updated_at });
+
+/**
+ * An answer counts only when it can be read and has what it changed in it: the timer and the screen's fresh view, or the
+ * sitting. A 200 whose words were lost on the way says nothing about the timer's version, so it is no answer.
+ */
+export function readAdjustReply<R extends AdjustReply>(kind: AdjustTarget["kind"], reply: R): R {
+  const body = reply.body, result = body?.result as { timer?: unknown } | null | undefined;
+  const whole = body && (!reply.ok || (kind === "timer" ? Boolean(result?.timer && body.view) : Boolean(body.session)));
+  return whole ? reply : { ...reply, ok: false, status: null, body: null, error: null };
+}
 
 export type AdjustOutcome =
   | { state: "saved" }
@@ -108,14 +119,20 @@ export function adjustOutcome(target: AdjustTarget, delta: number, reply: Adjust
     }
     if (body.reason === "none" || body.reason === "stale") return { state: "refused", closed: true, text: "This sitting ended since. Nothing was changed. Close this and tap Adjust again for the saved one." };
   } else {
-    const details = body.details as { reason?: string; session?: { minutes: number; session_date: string; started_at: string | null; ended_at: string | null } } | undefined;
+    const details = body.details as { reason?: string; session?: { minutes: number; session_date: string; started_at: string | null; ended_at: string | null; updated_at: string } } | undefined;
     if (details?.reason === "changed_since" && details.session) {
-      const { minutes, session_date, started_at, ended_at } = details.session;
-      return { state: "changed", target: { kind: "sitting", sitting: { id: target.sitting.id, date: session_date, minutes, started_at, ended_at } } };
+      const { minutes, session_date, started_at, ended_at, updated_at } = details.session;
+      return { state: "changed", target: { kind: "sitting", sitting: { id: target.sitting.id, date: session_date, minutes, started_at, ended_at, updated_at } } };
     }
-    if (reply.status === 404) return { state: "refused", closed: true, text: "That sitting was deleted since. Nothing was changed." };
+    if (reply.status === 404) return { state: "refused", closed: true, text: GONE_TEXT };
   }
   return { state: "refused", closed: false, text: reply.error ?? "Not saved. Try again." };
 }
-export const changedText = (target: AdjustTarget, nowMs: number) => `This changed on another screen: it is ${minutesText(adjustedMinutes(target, 0, nowMs))} now. Nothing was saved. Set the time again.`;
+/** `was`: the sheet's own before. With the same minutes, something else about the sitting changed (its note, its rounds). */
+export const changedText = (target: AdjustTarget, nowMs: number, was: AdjustTarget | null = null) => {
+  const same = target.kind === "sitting" && was?.kind === "sitting" && was.sitting.minutes === target.sitting.minutes;
+  return `This changed on another screen: it is ${same ? "still " : ""}${minutesText(adjustedMinutes(target, 0, nowMs))}${same ? "" : " now"}. Nothing was saved. Set the time again.`;
+};
+export const GONE_TEXT = "That sitting was deleted since. Nothing was changed.";
+export const UNREAD_TEXT = "This sitting couldn't be read, so its time can't be changed yet.";
 export const UNANSWERED_TEXT = "No answer, so this may not be saved yet. Retry is safe: the time is never added twice.";

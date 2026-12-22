@@ -994,7 +994,7 @@ const Adj = await soft("../src/lib/craft/adjust-time.ts"), Parse = await import(
 const { AdjustTimeSheet } = await soft("../src/components/craft/CraftAdjustTime.tsx");
 const AT = Date.parse("2026-12-22T15:23:00Z"); // 10:23 AM ET
 const running = (over = {}) => ({ kind: "timer", timer: { sitting_started_at: "2026-12-22T15:05:00Z", running_since: "2026-12-22T15:05:00Z", banked_seconds: 0, adjust_seconds: 0, version: 3, ...over } });
-const stored = (over = {}) => ({ kind: "sitting", sitting: { id: "s1", date: "2026-12-22", minutes: 18, started_at: "2026-12-22T15:05:00Z", ended_at: "2026-12-22T15:23:00Z", ...over } });
+const stored = (over = {}) => ({ kind: "sitting", sitting: { id: "s1", date: "2026-12-22", minutes: 18, started_at: "2026-12-22T15:05:00Z", ended_at: "2026-12-22T15:23:00Z", updated_at: "2026-12-22T15:23:00.123456+00:00", ...over } });
 
 await test("CT 2 a saved sitting's start: earlier only when the new time needs the room, the end stays; a break taken out keeps both; it keeps its day; no stored times stay none", () => {
   const start = (s, date, minutes) => Parse.startForMinutes(s, date, minutes);
@@ -1039,7 +1039,7 @@ await test("CT 4 what comes back: saved; no answer can go again; a retry that fi
   const reply = (status, body = {}) => ({ ok: status === 200, status, body, error: status === 200 ? null : "Not saved: words" });
   const out = (target, r, again = false, delta = 5) => Adj.adjustOutcome(target, delta, r, again);
   assert.deepEqual(Adj.timerAdjustBody(running().timer, -5), { action: "adjust", minutes: -5, expected_version: 3, sitting_started_at: "2026-12-22T15:05:00Z" });
-  assert.deepEqual(Adj.sittingAdjustBody(stored().sitting, 5), { minutes: 23, expected_minutes: 18 });
+  assert.deepEqual(Adj.sittingAdjustBody(stored().sitting, 5), { minutes: 23, expected_minutes: 18, expected_updated_at: "2026-12-22T15:23:00.123456+00:00" });
   for (const target of [running(), stored()]) {
     assert.equal(out(target, reply(200)).state, "saved");
     for (const r of [{ ok: false, status: null, body: null, error: null }, reply(503), reply(409, { reason: "busy" })]) assert.equal(out(target, r).state, "unanswered");
@@ -1052,8 +1052,9 @@ await test("CT 4 what comes back: saved; no answer can go again; a retry that fi
   assert.match(Adj.changedText(out(running(), stale({ version: 4, adjust_seconds: 300 })).target, AT), /^This changed on another screen: it is 23 min now\. Nothing was saved\./);
   const ended = out(running(), reply(409, { reason: "none", result: { status: "none", timer: null } }));
   assert.deepEqual([ended.state, ended.closed], ["refused", true]); assert.match(ended.text, /ended since\. Nothing was changed/);
-  const changed = out(stored(), reply(409, { details: { reason: "changed_since", session: { minutes: 25, session_date: "2026-12-22", started_at: null, ended_at: null } } }));
+  const changed = out(stored(), reply(409, { details: { reason: "changed_since", session: { minutes: 25, session_date: "2026-12-22", started_at: null, ended_at: null, updated_at: "2026-12-22T16:00:00+00:00" } } }));
   assert.deepEqual([changed.state, changed.target.sitting.minutes, changed.target.sitting.id], ["changed", 25, "s1"]);
+  assert.equal(changed.target.sitting.updated_at, "2026-12-22T16:00:00+00:00", "the next Save is checked against what the sheet shows now");
   assert.match(out(stored(), reply(404)).text, /deleted since/);
 });
 
@@ -1082,12 +1083,16 @@ await test("CT 6 on the screen: 'Time today · Adjust' under the pill, the pill 
   const view = buildCraftView(project([mitten1(HAND(20)), mitten2()])), page = render(view);
   assert.match(page, /<div class="ck-today"><span>Time today<\/span><button type="button" aria-label="Adjust time">Adjust<\/button><\/div>/);
   assert.match(page, /class="ck-clock"[^>]*aria-label="Start timer"/);
-  const sheet = (target, rows = []) => html(AdjustTimeSheet, { target, serverNow: "2026-12-22T15:23:00Z", offset: 0, rows, today: "2026-12-22", word: "round", onSave: async () => ({ state: "saved" }), onClose() {} });
+  const sheet = (target, rows = []) => html(AdjustTimeSheet, { target, serverNow: "2026-12-22T15:23:00Z", offset: 0, rows, today: "2026-12-22", word: "round", onRead: async () => null, onSave: async () => ({ state: "saved" }), onClose() {} });
   const s = sheet(stored());
   assert.match(words(s), /^Adjust time .*Tue, Dec 22 · 10:05 to 10:23 AM · 18 min 18 min No change yet −5 −1 \+1 \+5 Cancel Save$/);
   assert.deepEqual([...s.matchAll(/aria-label="((?:Add|Take off) [^"]*)"/g)].map((m) => m[1]), ["Take off 5 minutes", "Take off 1 minute", "Add 1 minute", "Add 5 minutes"]);
   assert.match(s, /<button type="button" class="ck-primary" disabled="">Save/);
   assert.match(sheet(stored({ minutes: 1 })), /aria-label="Take off 1 minute" disabled=""/);
+  // A sitting saved a moment ago whose version isn't on the screen: nothing can be set or saved until it is read.
+  const early = sheet(stored({ updated_at: null }));
+  assert.match(words(early), /18 min Reading this sitting…/);
+  assert.equal([...early.matchAll(/<button type="button" class="ck-(?:outline|primary)"[^>]*disabled=""/g)].length, 5, "the four steps and Save");
   const row = (n, over) => ({ row: n, done: true, linked: false, today: true, done_at: "2026-12-22T15:00:00Z", ...over });
   const rows = [row(1), row(2), row(3, { linked: true }), row(4, { corrected: true }), row(5, { done_at: "2026-12-21T15:00:00Z" }), row(6, { since_timer: true }), row(7, { done: false, done_at: null })];
   assert.deepEqual([Adj.rowsWithoutTime(running(), rows, "2026-12-22"), Adj.rowsWithoutTime(stored(), rows, "2026-12-22"), Adj.rowsWithoutTime(stored({ date: "2026-12-21" }), rows, "2026-12-22")], [2, 3, 1]);
@@ -1105,7 +1110,7 @@ await test("CT 7 Undo last change…: an Add back whose sitting was adjusted sin
   assert.deepEqual([last([back, reach], 280), last([back, reach], 285), last([reach], 285)], ["add_back", null, "mark_reached"]);
 });
 
-await test("CT 8 today's line on the counter: its room is kept from the first paint when there is a due date, and nothing when there isn't; a button that opens Pace with one sentence, never announced; a failed read empties it", async () => {
+await test("CT 8 today's line on the counter: its room is kept from the first paint when there is a due date, and nothing when there isn't; a button that opens Pace with one sentence, never announced; an older number is only a bridge (CT 11)", async () => {
   const { CraftCounter } = await import("../src/components/craft/CraftCounter.tsx");
   const dated = (target_date) => { const input = project([mitten1(HAND(20)), mitten2()]); return buildCraftView({ ...input, project: { ...input.project, target_date } }); };
   assert.match(render(dated("2026-12-25")), /<div class="ck-foot"><div class="ck-day"><\/div><div class="ck-cue"/, "being read: the room, no words");
@@ -1116,10 +1121,107 @@ await test("CT 8 today's line on the counter: its room is kept from the first pa
   assert.doesNotMatch(draw({ text: "8 rounds left, 3 days past", bar: null }), /<i /);
   assert.doesNotMatch(draw({ text: "Done for today", bar: 1 }), /aria-live|role=/);
   const screen = src("src/components/craft/CraftScreen.tsx"), css = src("src/components/craft/craft-counter.css");
-  assert.match(screen, /const dayLine = behind \? null : todayLine\(estimate, view\.today\.date\);/);
+  assert.match(screen, /const dayLine = useTodayLine\(own, view\.today\.date, dayMark\(view\.parts\)\);/);
   assert.match(screen, /pace: \(\) => showMode\("pace"\)/);
   assert.match(css, /\.ck-day i b \{[^}]*background: var\(--clay-leaf\)/);
   assert.match(css, /\.ck-day button::after \{ content: ""; position: absolute; inset: -14px 0 -6px; \}/, "24 + 20 = 44 px");
+});
+
+// ══ Craft time, fix round 1 (Codex Astra on d06f0de) ═════════════════════════
+await test("CT 9 (P2-1) the version the sheet opened with goes from the view to every Save and Retry; a note changed since is said, with the time as it is; the pause's Adjust takes it from the fresh view", () => {
+  const [session, detail] = sat("s1", 20, { ended_by: "pause", cut_minutes: null }), at = "2026-12-18T21:00:00.654321+00:00";
+  const sitting = buildCraftView(project([mitten1(HAND(20))], { sessions: [{ ...session, updated_at: at }], sitting_details: [detail] })).recent_sittings[0];
+  assert.equal(sitting.updated_at, at);
+  assert.deepEqual(Adj.sittingAdjustBody(sitting, 5), { minutes: 25, expected_minutes: 20, expected_updated_at: at });
+  const target = { kind: "sitting", sitting };
+  assert.equal(Adj.adjustOutcome(target, 5, { ok: false, status: null, body: null, error: null }, false).state, "unanswered", "the target stays, so the Retry sends the same version");
+  const noted = Adj.adjustOutcome(target, 5, { ok: false, status: 409, error: null, body: { details: { reason: "changed_since", session: { minutes: 20, session_date: "2026-12-18", started_at: null, ended_at: null, updated_at: "2026-12-18T22:00:00+00:00" } } } }, false);
+  assert.equal(Adj.changedText(noted.target, AT, target), "This changed on another screen: it is still 20 min. Nothing was saved. Set the time again.");
+  const screen = src("src/components/craft/CraftScreen.tsx"), page = src("src/components/craft/CraftAdjustTime.tsx");
+  assert.match(screen, /fresh\?\.recent_sittings\.find\(\(sitting\) => sitting\.id === saved\.session_id\)[\s\S]{0,200}updated_at: null/);
+  assert.match(page, /const unread = target\.kind === "sitting" && target\.sitting\.updated_at === null/);
+});
+
+await test("CT 10 (P2-2) a 200 whose body breaks is no answer: the sheet offers Retry, the Retry finds its own change, and the next pause names no version, even after a settle whose words were lost too", async () => {
+  const lost = async () => { const res = new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"result":{"timer":')); }, pull(c) { c.error(new Error("the connection dropped")); } }), { status: 200 }); return { ok: res.ok, status: res.status, body: await res.json().catch(() => null), error: null }; };
+  const read = (kind, reply) => (Adj.readAdjustReply ? Adj.readAdjustReply(kind, reply) : reply);
+  const t = fakeTimer([{ ok: true, status: 200 }, { ok: true, status: 200 }]);
+  const reply = await t.quiet.adjust(async () => read("timer", await lost()));
+  assert.equal(Adj.adjustOutcome(running(), 5, reply, false).state, "unanswered");
+  await t.quiet.pause("m1", 3);
+  assert.deepEqual(t.sent.map((s) => s.expected_version ?? null), [null], "version 3 is behind: the change may have landed");
+  assert.equal(Adj.adjustOutcome(stored(), 5, read("sitting", await lost()), false).state, "unanswered");
+  // A whole answer counts; one without the timer, its view or the sitting doesn't, nor a refusal that can't be read.
+  const full = { result: { status: "ok", timer: running().timer }, view: {} }, reply200 = (body) => ({ ok: true, status: 200, body, error: null });
+  assert.equal(read("timer", reply200(full)).ok, true); assert.equal(read("sitting", reply200({ session: {}, forecast_line: "" })).ok, true);
+  for (const body of [null, {}, { result: { timer: null }, view: {} }, { result: full.result }]) assert.deepEqual([read("timer", reply200(body)).ok, read("timer", reply200(body)).status], [false, null], JSON.stringify(body));
+  assert.equal(read("sitting", { ok: false, status: 409, body: null, error: "x" }).status, null);
+  assert.equal(read("sitting", { ok: false, status: 404, body: { error: "x" }, error: "x" }).status, 404);
+  // The settle after it said yes but brought no timer: the version on the screen is still behind. One that did puts it right.
+  for (const [unread, want] of [[true, null], [false, 3]]) {
+    const s = fakeTimer([{ ok: true, status: 200, unread }, { ok: true, status: 200 }]);
+    await s.quiet.adjust(async () => ({ ok: false, status: null })); await s.quiet.settle("m1"); await s.quiet.pause("m1", 3);
+    assert.equal(s.sent.at(-1).expected_version ?? null, want, `unread ${unread}`);
+  }
+  const screen = src("src/components/craft/CraftScreen.tsx");
+  assert.match(screen, /readAdjustReply\("timer", await send\("timer",/); assert.match(screen, /readAdjustReply\("sitting", await patchSitting\(/);
+  assert.match(screen, /unread: reply\.ok && !reply\.body\?\.view/);
+});
+
+/** The two hooks behind today's line, run without React: one component, its state, effects and a clock of its own. */
+registerHooks({
+  resolve(specifier, context, next) { return specifier === "react" && context.parentURL?.includes("?hooks") ? { url: "data:text/javascript,export const useState=(i)=>globalThis.__hooks.useState(i);export const useEffect=(f,d)=>globalThis.__hooks.useEffect(f,d);", shortCircuit: true } : next(specifier, context); },
+  load(url, context, next) {
+    if (!url.includes("?hooks")) return next(url, context);
+    const fileName = fileURLToPath(url.split("?")[0]);
+    return { format: "module", shortCircuit: true, source: ts.transpileModule(readFileSync(fileName, "utf8"), { fileName, compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText };
+  },
+});
+const Pace = await import("../src/components/craft/CraftPace.tsx?hooks"), Day = await soft("../src/components/craft/useTodayLine.ts?hooks"), TL = await import("../src/lib/craft/today-line.ts");
+function counterLine() {
+  const cells = [], effects = [], reads = [], timers = new Map(); let now = 0, ids = 0, i = 0, dirty = false, props = null, shown = null;
+  const real = { fetch: globalThis.fetch, set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+  const hooks = {
+    useState(init) { const at = i++; if (!(at in cells)) cells[at] = typeof init === "function" ? init() : init; return [cells[at], (v) => { const next = typeof v === "function" ? v(cells[at]) : v; if (!Object.is(next, cells[at])) { cells[at] = next; dirty = true; } }]; },
+    useEffect(run, deps) { const at = i++, was = cells[at]; if (!was || deps.some((d, k) => !Object.is(d, was.deps[k]))) effects.push(() => { was?.stop?.(); cells[at] = { deps, stop: run() }; }); },
+  };
+  const inside = (fn) => { globalThis.__hooks = hooks; globalThis.fetch = () => new Promise((yes, no) => reads.push({ yes, no })); globalThis.setTimeout = (f, ms) => { timers.set(++ids, { at: now + ms, f }); return ids; }; globalThis.clearTimeout = (id) => timers.delete(id);
+    try { return fn(); } finally { globalThis.fetch = real.fetch; globalThis.setTimeout = real.set; globalThis.clearTimeout = real.clear; } };
+  const { useCraftPace: readPace } = Pace, { useTodayLine: lineOf } = Day;
+  const paint = () => inside(() => { for (let n = 0; n < 20; n++) { i = 0; dirty = false; const pace = readPace("p", props.key);
+    shown = lineOf ? lineOf(pace, "2026-12-22", props.mark) : pace.behind ? null : TL.todayLine(pace.estimate, "2026-12-22");
+    if (dirty) continue; effects.splice(0).forEach((run) => run()); if (!dirty) return; } assert.fail("it never settles"); });
+  const flush = async () => { for (let n = 0; n < 8; n++) await Promise.resolve(); paint(); };
+  return {
+    get text() { return shown?.text ?? null; }, get reads() { return reads.length; },
+    at(key, done, more = {}) { props = { key, mark: { done, reached: 0, totals: "a:60", ...more } }; paint(); },
+    async answers(toGo, n = reads.length - 1) { reads[n].yes({ ok: true, json: async () => ({ projects: [{ project_id: "p", estimate: { today: "2026-12-22", target_date: "2026-12-30", parts: [{}], rows_left: 30, rows_to_go_today: toGo, minutes_to_go_today: null, today_target: { rows: 10 }, row_word: "round", front: { line: "", bar: 1 } } }] }) }); await flush(); },
+    async fails() { reads.at(-1).yes({ ok: false }); await flush(); },
+    passes(ms) { now += ms; inside(() => { for (const [id, timer] of [...timers]) if (timer.at <= now) { timers.delete(id); timer.f(); } }); paint(); },
+  };
+}
+await test("CT 11 (P2-3) today's line is the current number, the last one for 1.5 seconds at most, or nothing; 'Done for today' goes at once after an Undo or a minus; after a failed read a later tap never brings it back", async () => {
+  const to = (n) => `${n} rounds to go today`;
+  // A read that never ends: 1.5 seconds, then the place is empty, and stays so through more taps until a number is in.
+  const slow = counterLine(); slow.at("k0", 10); assert.equal(slow.text, null); await slow.answers(7); assert.equal(slow.text, to(7));
+  slow.at("k1", 11); assert.equal(slow.text, to(7), "no blink on a Next"); slow.passes(1400); assert.equal(slow.text, to(7)); slow.passes(200); assert.equal(slow.text, null);
+  slow.at("k2", 12); assert.equal(slow.text, null, "a later tap doesn't bring it back"); await slow.answers(5); assert.equal(slow.text, to(5));
+  slow.at("k3", 13); assert.equal(slow.text, to(5), "and the next Next is as the first"); await slow.answers(4); assert.equal(slow.text, to(4)); slow.passes(5000); assert.equal(slow.text, to(4), "a current number stays");
+  // A read that fails, then a tap.
+  const bad = counterLine(); bad.at("k0", 10); await bad.answers(7); bad.at("k1", 11); await bad.fails(); assert.equal(bad.text, null);
+  bad.at("k2", 12); assert.equal(bad.text, null); await bad.fails(); bad.at("k3", 13); assert.equal(bad.text, null); await bad.answers(4); assert.equal(bad.text, to(4));
+  // Ten quick Nexts, 300 ms apart, no answer until the last: the 1.5 seconds are from the first, not from each.
+  const quick = counterLine(); quick.at("k0", 10); await quick.answers(12); const seen = [];
+  for (let n = 1; n <= 10; n++) { quick.at(`k${n}`, 10 + n); seen.push(quick.text); quick.passes(300); }
+  assert.deepEqual(seen, [...Array(5).fill(to(12)), ...Array(5).fill(null)]);
+  await quick.answers(9, 3); assert.equal(quick.text, null, "an answer for an older tap is dropped"); await quick.answers(2); assert.equal(quick.text, to(2));
+  // Done for today: a Next keeps it, an Undo or a minus, a rip, Undo Mark reached or another total don't.
+  const done = async () => { const line = counterLine(); line.at("k0", 20); await line.answers(0); assert.equal(line.text, "Done for today"); return line; };
+  const on = await done(); on.at("k1", 21); assert.equal(on.text, "Done for today"); on.at("k2", 19); assert.equal(on.text, null, "at once"); on.at("k3", 22); assert.equal(on.text, null, "not back with the next tap");
+  await on.answers(1); assert.equal(on.text, "1 round to go today");
+  for (const [count, more] of [[19, {}], [20, { reached: -1 }], [20, { totals: "a:70" }]]) { const line = await done(); line.at("k1", count, more); assert.equal(line.text, null, JSON.stringify([count, more])); }
+  const paused = await done(); paused.at("k1", 20); assert.equal(paused.text, "Done for today", "a pause takes nothing off");
+  assert.deepEqual(TL.dayMark?.([{ id: "a", done_rows: 3, total_rows: 9, reached_sections: 1 }, { id: "b", done_rows: 4, total_rows: 5, reached_sections: 0 }]), { done: 7, reached: 1, totals: "a:9|b:5" });
 });
 
 console.log(`\nCraft slice 2 app: ${passed} passed, ${failed} failed`);
