@@ -1252,7 +1252,7 @@ await test("C3 ui 1 break time: 30, 45, 60, 90 or only when I pause, the craft's
   const knit = draw(), checked = (page) => words(page.match(/<label><input[^>]*checked=""[^>]*\/>([\s\S]*?)<\/label>/)[1]);
   assert.deepEqual([...knit.matchAll(/<label>[\s\S]*?<span>([^<]*)/g)].map((m) => m[1]), ["30 minutes", "45 minutes", "60 minutes", "90 minutes", "Only when I pause"]);
   assert.equal(checked(knit), "45 minutes The default for knitting"); assert.equal(checked(draw({ craft: "crochet" })), "60 minutes The default for crochet"); assert.equal(checked(draw({ minutes: 0 })), "Only when I pause");
-  assert.match(draw({ minutes: 0 }), /The timer runs until you pause it\./); assert.match(knit, /The wait counts in your day, not in your speed\./);
+  assert.match(draw({ minutes: 0 }), /The timer runs until you pause it\./); assert.match(knit, /The wait counts in your day, not in your pace\./);
   assert.equal(checked(draw({ minutes: 75 })), "75 minutes"); assert.match(draw({ locked: true }), /<fieldset class="pg-break" disabled="">/);
   assert.deepEqual([[126, 45], [45, 45], [30, 45], [126, 0]].map(([now, set]) => Br.longerText({ minutes_now: now }, set)), ["Slow rounds get longer: here it waits 2 h 06 min, three times your usual round.", null, null, null]);
 });
@@ -1286,6 +1286,13 @@ await test("C3 ui 4 Log sitting, Parts and Not done yet are in Clay's frame; Pac
   assert.match(screen, /useAllPace\(inPace, `\$\{paceKey\}\|\$\{looks\}\|\$\{offline \? "offline" : ""\}`\)/);
   assert.match(screen, /const onOnline = \(\) => \{ void settle\(\); setLooks\(\(n\) => n \+ 1\); \};/, "and once the connection is back, even if no write noticed it was gone");
   for (const part of ["entry.done_rows", "entry.total_rows", "sitting.minutes", "sitting.rows.length", "w${writes}"]) assert.ok(screen.match(/const paceKey = \[[\s\S]*?\.join\("\|"\)/)[0].includes(part), part);
+});
+
+await test("C3 r1 ui Adjust time reads the sitting from the project it is on: the one whose details are open in Pace, the counter's for one saved there", () => {
+  const screen = src("src/components/craft/CraftScreen.tsx"), read = screen.match(/async function readSitting\([\s\S]*?\n  \}\n/)[0];
+  assert.match(read, /\{ id, date, project_id = projectId \}/); assert.match(read, /project_id=\$\{encodeURIComponent\(project_id\)\}/); assert.match(read, /\{ id, project_id, date: now\.session_date/, "and a second read asks there too");
+  assert.match(screen, /adjust: \(sitting\) => \{ hush\(\); setAdjusting\(\{ kind: "sitting", sitting: \{ \.\.\.sitting, project_id: paceId \} \}\); \}/);
+  assert.deepEqual(Adj.sittingAdjustBody({ id: "s", project_id: "p", date: "2026-12-22", minutes: 20, started_at: null, ended_at: null, updated_at: "v" }, 5), { minutes: 25, expected_minutes: 20, expected_updated_at: "v" }, "it is never sent as a change");
 });
 
 console.log(`\nCraft slice 2 app: ${passed} passed, ${failed} failed`);

@@ -7,7 +7,7 @@
 import { formatWorkType, daysBetween, UNTYPED_WORK_TYPE } from "@/lib/pace";
 import type { CraftProjectOption } from "@/lib/craft";
 import { minutesText } from "@/lib/craft/actions";
-import { monthDay, type CraftEstimate } from "@/lib/craft/estimate";
+import { isOpen, knitAndDayText, knitOn, monthDay, type CraftEstimate } from "@/lib/craft/estimate";
 import type { CraftPaceEntry } from "@/lib/craft/pace-service";
 import type { SharedProjectLine, SharedTime } from "@/lib/craft/shared";
 import { todayLine } from "@/lib/craft/today-line";
@@ -18,7 +18,7 @@ export interface GiftCard {
   name: string;
   /** Where the knitting is: "Hand", or "Mitten 2 · Hand" on a project of several pieces; "Finishing" once every round is ticked. */
   section: string | null;
-  /** "34 of 48 min today" (of the need set this morning); "12 min today" when there is no such need. */
+  /** "34 of 48 min today" (of the need set this morning); "12 min today" when there is no such need. With a wait in the day: "20 of 48 min knit today, 1 h 05 min in the day". */
   today: string;
   bar: number | null;
   /** The counter's own line: "7 rounds to go today, about 35 min". Never a number the counter doesn't show. */
@@ -34,6 +34,8 @@ export interface TodayShare { project_id: string; name: string; minutes: number;
 export interface PacePageModel {
   /** Minutes today across every craft project, gift or not. */
   minutes_today: number;
+  /** "20 min knit, 1 h 05 min in the day", when some of it is the wait before the timer stopped; the bars count the knitting. Null when none is. */
+  knit_text: string | null;
   /** "85 min": the cards' needs added up. Null when no gift has one. */
   target: { minutes: number; text: string } | null;
   gifts: GiftCard[];
@@ -47,8 +49,11 @@ export interface PacePageModel {
 export const TONES = 5;
 const whole = (minutes: number) => (minutes > 0 ? Math.max(1, Math.round(minutes)) : 0);
 const day = (date: string, today: string) => `${monthDay(date)}${date.slice(0, 4) === today.slice(0, 4) ? "" : `, ${date.slice(0, 4)}`}`;
-const minutesOn = (estimate: CraftEstimate, date: string) => estimate.sitting_days.find((entry) => entry.date === date)?.minutes ?? 0;
-const isOpen = (estimate: CraftEstimate) => Boolean(estimate.until_measures?.length);
+/** One day's minutes: all of them, and those knitted (without the wait before the timer stopped), which the bars and what is left go by. */
+function minutesOn(estimate: CraftEstimate, date: string): { knit: number; all: number } {
+  const day = estimate.sitting_days.find((entry) => entry.date === date);
+  return day ? { knit: knitOn(day), all: day.minutes } : { knit: 0, all: 0 };
+}
 
 /** A card's forecast: the project's own date, as the Finish fact in its details gives it. */
 function forecastOf(estimate: CraftEstimate, today: string): Pick<GiftStat, "value" | "small"> {
@@ -62,7 +67,7 @@ function forecastOf(estimate: CraftEstimate, today: string): Pick<GiftStat, "val
 function giftOf(line: SharedProjectLine, estimate: CraftEstimate, section: string | null, today: string): GiftCard {
   const { row_word: word, rows_left: rows } = estimate, rounds = (n: number) => `${n} ${n === 1 ? word : `${word}s`}`;
   const floor = isOpen(estimate) ? "At least " : "", past = daysBetween(line.due, today);
-  const spent = minutesOn(estimate, today), need = estimate.today_need_minutes;
+  const { knit, all } = minutesOn(estimate, today), need = estimate.today_need_minutes;
   const needed = estimate.forecast.needed_minutes_per_day, perDay = estimate.rows_needed_per_day, priced = estimate.mode !== "rows";
   const left = priced && estimate.work_left_minutes !== null ? minutesText(Math.max(1, estimate.work_left_minutes)) : rounds(rows);
   const daily: Pick<GiftStat, "value" | "small"> = past > 0 ? { value: "No days left", small: null }
@@ -71,8 +76,9 @@ function giftOf(line: SharedProjectLine, estimate: CraftEstimate, section: strin
   const own = todayLine(estimate, today);
   return {
     project_id: line.project_id, name: line.name, section: rows === 0 ? "Finishing" : section,
-    today: need !== null && need > 0 ? `${spent} of ${isOpen(estimate) ? "at least " : ""}${whole(need)} min today` : `${minutesText(spent)} today`,
-    bar: need !== null && need > 0 ? Math.min(1, spent / whole(need)) : null,
+    today: need !== null && need > 0 ? `${knit} of ${isOpen(estimate) ? "at least " : ""}${whole(need)} min ${knit < all ? `knit today, ${minutesText(all)} in the day` : "today"}`
+      : knit < all ? knitAndDayText(knit, all) : `${minutesText(all)} today`,
+    bar: need !== null && need > 0 ? Math.min(1, knit / whole(need)) : null,
     line: own?.text ?? null,
     stats: [
       { key: "left", label: priced ? "Time left" : "Left", value: `${floor}${left}`, small: priced && rows > 0 ? rounds(rows) : null },
@@ -96,13 +102,13 @@ export function buildPacePage(entries: readonly CraftPaceEntry[], shared: Shared
 
   // The gifts in their order, then any other project knitted today: a colour each.
   const order = [...gifts.map((gift) => gift.project_id), ...[...byId.keys()].filter((id) => !gifts.some((gift) => gift.project_id === id))];
-  const shares = order.map((id, i) => ({ project_id: id, name: byId.get(id)!.name, minutes: minutesOn(byId.get(id)!.estimate, today), tone: i % TONES })).filter((share) => share.minutes > 0);
-  const minutes = shares.reduce((sum, share) => sum + share.minutes, 0);
+  const shares = order.map((id, i) => ({ project_id: id, name: byId.get(id)!.name, minutes: minutesOn(byId.get(id)!.estimate, today).knit, tone: i % TONES })).filter((share) => share.minutes > 0);
+  const knit = shares.reduce((sum, share) => sum + share.minutes, 0), minutes = order.reduce((sum, id) => sum + minutesOn(byId.get(id)!.estimate, today).all, 0);
   const needing = gifts.map((gift) => byId.get(gift.project_id)!.estimate).filter((estimate) => (estimate.today_need_minutes ?? 0) > 0);
   const target = needing.reduce((sum, estimate) => sum + whole(estimate.today_need_minutes!), 0);
   const floor = needing.some(isOpen);
   // Each gift's own shortfall: more time on one (or on something else) doesn't make up for another.
-  const left = needing.reduce((sum, estimate) => sum + Math.max(0, whole(estimate.today_need_minutes!) - minutesOn(estimate, today)), 0);
+  const left = needing.reduce((sum, estimate) => sum + Math.max(0, whole(estimate.today_need_minutes!) - minutesOn(estimate, today).knit), 0);
 
   // A stitch on two projects has a speed on each; then each says whose it is.
   const measured = order.flatMap((id) => { const { name, estimate } = byId.get(id)!; return estimate.chip.kind === "done" ? [] : estimate.speeds.map((speed) => ({ ...speed, id, name })); });
@@ -116,7 +122,7 @@ export function buildPacePage(entries: readonly CraftPaceEntry[], shared: Shared
   const missing = entries.filter((entry) => entry.error).map((entry) => entry.name ?? places.get(entry.project_id)?.name ?? "a craft project");
   return {
     unread: missing.length ? `Couldn't be read just now, so not counted here: ${missing.join(", ")}.` : null,
-    minutes_today: minutes, target: target > 0 ? { minutes: target, text: `${floor ? "at least " : ""}${minutesText(target)}` } : null, gifts, speeds,
-    today: { shares, scale: Math.max(minutes, target, 1), left: target === 0 ? null : left > 0 ? `${floor ? "At least " : ""}${minutesText(left)} left today to stay on pace` : "Today's minutes are done" },
+    minutes_today: minutes, knit_text: knit < minutes ? knitAndDayText(knit, minutes) : null, target: target > 0 ? { minutes: target, text: `${floor ? "at least " : ""}${minutesText(target)}` } : null, gifts, speeds,
+    today: { shares, scale: Math.max(knit, target, 1), left: target === 0 ? null : left > 0 ? `${floor ? "At least " : ""}${minutesText(left)} left today to stay on pace` : "Today's minutes are done" },
   };
 }

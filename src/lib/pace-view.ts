@@ -277,10 +277,10 @@ export function buildTiles(forecast: PaceForecast): PaceTile[] {
 }
 
 /** "14-day average", or E1's "average over 2 days" while you started less than 14 days ago. */
-function averageText(forecast: Pick<PaceForecast, "cadence_days">): string {
+function averageText(forecast: Pick<PaceForecast, "cadence_days" | "wait_in_cadence_window">): string {
   const days = forecast.cadence_days;
   if (days === undefined || days >= 14) return "14-day average";
-  if (days <= 0) return "no sittings in 14 days";
+  if (days <= 0) return forecast.wait_in_cadence_window ? "only the timer's wait in 14 days" : "no sittings in 14 days";
   return days === 1 ? "today only" : `average over ${days} days`;
 }
 
@@ -298,7 +298,8 @@ export function buildSourceLine(forecast: PaceForecast, sessionTotal: number): s
   else speeds = "no speeds measured yet (plan times)";
   return [
     `${sessionTotal} ${sessionTotal === 1 ? "sitting" : "sittings"} logged (${forecast.counted_sessions} counted)`,
-    `${forecast.minutes_in_cadence_window} min in the last 14 days`,
+    // The sittings below show their whole minutes, so the total has the wait too, and says so.
+    `${forecast.minutes_in_cadence_window + (forecast.wait_in_cadence_window ?? 0)} min in the last 14 days${forecast.wait_in_cadence_window ? ` (${forecast.wait_in_cadence_window} waiting for the timer to stop, not in your pace)` : ""}`,
     speeds,
   ].join(" · ");
 }
@@ -481,8 +482,10 @@ export interface PaceSessionLite {
   item_ids: string[];
   /** 074: rows worked on but not finished in this sitting. */
   in_progress_item_ids?: string[];
-  /** Craft slice 3: the minutes speed counts, when not all of `minutes`. */
+  /** Craft slice 3: the minutes that are in speed, when not all of `minutes` (`minutesInSpeed`). */
   speed_minutes?: number;
+  /** Craft slice 3: the wait before the timer ended it, in `minutes` but in no pace. */
+  wait_minutes?: number;
   extra_units: number | null;
   extra_work_type: string | null;
 }
@@ -608,6 +611,7 @@ export function buildSessionRows(
     }
     const range = formatTimeRange(session.started_at, session.ended_at);
     if (range) detailParts.push(range);
+    if (session.wait_minutes) detailParts.push(`${session.wait_minutes} min of it is the wait before the timer stopped`);
     return {
       id: session.id,
       session_date: session.session_date,

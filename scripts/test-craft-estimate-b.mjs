@@ -1378,6 +1378,40 @@ await test("C3 page 3 a measured section still open: left, needed, forecast and 
   assert.doesNotMatch(JSON.stringify(stats), /done|on track/i);
 });
 
+await test("C3 r1 page (rule 8b): with a measured section open nothing on the page is known to fit: no bare date, no 'On track', no 'Fits', in the card, its details, the note, the warning and the chips; closed, the words are as they were", () => {
+  const hat = (target, from) => craft({ target, parts: [{ id: "p1", name: "Hat", rows: 60, stitches: () => 60, planSec: 5, word: "round" }], finishingMinutes: 0, done: { ...ticks("p1", 1, 5, "2026-11-19"), ...ticks("p1", 6, 10, "2026-11-20"), ...ticks("p1", 11, 15, DAY) },
+    sessions: [["2026-11-19", 1], ["2026-11-20", 6], [DAY, 11]].map(([date, first], i) => session({ id: `${from}${i}`, session_date: date, minutes: 50, item_ids: rowIds("p1", first, first + 4) })) });
+  const plain = (target) => est(hat(target, "h")), open = (target) => openHand(est({ ...hat(target, "h"), open_part_ids: ["p1"] })), lines = (entries) => page3(entries).gifts.map((g) => g.shared);
+  const text = (entries) => pageOf(entries).replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " "), bare = /On track|\bFits?\b|Both fit|[Ff]inish about|until (?!at least|it measures)[A-Z]/;
+  const far = "2026-12-28", near = "2026-11-30";
+  assert.equal(plain(far).chip.label, "On track"); assert.equal(open(far).chip.label, "Open until it measures"); assert.equal(open(near).chip.label, plain(near).chip.label, "Behind is still a warning");
+  assert.match(lines([entry("a", "Hat", plain(far))])[0], /^Fits, at your speed · finish about \w+ \d+\.$/); assert.match(lines([entry("a", "Hat", open(far))])[0], /^At least \w+ \d+ at your speed, open until it measures\.$/);
+  assert.match(lines([entry("a", "Hat", plain(near))])[0], /Finish about \w+ \d+, \d+ days late\.$/); assert.match(lines([entry("a", "Hat", open(near))])[0], /Finish at least \w+ \d+, at least \d+ days late\.$/);
+  for (const [one, two] of [[far, "2026-12-30"], ["2026-12-20", "2027-01-20"], [near, "2027-03-01"], [near, near]]) {
+    const all = [entry("a", "Hat", open(one)), entry("b", "Mitts", open(two))]; assert.doesNotMatch(text(all), bare, `${one} ${two}`);
+  }
+  assert.match(text([entry("a", "Hat", plain("2026-12-20")), entry("b", "Mitts", plain("2027-01-20"))]), bare, "with nothing open it does say so");
+});
+
+await test("C3 r1 page: today's bars and 'left today' count the knitting, the day's total keeps the wait and says why they differ; the same knitting paused or left to the timer is the same card, tiles, warning and shared time", () => {
+  const make = (minutes, speed) => est(craft({ target: "2026-12-05", parts: [{ id: "p1", name: "Hat", rows: 60, stitches: () => 60, planSec: 5, word: "round" }], finishingMinutes: 0, done: { ...ticks("p1", 1, 2, "2026-11-20"), ...ticks("p1", 3, 4, "2026-11-21"), ...ticks("p1", 5, 6, DAY) },
+    sessions: [["2026-11-20", 1], ["2026-11-21", 3], [DAY, 5]].map(([date, first], i) => session({ id: `c${i}`, session_date: date, minutes, ...(speed ? { speed_minutes: speed } : {}), item_ids: rowIds("p1", first, first + 1) })) }));
+  const paused = make(20), broke = make(65, 20), one = (e) => page3([entry("a", "Hat", e)]), p = one(paused), b = one(broke), need = Math.round(paused.today_need_minutes);
+  assert.deepEqual([p.gifts[0].today, b.gifts[0].today], [`20 of ${need} min today`, `20 of ${need} min knit today, 1 h 05 min in the day`]);
+  assert.deepEqual({ ...b.gifts[0], today: "" }, { ...p.gifts[0], today: "" }); assert.deepEqual(b.today, p.today); assert.deepEqual(b.today.shares.map((x) => x.minutes), [20]);
+  assert.deepEqual([p.minutes_today, p.knit_text, b.minutes_today, b.knit_text], [20, null, 65, "20 min knit, 1 h 05 min in the day"]);
+  assert.deepEqual([broke.chip, broke.finish, broke.sheet.warn, broke.forecast, broke.front, broke.sheet.facts], [paused.chip, paused.finish, paused.sheet.warn, paused.forecast, paused.front, paused.sheet.facts]);
+  assert.deepEqual(share([entry("a", "Hat", broke)]), share([entry("a", "Hat", paused)]), "needed, you, fits or short, the date");
+  const words = (e) => pageOf([entry("a", "Hat", e)]).replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
+  assert.match(words(broke), /Knitting pace 20 min knit, 1 h 05 min in the day · .*Today's knitting 1 h 05 min .*20 min knit, 1 h 05 min in the day: the rest is the wait before the timer stopped\./); assert.doesNotMatch(words(paused), /in the day|the wait/);
+  // Added back (all of it counts): one number again.
+  const back = one(make(65)); assert.deepEqual([back.gifts[0].today.startsWith("65 of "), back.knit_text, back.today.shares[0].minutes], [true, null, 65]);
+  // A timer left on with no tap: nothing knitted, and no page that says nothing was saved.
+  const idle = est(scarfInput({ sessions: [session({ id: "i", session_date: DAY, minutes: 45, speed_minutes: 0 })] })), i = one(idle);
+  assert.deepEqual([i.today.shares, i.minutes_today, i.gifts[0].bar], [[], 45, 0]); assert.doesNotMatch(words(idle), /Nothing saved yet|No sittings/);
+  assert.match(idle.sheet.fix, /11\/22, 45 min \(45 is the timer's wait\)\. Their knitting time counts/);
+});
+
 await test("C3 page 4 a project that couldn't be read is named, never left out in silence; no date and On Hold are named below; Done isn't shown", () => {
   const e = est(scarfInput()), m = page3([entry("a", "Scarf", e), { ...entry("x", "Broken", null), error: "read" }]);
   assert.equal(m.unread, "Couldn't be read just now, so not counted here: Broken."); assert.equal(page3([entry("a", "Scarf", e)]).unread, null);

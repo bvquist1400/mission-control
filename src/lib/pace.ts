@@ -13,7 +13,8 @@
  *   prototype) are "sample"; everything else is "main". Sample speeds are always
  *   returned labelled as such.
  * - A *counted* session has `exclude_from_stats = false`. Only counted sessions
- *   make speeds; every session (counted or not) is real time for cadence.
+ *   make speeds; every session (counted or not) is real time for cadence, without the wait
+ *   before a craft timer ended it (`workMinutes`).
  * - Cadence (craft estimates E1, Brent 11/23): the minutes of the last 14 days ÷ the days
  *   since you started in them (your first sitting after any 14-day gap, today included),
  *   never ÷ 14 when you only started this week (the Aug 2027 bug: 105 min over 2 days
@@ -308,8 +309,9 @@ export interface PaceSessionInput {
    */
   partway_round_ids?: string[];
   /**
-   * Craft slice 3: the minutes speed counts, when not all of `minutes` (the wait before the timer ended the sitting is
-   * left out). A day's minutes and minutes a day always use `minutes`. Absent = all.
+   * Craft slice 3: the minutes of work in it, when not all of `minutes` (the wait before the timer ended the sitting is
+   * left out). Everything that forecasts counts these (`workMinutes`): speed, minutes a day, the longest day. Only a
+   * day's own total and the sitting itself show `minutes`. 0 = all of it was the wait: no work that day. Absent = all.
    */
   speed_minutes?: number;
   extra_units: number | null;
@@ -502,6 +504,11 @@ export function computePlanSpeeds(tasks: PaceTaskInput[], entries: UnitEntry[]):
 
 // ── Session allocation ──────────────────────────────────────────────────────
 
+/** A sitting's minutes without the wait before the timer ended it. */
+export const workMinutes = (session: Pick<PaceSessionInput, "minutes" | "speed_minutes">) => session.speed_minutes ?? session.minutes;
+/** A sitting that was all wait is no work: its day starts nothing and counts for nothing. */
+const hasWork = (session: Pick<PaceSessionInput, "speed_minutes">) => session.speed_minutes !== 0;
+
 export interface SessionAllocation {
   session_id: string;
   session_date: string;
@@ -526,9 +533,10 @@ export interface SessionAllocation {
  * being dropped; the row's units are counted once, by the sitting that
  * finishes it. With no in-progress links every number is as before.
  *
- * Craft slice 3: a sitting that finished nothing counts toward speed only once a counted sitting in the list has
- * finished its row, so minutes never go into speed without the row's units (not finished yet, or finished with the
- * timer off). Until then its allocation is there, not `counted`.
+ * Craft slice 3: the split is over all the sitting's rows first, then each row's share counts toward speed, or not, by
+ * itself: a row in progress only once a counted sitting in the list has finished it, so minutes never go into speed
+ * without the row's units (not finished yet, or finished with the timer off). A share left out goes to no other row: it
+ * is there as an allocation of its own, not `counted`.
  */
 export function allocateSessions(
   sessions: PaceSessionInput[],
@@ -543,14 +551,16 @@ export function allocateSessions(
   const finishedInSpeed = new Set(sessions.flatMap((session) => (session.exclude_from_stats ? [] : session.item_ids)));
 
   for (const session of sessions) {
-    // `share` = the units that set the minutes' split; `units` = the units counted (0 for a row in progress).
-    const parts = new Map<string, { work_type: string; scope: PaceScope; units: number; share: number }>();
-    const add = (workType: string, scope: PaceScope, units: number, share = units) => {
+    // `share` = the units that set the minutes' split; `units` = the units counted (0 for a row in progress);
+    // `out` = the part of `share` whose row isn't finished in speed.
+    const parts = new Map<string, { work_type: string; scope: PaceScope; units: number; share: number; out: number }>();
+    const add = (workType: string, scope: PaceScope, units: number, share = units, inSpeed = true) => {
       if (share <= 0) return;
       const key = `${workType}\u0000${scope}`;
-      const part = parts.get(key) ?? { work_type: workType, scope, units: 0, share: 0 };
+      const part = parts.get(key) ?? { work_type: workType, scope, units: 0, share: 0, out: 0 };
       part.units += units;
       part.share += share;
+      if (!inSpeed) part.out += share;
       parts.set(key, part);
     };
     const finished = new Set(session.item_ids);
@@ -562,7 +572,7 @@ export function allocateSessions(
     for (const itemId of partway) {
       if (finished.has(itemId)) continue;
       const entry = entryByItem.get(itemId);
-      if (entry) add(entry.work_type, entry.scope, 0, entry.units);
+      if (entry) add(entry.work_type, entry.scope, 0, entry.units, finishedInSpeed.has(itemId));
     }
     const extra = positive(session.extra_units);
     if (extra > 0) {
@@ -576,26 +586,37 @@ export function allocateSessions(
     if (parts.size === 0) continue;
 
     const list = [...parts.values()];
-    const counted = !session.exclude_from_stats && (list.some((part) => part.units > 0) || partway.every((id) => finishedInSpeed.has(id)));
-    const minutes = session.speed_minutes ?? session.minutes;
+    const minutes = workMinutes(session);
     const allPlanned = list.every((part) => planSpeeds.has(part.work_type));
     const weights = list.map((part) => part.share * (allPlanned ? planSpeeds.get(part.work_type)! : 1));
     const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
     const timeKey = session.ended_at ?? session.started_at ?? session.created_at ?? "";
     list.forEach((part, index) => {
-      allocations.push({
-        session_id: session.id,
-        session_date: session.session_date,
-        time_key: timeKey,
-        work_type: part.work_type,
-        scope: part.scope,
-        units: part.units,
-        minutes: totalWeight > 0 ? (minutes * weights[index]) / totalWeight : 0,
-        counted,
-      });
+      const all = totalWeight > 0 ? (minutes * weights[index]) / totalWeight : 0;
+      // Left out: the whole part when none of its rows are in speed, else their share of it.
+      const left = part.out >= part.share ? all : (all * part.out) / part.share;
+      const base = { session_id: session.id, session_date: session.session_date, time_key: timeKey, work_type: part.work_type, scope: part.scope };
+      if (part.out < part.share) allocations.push({ ...base, units: part.units, minutes: all - left, counted: !session.exclude_from_stats });
+      if (part.out > 0) allocations.push({ ...base, units: 0, minutes: left, counted: false });
     });
   }
   return allocations;
+}
+
+/**
+ * The minutes of each sitting that are in speed, where that isn't all of it (a wait, or a row in progress not finished in
+ * speed). For the project page's own line on a sitting, so it says the speed the forecast uses.
+ */
+export function minutesInSpeed(input: Pick<PaceInput, "tasks" | "items" | "sessions">): Map<string, number> {
+  const entries = buildUnitEntries(input.tasks, input.items);
+  const sums = new Map<string, number>();
+  for (const entry of allocateSessions(input.sessions, input.tasks, entries, computePlanSpeeds(input.tasks, entries))) {
+    if (entry.counted) sums.set(entry.session_id, (sums.get(entry.session_id) ?? 0) + entry.minutes);
+  }
+  return new Map(input.sessions.flatMap((session) => {
+    const minutes = sums.get(session.id) ?? workMinutes(session);
+    return Math.abs(minutes - session.minutes) < 1e-6 ? [] : [[session.id, minutes] as const];
+  }));
 }
 
 // ── Measured speeds ─────────────────────────────────────────────────────────
@@ -879,13 +900,15 @@ export interface PaceForecast {
   /** Minutes for the units that do have a speed, plus unit-less tasks (always computed). */
   priced_work_left_minutes: number;
   /**
-   * Minutes per day over the cadence days (`cadence_days`), including excluded sessions (it is real time).
+   * Minutes of work per day over the cadence days (`cadence_days`), including excluded sessions (it is real time), without the wait before the timer ended a sitting.
    * E1: the days start at your first sitting after any 14-day gap, at most 14 days back, today included.
    */
   cadence_minutes_per_day: number;
   sessions_in_cadence_window: number;
-  /** Session minutes in the last 14 days (cadence × cadence_days, unrounded). */
+  /** Minutes of work in the last 14 days (cadence × cadence_days, unrounded). */
   minutes_in_cadence_window: number;
+  /** Craft slice 3: the minutes of waiting on top of those, before the timer ended a sitting. Absent = none. */
+  wait_in_cadence_window?: number;
   /** E1: the first day the cadence counts (null with no sitting in the last 14 days). */
   cadence_from: string | null;
   /** E1: the days the cadence divides by (0 with no sitting in the last 14 days; at most 14). */
@@ -1121,16 +1144,18 @@ export function computeForecast(input: PaceInput): PaceForecast {
       };
     });
 
-  // Cadence: every session minute in the last 14 days (today included) ÷ the days since you started in them.
+  // Cadence: every minute of work in the last 14 days (today included) ÷ the days since you started in them. Slice 3: speed
+  // leaves out the wait before the timer ended a sitting, so this does too (else the same work would finish earlier).
   const windowStart = addDays(today, -(CADENCE_WINDOW_DAYS - 1));
   const windowSessions = sessions.filter((session) => session.session_date >= windowStart && session.session_date <= today);
-  const windowMinutes = windowSessions.reduce((sum, session) => sum + session.minutes, 0);
-  const cadenceDays = activeDays(sessions.map((session) => session.session_date), today);
+  const windowMinutes = windowSessions.reduce((sum, session) => sum + workMinutes(session), 0);
+  const windowWait = windowSessions.reduce((sum, session) => sum + session.minutes, 0) - windowMinutes;
+  const cadenceDays = activeDays(sessions.filter(hasWork).map((session) => session.session_date), today);
   const cadence = cadenceDays.days > 0 ? windowMinutes / cadenceDays.days : 0;
   // FR2 (Brent 11/23): your best day is the most minutes on one day on this project, any time (a break doesn't erase it).
   const minutesByDay = new Map<string, number>();
   for (const session of sessions) {
-    if (session.session_date <= today) minutesByDay.set(session.session_date, (minutesByDay.get(session.session_date) ?? 0) + session.minutes);
+    if (session.session_date <= today) minutesByDay.set(session.session_date, (minutesByDay.get(session.session_date) ?? 0) + workMinutes(session));
   }
   const longestDay = Math.max(0, ...minutesByDay.values());
 
@@ -1214,7 +1239,7 @@ export function computeForecast(input: PaceInput): PaceForecast {
   // FR2 (Brent 11/23, "warn if due soon"): before a finish date, "Behind so far" when the minutes a day needed are more
   // than your longest day on this project (any time, a break included); with no sittings at all, when the plan needs
   // more than a 2-hour day.
-  const behindSoFar = !finishReady && target !== null && (sessions.some((session) => session.session_date <= today)
+  const behindSoFar = !finishReady && target !== null && (sessions.some((session) => hasWork(session) && session.session_date <= today)
     ? needed !== null && needed > longestDay + 1e-9
     : planCadence !== null && planCadence > NO_HISTORY_DAY_MINUTES + 1e-9);
 
@@ -1321,6 +1346,7 @@ export function computeForecast(input: PaceInput): PaceForecast {
     cadence_minutes_per_day: round(cadence, 1),
     sessions_in_cadence_window: windowSessions.length,
     minutes_in_cadence_window: windowMinutes,
+    ...(windowWait > 0 ? { wait_in_cadence_window: windowWait } : {}),
     cadence_from: cadenceDays.from,
     cadence_days: cadenceDays.days,
     longest_day_minutes: longestDay,

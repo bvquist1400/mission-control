@@ -30,7 +30,7 @@ export function BreakTime({ projectId, craft, minutes, partId, row, locked, onSe
         <label key={choice}><input type="radio" name={name} checked={choice === set} onChange={() => onSet(choice)} />
           <span>{breakLabel(choice)}{choice === usual && <small>The default for {craft === "crochet" ? "crochet" : "knitting"}</small>}</span></label>
       ))}
-      <p>{set === 0 ? "The timer runs until you pause it." : "With no tap for this long, the timer stops and saves the sitting. The wait counts in your day, not in your speed."}</p>
+      <p>{set === 0 ? "The timer runs until you pause it." : "With no tap for this long, the timer stops and saves the sitting. The wait counts in your day, not in your pace."}</p>
       {longer && <p role="status">{longer}</p>}
     </fieldset>
   );

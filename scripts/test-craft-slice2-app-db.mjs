@@ -1008,6 +1008,55 @@ UPDATE task_checklist_items SET completed_at = now() - interval '${ago} minutes'
     psql(`UPDATE projects SET target_date = NULL WHERE id='${m.projectId}';`);
   });
 
+  /** Puts one round's tap (its tick and its line in the log) at a time. */
+  const tapAt = (m, row, at) => `UPDATE craft_counter_changes SET created_at = ${at} WHERE kind='next' AND ticked_ids @> ARRAY(SELECT id FROM task_checklist_items WHERE craft_part_id='${m.m1}' AND craft_row=${row}) AND project_id='${m.projectId}';
+UPDATE task_checklist_items SET completed_at = ${at} WHERE craft_part_id='${m.m1}' AND craft_row=${row};`;
+
+  await test("C3 r1 db 1 1,001 sittings the timer ended on another project, and 250 more on this one: this sitting's wait still stays out of speed", async () => {
+    const other = await paceHat(), m = await paceHat();
+    /** `n` old break-ended sittings with no rows, copied from the project's own. */
+    const load = (x, n) => psql(`SET session_replication_role = replica;
+WITH base AS (SELECT w, d FROM work_sessions w JOIN craft_sitting_details d ON d.session_id = w.id WHERE w.project_id='${x.projectId}' LIMIT 1),
+ made AS (SELECT gen_random_uuid() AS id, i FROM generate_series(1, ${n}) i),
+ s AS (INSERT INTO work_sessions SELECT (jsonb_populate_record(b.w, jsonb_build_object('id', made.id, 'source_ref', 'client:quiet:load-' || made.id, 'session_date', '2025-01-01', 'started_at', '2025-01-01T12:00:00Z', 'ended_at', '2025-01-01T12:20:00Z'))).* FROM base b, made)
+INSERT INTO craft_sitting_details SELECT (jsonb_populate_record(b.d, jsonb_build_object('session_id', made.id, 'ended_by', 'break'))).* FROM base b, made;`);
+    load(other, 1001); load(m, 250);
+    await quietly(m, "start"); await press.next(m, 1); beganAgo(200); psql(`SET session_replication_role = replica; ${[[1, 320], [2, 310], [3, 190]].map(([row, ago]) => tapAt(m, row, `now() - interval '${ago} minutes'`)).join("")}`);
+    const cut = (await quietly(m, "settle")).result.saved; assert.deepEqual([cut.ended_by, cut.minutes], ["break", 55]);
+    assert.equal(Number(psql(`SELECT count(*) FROM craft_sitting_details WHERE user_id='${a.id}' AND ended_by='break';`)) > 1250, true);
+    assert.equal(await roundSpeed(m), "10.0", "three rounds in 20 + 10 minutes, not 20 + 55");
+    psql(`SET session_replication_role = replica; DELETE FROM craft_sitting_details d USING work_sessions w WHERE w.id = d.session_id AND w.source_ref LIKE 'client:quiet:load-%'; DELETE FROM work_sessions WHERE source_ref LIKE 'client:quiet:load-%';`);
+    clearTimer();
+  });
+
+  await test("C3 r1 db 2 (Fable) four days of three 10-minute rounds, one hat paused each time, one left to the timer: the same forecast, needs, chip and shared time on the card; Add back brings the wait into all of it, and today's bar", async () => {
+    psql(`DELETE FROM craft_projects WHERE user_id='${a.id}';`);
+    const make = async (left) => {
+      clearTimer(); const p = seedPiece(a.id, { name: "Fake Day Hat", stitches: 60, sections: [{ name: "Body", word: "round", rows: rows(60, (n) => `Rnd ${n} · knit`), ticked: 0 }] }), m = { projectId: p.projectId, m1: p.part }; m.sat = [];
+      for (let i = 0; i < 4; i += 1) {
+        const mine = [1, 2, 3].map((n) => 3 * i + n), began = left ? 900 : 30;
+        await quietly(m, "start"); await press.next(m, 3); beganAgo(began); psql(`SET session_replication_role = replica; ${mine.map((row, k) => tapAt(m, row, `now() - interval '${began - 10 * (k + 1)} minutes'`)).join("")}`);
+        const { session_id: id, minutes, ended_by } = (await quietly(m, left ? "settle" : "pause")).result.saved; m.sat.push({ id, minutes }); assert.equal(ended_by, left ? "break" : "pause"); if (!left) assert.equal(minutes, 30); else assert.ok(minutes >= 75, String(minutes));
+        // That was 3, 2, 1 days ago, and today: the sitting, then its taps 10, 20 and 30 minutes in.
+        psql(`SET session_replication_role = replica; UPDATE work_sessions SET session_date = (now() AT TIME ZONE 'America/New_York')::date - ${3 - i}, started_at = started_at - interval '${3 - i} days', ended_at = ended_at - interval '${3 - i} days' WHERE id='${id}';`);
+      }
+      // Last, as each call above ages the log a few seconds.
+      m.sat.forEach(({ id }, i) => psql(`SET session_replication_role = replica; ${[1, 2, 3].map((n) => tapAt(m, 3 * i + n, `(SELECT started_at + interval '${10 * n} minutes' FROM work_sessions WHERE id='${id}')`)).join("")}`));
+      dueDays(m.projectId, 9); return m;
+    };
+    const paused = await make(false), one = await pageAt(paused.projectId); psql(`UPDATE projects SET target_date = NULL WHERE id='${paused.projectId}';`);
+    const broke = await make(true), two = await pageAt(broke.projectId), total = broke.sat[3].minutes;
+    const { today: said, project_id: _one, ...card } = one.gift, { today: saidToo, project_id: _two, ...cardToo } = two.gift;
+    assert.deepEqual(cardToo, card, "time left, daily pace, forecast, today's bar and line, the shared time"); assert.match(said, /^30 of \d+ min today$/);
+    assert.equal(saidToo, `${said.replace("min today", "min knit today")}, ${A.minutesText(total)} in the day`);
+    assert.deepEqual([two.own.chip, two.own.finish, two.own.forecast, two.own.sheet.warn], [one.own.chip, one.own.finish, one.own.forecast, one.own.sheet.warn]); assert.equal(two.own.forecast.cadence_minutes_per_day, 30); assert.equal(one.own.chip.label, "Behind");
+    console.log(`    left to the timer, minutes saved: ${broke.sat.map((x) => x.minutes).join(", ")}; the card: ${two.gift.today}; forecast ${two.gift.stats[2].value}`);
+    const cut = (await getView(broke.projectId)).recent_sittings.find((x) => x.id === broke.sat[3].id).cut.minutes, added = await saved(broke.projectId, "add-back", { action: "add", session_id: broke.sat[3].id }), back = await pageAt(broke.projectId);
+    assert.equal(back.spent, total + cut); assert.equal(back.page.knit_text, null); assert.equal(back.own.forecast.cadence_minutes_per_day, (90 + total + cut) / 4); assert.equal(back.own.forecast.longest_day_minutes, total + cut); assert.notEqual(back.own.sheet.facts.find((f) => f.key === "speed").strong, one.own.sheet.facts.find((f) => f.key === "speed").strong);
+    await saved(broke.projectId, "add-back", { action: "undo", change_id: added.result.change_id }); assert.equal((await pageAt(broke.projectId)).spent, 30);
+    clearTimer(); psql(`UPDATE projects SET target_date = NULL WHERE id='${broke.projectId}';`);
+  });
+
 } finally {
   clearTimer();
   await dropUsers();

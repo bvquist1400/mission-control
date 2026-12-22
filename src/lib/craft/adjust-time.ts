@@ -19,7 +19,7 @@ export const stepLabel = (step: number) => `${step < 0 ? "Take off" : "Add"} ${M
 
 /** The timer as the view gives it. */
 export interface AdjustTimer { sitting_started_at: string; running_since: string | null; banked_seconds: number; adjust_seconds: number; version: number }
-export interface AdjustSitting { id: string; date: string; minutes: number; started_at: string | null; ended_at: string | null; /** Its version. Null: not read yet, so nothing can be saved on it. */ updated_at: string | null }
+export interface AdjustSitting { id: string; /** The project it is on, when that may not be the counter's (Pace's details). */ project_id?: string; date: string; minutes: number; started_at: string | null; ended_at: string | null; /** Its version. Null: not read yet, so nothing can be saved on it. */ updated_at: string | null }
 export type AdjustTarget = { kind: "timer"; timer: AdjustTimer } | { kind: "sitting"; sitting: AdjustSitting };
 
 /** What the counter's Adjust changes: the running sitting, else the newest one today, else null (Log sitting… opens). */

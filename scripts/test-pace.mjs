@@ -1651,9 +1651,9 @@ test("S3: mixed finished + in progress: the sitting's minutes are shared by unit
   near(byType.waffle[1], 20, 1e-9, "10 waffle × 40 s : 10 sc × 20 s = 2 : 1, as if both were finished");
   assert.equal(byType.sc[0], 0, "the row in progress adds no units");
   near(byType.sc[1], 10, 1e-9);
-  // Same type: all the minutes stay with the type; only the finished row's units count.
-  const same = allocateSessions([session({ id: "same", minutes: 30, item_ids: ["w1"], in_progress_item_ids: ["p1"] })], tasks, entries, plan);
-  assert.deepEqual(same.map((a) => [a.work_type, a.units, a.minutes]), [["waffle", 10, 30]]);
+  // Same type: the finished row's share is in speed; the row in progress keeps its own, not in speed until a sitting finishes it.
+  const same = allocateSessions([session({ id: "same", minutes: 35, item_ids: ["w1"], in_progress_item_ids: ["p1"] })], tasks, entries, plan);
+  assert.deepEqual(same.map((a) => [a.work_type, a.units, a.minutes, a.counted]), [["waffle", 10, 5, true], ["waffle", 0, 30, false]]);
   // A row listed as both (not possible in the database) counts once, as finished.
   const both = allocateSessions([session({ id: "both", minutes: 30, item_ids: ["w1"], in_progress_item_ids: ["w1"] })], tasks, entries, plan);
   assert.deepEqual(both.map((a) => [a.work_type, a.units, a.minutes]), [["waffle", 10, 30]]);
@@ -1726,7 +1726,72 @@ test("C3: a sitting the timer ended counts up to its last tap in speed, all of i
   const tasks = [task("t", { work_type: "knit" })], items = ["r1", "r2"].map((id) => item(id, "t", 60, null));
   const forecast = computeForecast(input({ tasks, items, sessions: [session({ id: "a", task_id: "t", session_date: "2026-10-02", minutes: 65, speed_minutes: 20, item_ids: ["r1", "r2"] })] }));
   assert.equal(forecast.measured_speeds[0].seconds_per_unit, 10);
-  assert.deepEqual([forecast.minutes_in_cadence_window, forecast.longest_day_minutes], [65, 65], "the day keeps the wait");
+  assert.deepEqual([forecast.minutes_in_cadence_window, forecast.wait_in_cadence_window, forecast.longest_day_minutes, forecast.cadence_minutes_per_day], [20, 45, 20, Math.round(200 / forecast.cadence_days) / 10], "minutes a day and the longest day go by the knitting too; the wait is told apart");
+});
+
+test("C3 r1: each round's share of a sitting counts toward speed by itself, split over all its rounds first; a share left out goes to no other round; every minute stays in the days", () => {
+  const ids = ["r1", "r2", "r3"], day = (n) => `2026-10-0${n}`, sit = (id, n, minutes, extra) => session({ id, session_date: day(n), minutes, ...extra });
+  const read = (types, sessions) => {
+    const tasks = [task("t")], items = ids.map((id, i) => item(id, "t", 60, types[i]));
+    const forecast = computeForecast(input({ today: day(5), tasks, items, sessions })), sum = (list) => list.reduce((n, a) => n + a.minutes, 0);
+    const allocs = allocateSessions(sessions, tasks, buildUnitEntries(tasks, items), new Map());
+    near(sum(allocs), sessions.reduce((n, s) => n + s.minutes, 0), 1e-9, "nothing is lost or made up"); assert.equal(forecast.minutes_in_cadence_window, sessions.reduce((n, s) => n + s.minutes, 0));
+    return Object.fromEntries(forecast.measured_speeds.map((speed) => [speed.work_type, [speed.minutes, speed.units]]));
+  };
+  for (const [one, other] of [["knit", "purl"], ["seam", "hem"], ["pages", "notes"]]) for (const link of ["in_progress_item_ids", "partway_round_ids"]) {
+    const both = sit("a", 1, 40, { [link]: ["r1", "r2"] }), first = sit("b", 2, 10, { item_ids: ["r1"] }), second = (extra) => sit("c", 3, 6, { item_ids: ["r2"], ...extra });
+    const same = [one, one, one], mixed = [one, other, one], why = `${one} ${link}`;
+    // Codex's: 40 minutes partway on two, the first finished in 10 counted minutes, the second with the timer off.
+    assert.deepEqual(read(same, [both, first]), { [one]: [30, 60] }, `${why}: 20 + 10`); assert.deepEqual(read(mixed, [both, first]), { [one]: [30, 60] }, `${why}: another stitch, the same`);
+    assert.deepEqual(read(same, [both, first, second({ exclude_from_stats: true })]), { [one]: [30, 60] }, `${why}: finished in a sitting left out`);
+    assert.deepEqual(read(same, [both, first, second()]), { [one]: [56, 120] }, `${why}: both finished`); assert.deepEqual(read(mixed, [both, first, second()]), { [one]: [30, 60], [other]: [26, 60] });
+    // A finished and an unfinished round in one sitting: only the finished one's half, until the other is finished.
+    const half = sit("a", 1, 40, { item_ids: ["r1"], [link]: ["r2"] });
+    assert.deepEqual(read(same, [half]), { [one]: [20, 60] }, why); assert.deepEqual(read(mixed, [half]), { [one]: [20, 60] }, why);
+    assert.deepEqual(read(same, [half, second()]), { [one]: [46, 120] }, why); assert.deepEqual(read(mixed, [half, second()]), { [one]: [20, 60], [other]: [26, 60] }, why);
+    // One round over three sittings: none of it, then all of it.
+    const parts = [sit("a", 1, 9, { [link]: ["r3"] }), sit("b", 2, 8, { [link]: ["r3"] })];
+    assert.deepEqual(read(same, parts), {}, why); assert.deepEqual(read(same, [...parts, sit("c", 3, 7, { item_ids: ["r3"] })]), { [one]: [24, 60] }, why);
+  }
+});
+
+test("C3 r1 control: sittings that only finished rows keep the split they had, to the last bit", () => {
+  let seed = 7; const next = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  for (let round = 0; round < 300; round += 1) {
+    const types = ["a", "b", "c"], tasks = types.map((type) => task(type, { work_type: type, estimated_minutes: next(2) ? 10 + next(90) : 0 })), items = Array.from({ length: 12 }, (_, i) => item(`i${i}`, types[next(3)], 1 + next(200), null));
+    const entries = buildUnitEntries(tasks, items), plan = computePlanSpeeds(tasks, entries), typeOf = new Map(items.map((x) => [x.id, x.task_id]));
+    const sessions = Array.from({ length: 4 }, (_, i) => session({ id: `s${i}`, minutes: 1 + next(90), item_ids: items.slice(i * 3, i * 3 + 1 + next(3)).map((x) => x.id), exclude_from_stats: next(4) === 0 }));
+    const was = sessions.flatMap((s) => {
+      const parts = new Map(); for (const x of items.filter((y) => s.item_ids.includes(y.id))) parts.set(typeOf.get(x.id), (parts.get(typeOf.get(x.id)) ?? 0) + x.unit_count);
+      const all = [...parts].every(([type]) => plan.has(type)), weights = [...parts].map(([type, units]) => units * (all ? plan.get(type) : 1)), total = weights.reduce((n, w) => n + w, 0);
+      return [...parts].map(([type, units], i) => [s.id, type, units, (s.minutes * weights[i]) / total, !s.exclude_from_stats]);
+    });
+    assert.deepEqual(allocateSessions(sessions, tasks, entries, plan).map((a) => [a.session_id, a.work_type, a.units, a.minutes, a.counted]), was);
+  }
+});
+
+test("C3 r1 (Fable): four days of three 10-minute rounds, paused or left to the timer: the same finish date, state, needs and longest day; added back, all of it counts again", () => {
+  const items = Array.from({ length: 60 }, (_, i) => item(`r${i + 1}`, "t", 60, null, { is_done: i < 12 })), tasks = [task("t", { work_type: "knit" })];
+  const make = (minutes, speed, extra = []) => computeForecast(input({ project: { unit_label: "stitches", target_date: "2027-01-01", pace_settings: null }, tasks, items, today: "2026-12-22",
+    sessions: [...["2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21"].map((date, d) => session({ id: `d${d}`, task_id: "t", session_date: date, minutes, ...(speed === undefined ? {} : { speed_minutes: speed }), item_ids: [1, 2, 3].map((n) => `r${d * 3 + n}`) })), ...extra] }));
+  const paused = make(30), broke = make(75, 30);
+  assert.deepEqual([paused.projected_finish, paused.health], ["2027-01-10", "behind"]);
+  assert.equal(broke.projected_finish, paused.projected_finish, "the same knitting must give the same finish date");
+  assert.deepEqual({ ...broke, wait_in_cadence_window: 0 }, { ...paused, wait_in_cadence_window: 0 }, "and everything else the same"); assert.equal(broke.wait_in_cadence_window, 180); assert.ok(!("wait_in_cadence_window" in paused));
+  const back = make(75); assert.deepEqual([back.cadence_minutes_per_day, back.measured_speeds[0].minutes, back.longest_day_minutes], [60, 300, 75]);
+  // A timer left on with no tap at all is no knitting: a day of its own starts nothing.
+  const left = make(30, undefined, [session({ id: "left", task_id: "t", session_date: "2026-12-10", minutes: 45, speed_minutes: 0 })]);
+  assert.deepEqual([left.cadence_days, left.projected_finish, left.wait_in_cadence_window], [paused.cadence_days, paused.projected_finish, 45]);
+});
+
+test("C3 r1 project page: a sitting's speed is the one in the forecast, and its wait is named beside its minutes; the 14-day total says the wait too", () => {
+  const tasks = [task("t", { title: "Hat", work_type: "knit" })], items = ["a", "b"].map((id, i) => ({ ...item(id, "t", 60, null), text: `Row ${i + 1}` })), row = (extra) => ({ started_at: null, ended_at: null, note: null, ...session({ task_id: "t", item_ids: ["a"], ...extra }) });
+  const cut = row({ id: "cut", minutes: 65, speed_minutes: 20 }), half = row({ id: "half", minutes: 40, in_progress_item_ids: ["b"] }), plain = row({ id: "plain", minutes: 10 });
+  const read = (list) => pace.minutesInSpeed(input({ tasks, items, sessions: list }));
+  assert.deepEqual([[...read([cut])], [...read([half])], [...read([plain])], [...read([{ ...cut, exclude_from_stats: true }])]], [[["cut", 20]], [["half", 20]], [], [["cut", 20]]]);
+  const [shown] = view.buildSessionRows([{ ...cut, wait_minutes: 45 }], tasks, items, "stitches"); assert.equal(shown.minutes, 65); assert.match(shown.detail, /60 knit · 20\.0 s\/stitch · 45 min of it is the wait before the timer stopped/);
+  const line = (list) => view.buildSourceLine(computeForecast(input({ tasks, items, sessions: list })), list.length);
+  assert.match(line([cut]), / · 65 min in the last 14 days \(45 waiting for the timer to stop, not in your pace\) · /); assert.match(line([plain]), / · 10 min in the last 14 days · /);
 });
 
 test("S3 project page sittings: a row in progress reads \"part of row 63\", never as a finished row; a ripped-back sitting shows its reason", () => {

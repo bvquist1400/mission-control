@@ -15,6 +15,7 @@ import {
   computeForecast,
   computePooledRates,
   formatForecastLine,
+  minutesInSpeed,
   normalizeUnitCount,
   normalizeWorkType,
   type CrossProjectRate,
@@ -244,14 +245,18 @@ let warnedNoPartwayRounds = false;
 async function loadPartwayRounds(supabase: SupabaseClient, userId: string, projectId: string, sessions: WorkSessionView[]): Promise<Map<string, string[]>> {
   const rounds = new Map<string, string[]>();
   if (!sessions.some((session) => session.source_ref?.startsWith(QUIET_SITTING) && !session.item_ids.length && !session.in_progress_item_ids.length)) return rounds;
-  const { data, error } = await supabase.rpc("craft_partway_rounds", { p_user_id: userId, p_project_id: projectId });
-  if (error) {
-    if (error.code !== "PGRST202" && error.code !== "42883") throw error;
+  let rows: Array<{ session_id: string; item_id: string }>;
+  try {
+    rows = await pagedSelect((from, to) => supabase.rpc("craft_partway_rounds", { p_user_id: userId, p_project_id: projectId })
+      .order("session_id", { ascending: true }).range(from, to));
+  } catch (error) {
+    const { code } = error as { code?: string };
+    if (code !== "PGRST202" && code !== "42883") throw error;
     if (!warnedNoPartwayRounds) console.error("craft_partway_rounds is missing (migration 085 not applied); minutes before a pause are left out of speed");
     warnedNoPartwayRounds = true;
     return rounds;
   }
-  for (const row of (data ?? []) as Array<{ session_id: string; item_id: string }>) rounds.set(row.session_id, [row.item_id]);
+  for (const row of rows) rounds.set(row.session_id, [row.item_id]);
   return rounds;
 }
 
@@ -263,7 +268,7 @@ const TAP_KINDS = ["next", "minus", "plus", "fix"];
 const NOT_THERE = ["42703", "42P01", "PGRST204", "PGRST205"];
 
 /**
- * Craft slice 3 (Brent, 12/22): of each sitting the timer ended at the break time, the minutes speed counts: up to the
+ * Craft slice 3 (Brent, 12/22): of each sitting the timer ended at the break time, the minutes of knitting: up to the
  * last tap (`minutesToLastTap`), unless its Add back is in effect. Asked only when the project has a sitting the timer
  * could have ended; before 084: none.
  */
@@ -271,10 +276,18 @@ async function loadSpeedMinutes(supabase: SupabaseClient, userId: string, projec
   const out = new Map<string, number>();
   const timed = new Map(sessions.filter((session) => [QUIET_SITTING, CUT_SITTING].some((ref) => session.source_ref?.startsWith(ref))).map((session) => [session.id, session]));
   if (!timed.size) return out;
-  const ended = await supabase.from("craft_sitting_details").select("session_id").eq("user_id", userId).eq("ended_by", "break");
-  if (ended.error && NOT_THERE.includes(ended.error.code)) return out;
-  if (ended.error) throw ended.error;
-  const cut = ((ended.data ?? []) as Array<{ session_id: string }>).flatMap(({ session_id }) => timed.get(session_id) ?? []);
+  const cut: WorkSessionView[] = [];
+  try {
+    // This project's sittings only, a batch and a page at a time: a capped answer would put a wait back into speed.
+    for (const ids of chunks([...timed.keys()].sort())) {
+      const ended = await pagedSelect<{ session_id: string }>((from, to) => supabase.from("craft_sitting_details").select("session_id")
+        .eq("user_id", userId).eq("ended_by", "break").in("session_id", ids).order("session_id", { ascending: true }).range(from, to));
+      cut.push(...ended.flatMap(({ session_id }) => timed.get(session_id) ?? []));
+    }
+  } catch (error) {
+    if (NOT_THERE.includes((error as { code?: string } | null)?.code ?? "")) return out;
+    throw error;
+  }
   if (!cut.length) return out;
   const changes = () => supabase.from("craft_counter_changes").select("created_at, details").eq("user_id", userId).eq("project_id", projectId);
   const since = cut.map((session) => session.started_at ?? session.created_at).sort()[0];
@@ -297,7 +310,7 @@ async function loadSpeedMinutes(supabase: SupabaseClient, userId: string, projec
 interface SpeedFacts {
   /** Slice 2: the round a quiet sitting with no rows was spent on (`loadPartwayRounds`). */
   rounds: Map<string, string[]>;
-  /** Slice 3: the minutes speed counts of a sitting the timer ended (`loadSpeedMinutes`). */
+  /** Slice 3: the minutes of knitting in a sitting the timer ended (`loadSpeedMinutes`). */
   minutes: Map<string, number>;
 }
 async function loadSpeedFacts(supabase: SupabaseClient, userId: string, projectId: string, sessions: WorkSessionView[], items: ItemRow[]): Promise<SpeedFacts> {
@@ -624,7 +637,8 @@ export async function getProjectPace(
   const shown = unitless.slice(0, 3).map((task) => task.title.replace(/^step\s+\d+\s*:\s*/i, "").trim() || task.title);
   const unitlessNote = unitless.length === 0 ? null : `${shown.join(", ")}${unitless.length > 3 ? ` and ${unitless.length - 3} more` : ""}`;
 
-  const rows = buildSessionRows(data.sessions.map((session) => ({ ...session, speed_minutes: data.speedFacts.minutes.get(session.id) })), data.tasks, data.items, data.project.unit_label);
+  const inSpeed = minutesInSpeed(input);
+  const rows = buildSessionRows(data.sessions.map((session) => ({ ...session, speed_minutes: inSpeed.get(session.id), wait_minutes: session.minutes - (data.speedFacts.minutes.get(session.id) ?? session.minutes) })), data.tasks, data.items, data.project.unit_label);
   return {
     project: {
       id: data.project.id,

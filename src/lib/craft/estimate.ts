@@ -19,9 +19,10 @@
  */
 import {
   FAR_LATE_DAYS, MIN_DAYS_WITH_ROWS_FOR_FINISH, MIN_SITTINGS_WITH_ROWS_FOR_FINISH, UNTYPED_WORK_TYPE,
-  activeDays, addDays, buildUnitEntries, computeForecast, daysBetween, singularUnit,
+  activeDays, addDays, buildUnitEntries, computeForecast, daysBetween, singularUnit, workMinutes,
   type PaceForecast, type PaceInput, type SpeedSource,
 } from "@/lib/pace";
+import { minutesText } from "@/lib/craft/actions";
 import { etDateOf } from "@/lib/work-sessions/parse";
 
 /** `stitch_count`: the part's planned stitches (FR1: what a row with no stitch count counts as when no row of the part has one). */
@@ -39,6 +40,15 @@ export interface CraftEstimateInput {
    * round left"), because the section is open until Mark reached, so their counts read "at least". */
   open_part_ids?: readonly string[];
 }
+
+export interface SittingDay { date: string; minutes: number; knit?: number }
+/** The day's minutes of knitting: without the wait before the timer stopped. */
+export const knitOn = (day: SittingDay) => day.knit ?? day.minutes;
+/** Why a day's total and today's bar differ: "20 min knit, 1 h 05 min in the day". */
+export const knitAndDayText = (knit: number, total: number) => `${minutesText(knit)} knit, ${minutesText(total)} in the day`;
+/** Rule 8b: in place of "On track" and "Fits" while a measured section is open. */
+export const OPEN_CHIP = { kind: "early", label: "Open until it measures" } as const;
+export const isOpen = (estimate: Pick<CraftEstimate, "until_measures">) => Boolean(estimate.until_measures?.length);
 
 export type EstimateChipKind = "early" | "behind_so_far" | "ok" | "behind" | "none" | "done";
 export interface EstimateChip { kind: EstimateChipKind; label: string }
@@ -83,8 +93,11 @@ export interface CraftEstimate {
   available_days: number | null;
   /** E4: the speed behind the minutes is yours (measured), not the plan's. */
   measured: boolean;
-  /** E4: minutes of sittings on each day on this project, up to today, oldest first (the forecast's own cadence input). */
-  sitting_days: Array<{ date: string; minutes: number }>;
+  /**
+   * E4: minutes of sittings on each day on this project, up to today, oldest first. Slice 3: `knit` = those without the wait
+   * before the timer stopped, when that isn't all of them: what the forecast, the shared time and today's bar count (`knitOn`).
+   */
+  sitting_days: SittingDay[];
   /**
    * E3 FR1 (Codex P2): for each sitting with time but no rows that is logged on a task, the part holding most of that
    * task's rows (ties: the part first in pattern order), so Add rows opens on the part the sitting most likely was.
@@ -97,7 +110,7 @@ export interface CraftEstimate {
   today_need_minutes: number | null;
   /** Slice 3: the measured speeds, one per stitch type, in the project's own unit, and the sittings each rests on. */
   speeds: Array<{ work_type: string; seconds_per_unit: number; unit: string; n_sessions: number; sample: boolean }>;
-  /** Slice 3: by sitting, the minutes of waiting before the timer stopped: in the day, not in speed. */
+  /** Slice 3: by sitting, the minutes of waiting before the timer stopped: in the day's total only, in no pace. */
   sitting_waits: Record<string, number>;
   /** 084 (rule 8b): set by the Pace service when a measured section is open: "Hand: at least 1 more round, until it measures". */
   until_measures?: string[];
@@ -326,10 +339,13 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
   const inWindow = pace.sessions.filter((session) => session.session_date >= windowStart && session.session_date <= today);
   const todaySessions = pace.sessions.filter((session) => session.session_date === today);
   const minutesToday = todaySessions.reduce((sum, session) => sum + session.minutes, 0);
+  const knitToday = todaySessions.reduce((sum, session) => sum + workMinutes(session), 0);
+  const noSittings = forecast.wait_in_cadence_window ? "only the timer's wait in 14 days" : "no sittings in 14 days";
   const sittingsWithoutRows = inWindow.filter((session) => !session.exclude_from_stats && session.minutes > 0
     && session.item_ids.length === 0 && (session.in_progress_item_ids ?? []).length === 0 && !session.partway_round_ids?.length && !(Number(session.extra_units) > 0))
     .sort((a, b) => a.session_date.localeCompare(b.session_date) || a.id.localeCompare(b.id))
     .map((session) => ({ id: session.id, date: session.session_date, minutes: session.minutes }));
+  const waitOf = new Map(inWindow.map((session) => [session.id, session.minutes - workMinutes(session)]));
 
   // Finish and health. Rows only: no date; On track / Behind from rows a day once there is enough.
   const ready = forecast.finish_ready;
@@ -350,6 +366,8 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
   else if (health === "on_track") chip = { kind: "ok", label: "On track" };
   else if (health === "behind") chip = { kind: "behind", label: "Behind" };
   else chip = { kind: "early", label: "Too early to tell" };
+  // Rule 8b: never "On track" with a measured section open, since what is left isn't known.
+  if (anyOpen && chip.kind === "ok") chip = OPEN_CHIP;
 
   // ── Front: the Today box ──
   const reached = todayTarget !== null && todayTarget.rows > 0 && rowsToGo === 0;
@@ -401,12 +419,12 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
   if (mode === "unequal") {
     youTile = {
       label: "You", value: whole(rowsDoneToday), unit: `${rowsWord(rowsDoneToday)} today${partialText ? ` + ${partialText}` : ""}`,
-      sub: todaySessions.length ? `${whole(minutesToday)} min in ${plural(todaySessions.length, "sitting")}` : "no sittings today",
+      sub: !todaySessions.length ? "no sittings today" : knitToday < minutesToday ? knitAndDayText(knitToday, minutesToday) : `${whole(minutesToday)} min in ${plural(todaySessions.length, "sitting")}`,
     };
   } else if (rowsInSpan === 0) {
     youTile = {
       label: "You", value: "0", unit: `${rowWord}s ticked`,
-      sub: `${span.days > 0 ? `${whole(forecast.minutes_in_cadence_window)} min in ${plural(span.days, "day")}` : "no sittings in 14 days"}${partialText ? ` · + ${partialText}` : ""}`,
+      sub: `${span.days > 0 ? `${whole(forecast.minutes_in_cadence_window)} min in ${plural(span.days, "day")}` : noSittings}${partialText ? ` · + ${partialText}` : ""}`,
     };
   } else {
     youTile = {
@@ -426,7 +444,7 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
   }
   const fix = sittingsWithoutRows.length > 0
     ? `${plural(sittingsWithoutRows.length, "sitting")} ${sittingsWithoutRows.length === 1 ? "has" : "have"} time but no ${rowWord}s: ${sittingsWithoutRows.slice(0, 4)
-      .map((s) => `${wd(s.date).slice(0, 3)} ${Number(s.date.slice(5, 7))}/${Number(s.date.slice(8, 10))}, ${s.minutes} min`).join("; ")}${sittingsWithoutRows.length > 4 ? "; …" : ""}. Their time counts, but they can't give a speed until they have ${rowWord}s.`
+      .map((s) => `${wd(s.date).slice(0, 3)} ${Number(s.date.slice(5, 7))}/${Number(s.date.slice(8, 10))}, ${s.minutes} min${waitOf.get(s.id) ? ` (${waitOf.get(s.id)} is the timer's wait)` : ""}`).join("; ")}${sittingsWithoutRows.length > 4 ? "; …" : ""}. Their ${sittingsWithoutRows.some((s) => waitOf.get(s.id)) ? "knitting time" : "time"} counts, but they can't give a speed until they have ${rowWord}s.`
     : null;
   const chart = span.days >= 3 && span.from && rowsInSpan > 0 ? {
     days: Array.from({ length: span.days }, (_, i) => {
@@ -460,7 +478,7 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
       small: `Needs ${MIN_SITTINGS_WITH_ROWS_FOR_FINISH} counted sittings with ${rowWord}s, on ${MIN_DAYS_WITH_ROWS_FOR_FINISH} different days. You have ${sittingsWord === 0 ? "none yet" : `${sittingsWord} on ${plural(forecast.days_with_rows, "day")}`}.`,
     };
   } else if (!finishDate) {
-    finishFact = { key: "finish", label: "Finish", strong: "No date yet", small: forecast.cadence_days === 0 ? "No sittings in the last 14 days." : "Some work has no speed yet." };
+    finishFact = { key: "finish", label: "Finish", strong: "No date yet", small: forecast.cadence_days === 0 ? (forecast.wait_in_cadence_window ? "Only the timer's wait in the last 14 days." : "No sittings in the last 14 days.") : "Some work has no speed yet." };
   } else if (farLate && target) {
     finishFact = { key: "finish", label: "Finish", strong: "More than a month late", small: `More than a month after ${wd(target)} at ${whole(forecast.cadence_minutes_per_day)} min a day.` };
   } else {
@@ -572,12 +590,14 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
 }
 
 /** Minutes of sittings per day (every sitting, learning included: it is time), up to today, oldest first. */
-function sittingDays(sessions: PaceInput["sessions"], today: string): Array<{ date: string; minutes: number }> {
-  const byDay = new Map<string, number>();
+function sittingDays(sessions: PaceInput["sessions"], today: string): SittingDay[] {
+  const byDay = new Map<string, { minutes: number; knit: number }>();
   for (const session of sessions) {
-    if (session.session_date <= today) byDay.set(session.session_date, (byDay.get(session.session_date) ?? 0) + session.minutes);
+    if (session.session_date > today) continue;
+    const day = byDay.get(session.session_date) ?? { minutes: 0, knit: 0 };
+    byDay.set(session.session_date, { minutes: day.minutes + session.minutes, knit: day.knit + workMinutes(session) });
   }
-  return [...byDay].sort((a, b) => a[0].localeCompare(b[0])).map(([date, minutes]) => ({ date, minutes }));
+  return [...byDay].sort((a, b) => a[0].localeCompare(b[0])).map(([date, { minutes, knit }]) => ({ date, minutes, ...(knit < minutes ? { knit } : {}) }));
 }
 
 /** The part holding most of each sitting's task's rows (ties: the earlier part in pattern order); sittings with no task are left out. */

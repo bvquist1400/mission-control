@@ -277,13 +277,13 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     if (target) { hush(); setAdjusting(target); } else if (part) setSheet("log");
   }
   /** A sitting whose version the screen doesn't have, read before its sheet can save. "gone": deleted since. Null: not read. */
-  async function readSitting({ id, date }: AdjustSitting): Promise<AdjustSitting | "gone" | null> {
+  async function readSitting({ id, date, project_id = projectId }: AdjustSitting): Promise<AdjustSitting | "gone" | null> {
     try {
-      const res = await fetch(`/api/work-sessions?project_id=${encodeURIComponent(projectId)}&since=${date}`, { cache: "no-store" });
+      const res = await fetch(`/api/work-sessions?project_id=${encodeURIComponent(project_id)}&since=${date}`, { cache: "no-store" });
       if (!res.ok) return null;
       const { sessions } = await res.json() as { sessions: (Omit<AdjustSitting, "date"> & { session_date: string })[] };
       const now = sessions.find((session) => session.id === id);
-      return now ? { id, date: now.session_date, minutes: now.minutes, started_at: now.started_at, ended_at: now.ended_at, updated_at: now.updated_at } : "gone";
+      return now ? { id, project_id, date: now.session_date, minutes: now.minutes, started_at: now.started_at, ended_at: now.ended_at, updated_at: now.updated_at } : "gone";
     } catch { return null; }
   }
   /** PATCH /api/work-sessions/[id]: the minutes, and the sitting as the sheet opened on it. */
@@ -665,7 +665,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
           change={change} unsaved={switchUnsavedText(runningName)} locked={busy !== null || offline} busy={busy} breakTime={breakTime}
           on={{ show: (id) => { hush(); if (id !== paceId) { setOther({ view: null, failed: false }); setPaceId(id); } }, resume: () => showMode("counter"), again: () => { void refresh(); setLooks((n) => n + 1); }, log: shownPart ? () => setSheet("log") : null, addRows, addBack,
             undoAddBack: (sitting) => { if (sitting.cut?.change_id) undoAddBack(`add-back-${sitting.id}`, sitting.cut.change_id, minutesText(sitting.cut.minutes)); },
-            adjust: (sitting) => { hush(); setAdjusting({ kind: "sitting", sitting }); }, remove: (sitting) => { void removeSitting(sitting); } }} />
+            adjust: (sitting) => { hush(); setAdjusting({ kind: "sitting", sitting: { ...sitting, project_id: paceId } }); }, remove: (sitting) => { void removeSitting(sitting); } }} />
       ) : (
         <div className="ck-panes">
           <CraftCounter model={model} view={view} offset={offset} carry={carrySeconds} busy={busy} offline={offline} hidden={reading} notice={notice} day={dayLine} dayPlace={dayPlace}

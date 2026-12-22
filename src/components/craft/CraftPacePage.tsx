@@ -52,7 +52,7 @@ export function CraftPacePage(props: PacePageProps) {
     <section className="ck-pace" aria-label="Pace">
       <div className="ck-pace-in">
         <div className="pg-all craft-inside">
-          <div className="pg-head"><h1>Knitting pace</h1>{page && <p>{minutesText(page.minutes_today)} today{page.target && ` · ${page.target.text} daily target`}</p>}</div>
+          <div className="pg-head"><h1>Knitting pace</h1>{page && <p>{page.knit_text ?? `${minutesText(page.minutes_today)} today`}{page.target && ` · ${page.target.text} daily target`}</p>}</div>
           {pace.failed && <p className="pg-stale" role="status">{page ? "These numbers are from before your last change." : "Pace couldn't be read."} <button type="button" onClick={on.again}>Try again</button></p>}
           {page && pace.reply ? (
             <div aria-busy={pace.old || undefined}>
@@ -129,7 +129,8 @@ function Today({ page }: { page: PacePageModel }) {
       <h2 id="pg-today">Today&apos;s knitting</h2>
       <p className="pg-total"><strong>{unbroken(minutesText(page.minutes_today))}</strong> {page.target && `${page.target.text} daily target`}</p>
       <span className="pg-bar pg-split" aria-hidden="true">{shares.map((share) => <i key={share.project_id} data-tone={share.tone} style={{ width: `${(share.minutes / scale) * 100}%` }} />)}</span>
-      {shares.length ? <ul className="pg-shares">{shares.map((share) => <li key={share.project_id}><i data-tone={share.tone} aria-hidden="true" />{share.name}<span>{minutesText(share.minutes)}</span></li>)}</ul> : <p>Nothing saved yet today.</p>}
+      {page.knit_text && <p>{page.knit_text}: the rest is the wait before the timer stopped.</p>}
+      {shares.length ? <ul className="pg-shares">{shares.map((share) => <li key={share.project_id}><i data-tone={share.tone} aria-hidden="true" />{share.name}<span>{minutesText(share.minutes)}</span></li>)}</ul> : page.minutes_today === 0 && <p>Nothing saved yet today.</p>}
       {left && <p>{left}</p>}
     </section>
   );
@@ -173,11 +174,11 @@ function Details({ pace, shown, places, locked, busy, breakTime, on, headingRef 
 }
 
 /** Rule 6's "Ended by the timer · Add back 3 h 40 min", then "3 h 40 min added back · Undo"; Adjust time and Delete on every sitting. */
-export function SittingLine({ sitting, wait, locked, busy, onAdd, onUndo, onAdjust, onDelete }: { sitting: Sitting; /** Minutes of it left out of speed. */ wait: number; locked: boolean; busy: boolean; onAdd: () => void; onUndo: () => void; onAdjust: () => void; onDelete: () => void }) {
+export function SittingLine({ sitting, wait, locked, busy, onAdd, onUndo, onAdjust, onDelete }: { sitting: Sitting; /** Minutes of it that are the wait: in the day's total only. */ wait: number; locked: boolean; busy: boolean; onAdd: () => void; onUndo: () => void; onAdjust: () => void; onDelete: () => void }) {
   const { cut } = sitting, time = cut ? minutesText(cut.minutes) : "", which = `${sitting.date}, ${sitting.minutes} min`;
   return (
     <p className="ck-cut">
-      {cut && <span>{["Ended by the timer", wait > 0 && `${minutesText(wait)} of it is the wait, left out of speed`, cut.state === "added" && `${time} added back`, cut.state === "too_long" && `${time} can't be added back: the sitting would be over 24 hours`].filter(Boolean).join(" · ")}</span>}
+      {cut && <span>{["Ended by the timer", wait > 0 && `${minutesText(wait)} of it is the wait, left out of your pace`, cut.state === "added" && `${time} added back`, cut.state === "too_long" && `${time} can't be added back: the sitting would be over 24 hours`].filter(Boolean).join(" · ")}</span>}
       {cut?.state === "offer" && <button type="button" onClick={onAdd} disabled={locked} aria-busy={busy || undefined}>Add back {time}</button>}
       {cut?.change_id && <button type="button" onClick={onUndo} disabled={locked} aria-busy={busy || undefined} aria-label={`Undo: take off the ${time} added back`}>Undo</button>}
       <button type="button" onClick={onAdjust} aria-label={`Adjust time: ${which}`}>Adjust time</button>
