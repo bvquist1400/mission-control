@@ -658,7 +658,7 @@ await test("S1R1 A5 Undo Mark reached puts the taken rounds back exactly; one in
   const all = snapshot(m.projectId), sit = sittings(m.projectId);
   const refused = await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
   assert.equal(refused.status, 409, JSON.stringify(refused.body).slice(0, 300));
-  assert.equal(refused.body.error, "Not marked: Hand Round 16 isn't ticked but is in a saved sitting. Use Fix count to tick it again, or Ripped back to take it out of that sitting, then Mark reached. Nothing was changed.");
+  assert.equal(refused.body.error, "Not marked: round 16 isn't finished but is in a saved sitting. When you've knitted it, tap Next, then Mark reached. Nothing was changed.");
   assert.equal(snapshot(m.projectId), all);
   assert.equal(sittings(m.projectId), sit);
   assert.equal(psql(`SELECT reached_at IS NULL FROM craft_segments WHERE id='${m.segs.hand}';`), "t");
@@ -773,7 +773,7 @@ await test("S1R2 3 (Fable P3-C) on the sock's heel, Undo rows… and Ripped back
   assert.match(rip, /Leg · Round 4 next\./);
 });
 
-await test("S1R2 4 (Fable P3-A) Mark reached refused for a round in a saved sitting says the way out (Fix count / Ripped back), and changes nothing", async () => {
+await test("S1R2 4 (Fable P3-A) Mark reached refused for a round in a saved sitting says the way out (Next, for one left partway), and changes nothing", async () => {
   const m = seedMittens(a.id);
   await convertRouted(a, m.projectId, [m.segs.hand]);
   const t = await tap(a, m.projectId, m.m1, (await getView(a, m.projectId)).place); age(m.projectId);
@@ -784,7 +784,7 @@ await test("S1R2 4 (Fable P3-A) Mark reached refused for a round in a saved sitt
   const all = snapshot(m.projectId);
   const refused = await post(reachedRoute, a, m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
   assert.equal(refused.status, 409);
-  assert.equal(refused.body.error, "Not marked: Hand Round 16 isn't ticked but is in a saved sitting. Use Fix count to tick it again, or Ripped back to take it out of that sitting, then Mark reached. Nothing was changed.");
+  assert.equal(refused.body.error, "Not marked: round 16 isn't finished but is in a saved sitting. When you've knitted it, tap Next, then Mark reached. Nothing was changed.");
   assert.equal(snapshot(m.projectId), all);
 });
 
