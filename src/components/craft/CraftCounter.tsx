@@ -64,7 +64,7 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
           <button type="button" className="ck-clock" onClick={on.timer} disabled={!part || busy === "timer"} aria-busy={busy === "timer" || undefined} aria-label={running ? "Pause timer" : "Start timer"} title={running ? "Pause timer" : "Start timer"}>
             <Icon name={running ? "pause" : "play"} /><TimerClock view={view} offset={offset} carry={carry} />
           </button>
-          <button type="button" className="ck-ico ck-awake" onClick={on.awake} aria-pressed={awake} aria-label="Keep screen awake" title="Keep screen awake"><Icon name="star" /></button>
+          <button type="button" className="ck-ico ck-awake" onClick={on.awake} aria-pressed={awake} aria-label="Keep screen awake" title="Keep screen awake"><Icon name="awake" /></button>
         </div>
           {/* What the pill's number is, and the way to change it. */}
           <div className="ck-today"><span>Time today</span><button type="button" onClick={on.adjust} disabled={!part && !view.recent_sittings.length} aria-label="Adjust time">Adjust</button></div>

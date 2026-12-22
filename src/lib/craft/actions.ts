@@ -449,6 +449,9 @@ export function savedRowsText(args: { word: RowWord; partName: string; mine: num
 
 // ── S3: Partway through row N ─────────────────────────────────────────────────
 
+/** "Mitten 2 · Cuff"; a section that already carries its piece's name says it once ("Mitten 2", "Mitten 2 rounds 9–10"). */
+export const withPiece = (piece: string, name: string) => (name === piece || name.startsWith(`${piece} `) ? name : `${piece} · ${name}`);
+
 /** A sitting that ran this long after its last Row done is taken to have stopped partway through a row. */
 export const PARTWAY_IDLE_SECONDS = 120;
 

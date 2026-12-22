@@ -155,6 +155,27 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-status .ck-i { width: 14px; height: 14px; }
 .ck-status[data-state="now"] { border: 1.5px solid var(--clay-accent); }
 .ck-status[data-state="now"]::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--clay-accent); }
+/* Slice 3: Not done yet, Parts and Log sitting. Their pieces keep their own rules (craft.css); the colours, letters and
+ * corners they use are Clay's here. */
+.craft-sheet-clay { --panel: var(--clay-base); --panel-muted: var(--clay-active); --background: var(--clay-paper); --foreground: var(--clay-ink); --muted-foreground: var(--clay-soft); --stroke: var(--clay-outline);
+  --accent: var(--clay-accent); --accent-text: var(--clay-accent); --on-accent: var(--clay-paper); --focus-ring: var(--clay-focus); --font-plex-cond: var(--font-plex-sans, sans-serif); --font-plex-mono: var(--font-plex-sans, sans-serif); margin-top: 12px; }
+.craft-sheet-clay :is(button, input, select, textarea, legend, small, span, strong, p, li) { font-family: inherit; }
+.ck-dialog .craft-sheet-clay p { margin: 0; }
+.craft-sheet-clay .craft-check-q { color: var(--clay-ink); font: normal 27px/1.2 var(--ck-serif); letter-spacing: -.03em; }
+.craft-sheet-clay :is(.craft-stepper, .craft-quarters, .craft-partway) { overflow: hidden; border-radius: 12px; }
+.craft-sheet-clay :is(.craft-sheet-preview, .craft-sheet-warn, .craft-sheet-error, .craft-field textarea) { border-radius: 10px; }
+.craft-sheet-clay :is(.craft-sheet-preview, .craft-sheet-warn, .craft-sheet-error) { border-left: 0; padding: 10px 12px; background: var(--clay-active); color: var(--clay-accent); }
+.craft-sheet-clay :is(.craft-sheet-actions, .craft-sheet-foot) { bottom: 0; margin: 4px 0 -24px; padding-inline: 0; padding-bottom: 20px; border-top-color: var(--clay-rule); }
+.craft-sheet-clay .craft-sheet-foot .craft-sheet-actions { margin: 0; padding: 0; }
+.ck-dialog .craft-sheet-clay :is(.craft-sheet-actions, .craft-part-buttons) button { padding: 0 14px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--clay-outline); color: var(--clay-accent); font-size: 15px; font-weight: 600; }
+.ck-dialog .craft-sheet-clay .craft-part-buttons button { padding: 0 11px; font-size: 14px; }
+.ck-dialog .craft-sheet-clay .craft-part-buttons button:last-child { box-shadow: none; }
+.ck-dialog .craft-sheet-clay .craft-sheet-actions button[type="submit"] { box-shadow: none; background: var(--clay-accent); color: var(--clay-paper); }
+.ck-dialog .craft-sheet-clay .craft-anyway button { color: var(--clay-accent); }
+.craft-sheet-clay .craft-check-list li { border-left-color: var(--clay-accent); border-radius: 0 10px 10px 0; }
+@media (max-width: 599px) { .craft-sheet-clay .craft-rowpick .craft-stepper { grid-template-columns: 52px minmax(0, 1fr) 52px; } .craft-sheet-clay .craft-rowpick .craft-stepper select { font-size: 16px; } }
+.craft-sheet-clay .craft-parts li:last-child { border-bottom: 0; }
+.craft-sheet-clay :is(button, input, select, textarea):focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
 /* Adjust time */
 .ck-adjust-what, .ck-adjust-rows { text-wrap: balance; }
 .ck-adjust-time { display: block; margin: 16px 0 14px; text-align: center; }
@@ -231,15 +252,10 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-gauge small { flex-basis: 100%; margin-top: 0; }
 .ck-right .ck-tool .ck-tool-error { color: var(--clay-accent); font-weight: 600; }
 
-/* ── Pace until slice 3: what was beside the counter, in Clay's colours ── */
+/* ── Pace: the page itself is craft-pace.css ── */
 .ck-pace { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.ck-pace-in { max-width: 760px; margin: 0 auto; padding: clamp(22px, 4vw, 40px) max(var(--ck-pad), env(safe-area-inset-right)) max(40px, env(safe-area-inset-bottom)) max(var(--ck-pad), env(safe-area-inset-left)); }
-.ck-pace-in > :first-child > section:last-child { border-bottom: 1px solid var(--stroke); }
-.ck-pace-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-.ck-pace .craft-today, .ck-pace .cp-strip { margin-top: 18px; border-top: 1px solid var(--stroke); }
-.ck-pace-head h1 { min-width: 0; overflow-wrap: anywhere; font: normal 44px/1.12 var(--ck-serif); letter-spacing: -.042em; }
 .ck-pace .ck-cut { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin-top: 2px; color: var(--clay-soft); font-size: 14px; }
-.ck-cut > span:not(:last-child)::after { content: "·"; margin-left: 14px; }
+.ck-cut > span { flex: 1 1 100%; }
 .ck-cut button { color: var(--clay-accent); text-decoration: underline; text-underline-offset: 3px; }
 .ck-cut button:disabled { opacity: .45; cursor: default; }
 .ck-pace-note { position: absolute; bottom: max(20px, env(safe-area-inset-bottom)); left: 50%; z-index: 5; display: flex; align-items: center; gap: 15px; width: max-content; max-width: min(90vw, 560px); padding: 6px 19px; border-radius: 12px; background: var(--clay-active); color: var(--clay-accent); font-size: 14px; transform: translateX(-50%); }
@@ -406,7 +422,6 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
   .ck-left .ck-phone { display: inline-flex; justify-self: end; }
   .ck-announce { gap: 3px; }
   .ck-left .ck-announce button { padding-inline: 5px; }
-  .ck-pace-head h1 { font-size: 36px; }
 }
 @media (max-width: 370px) {
   .ck { --ck-pad: 13px; }
@@ -457,12 +472,7 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
   .ck-pane[data-hidden] { visibility: visible; }
   .ck-tabs .ck-ico, .ck-left .ck-phone { display: none; }
   .ck-left .ck-desk { display: inline-flex; }
-  /* Pace: today and the forecast on the left screen, the sittings and rips on the right; the message stays on the left. */
-  .ck-pace-in { display: grid; align-items: start; max-width: none; margin: 0;
-    grid-template-columns: calc(env(viewport-segment-width 0 0, 50vw) - max(var(--ck-pad), env(safe-area-inset-left)) - 8px) calc(env(viewport-segment-width 1 0, 50vw) - max(var(--ck-pad), env(safe-area-inset-right)) - 8px);
-    gap: calc(env(viewport-segment-left 1 0, 50vw) - env(viewport-segment-right 0 0, 50vw) + 16px); }
-  .ck-pace-in > :first-child > section:last-child { border-bottom: 0; }
-  .ck-pace-in > :last-child > section:first-child { padding-top: 8px; }
+  /* Pace's message stays on the left screen, with the gifts. */
   .ck-pace-note { left: calc(env(viewport-segment-width 0 0, 50vw) / 2); max-width: calc(env(viewport-segment-width 0 0, 50vw) - 32px); }
   /* Dialogs open in the left screen, never across the fold. */
   .ck-dialog { max-width: calc(env(viewport-segment-width 0 0, 50vw) - 32px); margin-left: max(16px, calc((env(viewport-segment-width 0 0, 50vw) - 440px) / 2)); }

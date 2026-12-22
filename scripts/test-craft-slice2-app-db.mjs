@@ -42,7 +42,10 @@ for (const name of ["row", "total", "reached", "match", "switch-back", "raise-un
 const detailRoute = await import("../src/app/api/craft/[projectId]/route.ts");
 const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
 const taskCraftRoute = await soft("../src/app/api/tasks/[id]/craft/route.ts"), PV = await soft("../src/lib/craft/pattern-view.ts"), A = await import("../src/lib/craft/actions.ts");
-const { CraftPaceView } = await soft("../src/components/craft/CraftDetails.tsx");
+const { CraftPacePage } = await soft("../src/components/craft/CraftPacePage.tsx"), PP = await soft("../src/lib/craft/pace-page.ts");
+/** The Pace page's props with one project's details and no pace read yet. */
+const pageProps = (view, extra = {}) => ({ openId: view.project.id, pace: { reply: null, old: true, failed: false }, places: [], shown: { id: view.project.id, view, failed: false }, runningId: null, change: { busy: null, failed: null, retry() {}, onAnyway() {}, onLink() {} }, unsaved: "", locked: false, busy: null, breakTime: null,
+  on: { show() {}, resume() {}, again() {}, log() {}, addBack() {}, undoAddBack() {}, adjust() {}, remove() {} }, ...extra });
 const First = await soft("../src/lib/craft/check-first.ts");
 const Sheets = await import("../src/components/craft/CraftSheets.tsx");
 const Adj = await soft("../src/lib/craft/adjust-time.ts"), sessionRoute = await import("../src/app/api/work-sessions/[id]/route.ts"), paceRoute = await import("../src/app/api/craft/pace/route.ts");
@@ -346,7 +349,7 @@ try {
   // ── Part C ─────────────────────────────────────────────────────────────────
   const words = (markup) => markup.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
   /** Pace's line under a sitting the timer cut, as the screen draws it. */
-  const cutLine = (view) => { assert.equal(typeof CraftPaceView, "function"); const m = renderToStaticMarkup(createElement(CraftPaceView, { view, estimate: null, projectId: "p", reload: "k", onOpenPace() {}, onLog() {}, onAddBack() {}, onUndoAddBack() {} })).match(/<p class="ck-cut">([\s\S]*?)<\/p>/); return m ? words(m[1]) : null; };
+  const cutLine = (view) => { assert.equal(typeof CraftPacePage, "function"); const m = renderToStaticMarkup(createElement(CraftPacePage, pageProps(view))).match(/<p class="ck-cut">([\s\S]*?)<\/p>/); return m ? words(m[1]) : null; };
   /** A real quiet sitting the timer ended at its break time: started 5 hours ago, one round 10 minutes in, break 60, settled now. */
   async function breakSitting() {
     clearTimer();
@@ -367,19 +370,19 @@ try {
     assert.ok(cutMinutes >= 200, `${cutMinutes} cut`);
     let v = await getView(m.projectId);
     assert.deepEqual(v.recent_sittings.find((x) => x.id === id).cut, { state: "offer", minutes: cutMinutes, change_id: null });
-    assert.equal(cutLine(v), `Ended by the timer Add back ${time} Adjust time`);
+    assert.equal(cutLine(v), `Ended by the timer Add back ${time} Adjust time Delete`);
     const rowsBefore = shown(m.projectId), sessions = sessionsOf(m.projectId);
     const added = await saved(m.projectId, "add-back", { action: "add", session_id: id });
     v = added.view;
     assert.equal(minutes(), was + cutMinutes);
-    assert.equal(cutLine(v), `Ended by the timer ${time} added back Undo Adjust time`);
+    assert.equal(cutLine(v), `Ended by the timer · ${time} added back Undo Adjust time Delete`);
     assert.equal(v.recent_sittings.find((x) => x.id === id).cut.change_id, added.result.change_id, "the line's Undo is the toast's");
     // The same tap again (a retry): refused as already added, nothing added twice.
     const again = await post(m.projectId, "add-back", { action: "add", session_id: id });
     assert.deepEqual([again.status, again.body.reason, minutes()], [409, "already_added", was + cutMinutes]);
     v = (await saved(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id })).view;
     assert.equal(minutes(), was);
-    assert.equal(cutLine(v), `Ended by the timer Add back ${time} Adjust time`, "offered again");
+    assert.equal(cutLine(v), `Ended by the timer Add back ${time} Adjust time Delete`, "offered again");
     assert.deepEqual([shown(m.projectId), sessionsOf(m.projectId)], [rowsBefore, sessions], "no round and no other sitting changed");
   });
 
@@ -388,13 +391,13 @@ try {
     const set = (n) => psql(`UPDATE work_sessions SET minutes = ${n} WHERE id='${id}';`);
     const first = minutes();
     set(1441 - cutMinutes);
-    assert.match(cutLine(await getView(m.projectId)), /can't be added back: the sitting would be over 24 hours Adjust time$/);
+    assert.match(cutLine(await getView(m.projectId)), /can't be added back: the sitting would be over 24 hours Adjust time Delete$/);
     const refused = await post(m.projectId, "add-back", { action: "add", session_id: id });
     assert.deepEqual([refused.status, refused.body.reason, refused.body.error], [409, "too_long", "With those minutes the sitting would be over 24 hours. Nothing was changed."]);
     set(first);
     const added = await saved(m.projectId, "add-back", { action: "add", session_id: id });
     set(minutes() + 5);
-    assert.match(cutLine(await getView(m.projectId)), /added back Adjust time$/);
+    assert.match(cutLine(await getView(m.projectId)), /added back Adjust time Delete$/);
     const undo = await post(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id });
     assert.deepEqual([undo.status, undo.body.reason, undo.body.error], [409, "changed_since", "That sitting was changed since, so this can't be undone. Nothing was changed."]);
   });
@@ -810,11 +813,11 @@ try {
     const adjust = async (delta) => patch(id, Adj.sittingAdjustBody((await getView(m.projectId)).recent_sittings.find((x) => x.id === id), delta));
     const first = minutes(); await adjust(-5);
     const added = await saved(m.projectId, "add-back", { action: "add", session_id: id }); assert.equal(minutes(), first - 5 + cutMinutes);
-    let v = await getView(m.projectId); assert.match(cutLine(v), /added back Undo Adjust time$/); assert.equal(v.last_change.kind, "add_back");
+    let v = await getView(m.projectId); assert.match(cutLine(v), /added back Undo Adjust time Delete$/); assert.equal(v.last_change.kind, "add_back");
     await adjust(5); v = await getView(m.projectId);
-    assert.match(cutLine(v), /added back Adjust time$/); assert.notEqual(v.last_change?.kind, "add_back");
+    assert.match(cutLine(v), /added back Adjust time Delete$/); assert.notEqual(v.last_change?.kind, "add_back");
     assert.equal((await post(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id })).body.reason, "changed_since");
-    await adjust(-5); v = await getView(m.projectId); assert.match(cutLine(v), /added back Undo Adjust time$/);
+    await adjust(-5); v = await getView(m.projectId); assert.match(cutLine(v), /added back Undo Adjust time Delete$/);
     await saved(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id }); assert.equal(minutes(), first - 5);
   });
 

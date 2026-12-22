@@ -90,6 +90,15 @@ export interface CraftEstimate {
    * task's rows (ties: the part first in pattern order), so Add rows opens on the part the sitting most likely was.
    */
   sitting_parts: Record<string, string>;
+  /**
+   * Slice 3 (Pace): the minutes today needs, set this morning: the need today's target was walked with, so it holds all day
+   * ("34 of 48 min today"), as `forecast.needed_minutes_per_day` (from now) doesn't. Null with no due date, past due or no price.
+   */
+  today_need_minutes: number | null;
+  /** Slice 3: the measured speeds, one per stitch type, in the project's own unit, and the sittings each rests on. */
+  speeds: Array<{ work_type: string; seconds_per_unit: number; unit: string; n_sessions: number; sample: boolean }>;
+  /** Slice 3: by sitting, the minutes of waiting before the timer stopped: in the day, not in speed. */
+  sitting_waits: Record<string, number>;
   /** 084 (rule 8b): set by the Pace service when a measured section is open: "Hand: at least 1 more round, until it measures". */
   until_measures?: string[];
   /**
@@ -545,6 +554,10 @@ export function buildCraftEstimate(input: CraftEstimateInput): CraftEstimate {
     available_days: daysLeft ?? null,
     measured,
     sitting_days: sittingDays(pace.sessions, today),
+    today_need_minutes: target && !pastDue && daysLeft && morningPriced ? morningNeeded : null,
+    speeds: forecast.measured_speeds.filter((speed) => speed.seconds_per_unit > 0)
+      .map((speed) => ({ work_type: speed.work_type, seconds_per_unit: speed.seconds_per_unit, unit, n_sessions: speed.n_sessions, sample: speed.scope === "sample" })),
+    sitting_waits: Object.fromEntries(pace.sessions.flatMap((session) => (session.speed_minutes !== undefined && session.speed_minutes < session.minutes ? [[session.id, session.minutes - session.speed_minutes]] : []))),
     sitting_parts: sittingParts(sittingsWithoutRows.map((entry) => entry.id), pace.sessions, rows, itemById, sortedParts),
     front: { head, bar, line, no_rows_line: noRowsLine, chip: frontChip },
     sheet: { tiles: [neededTile, youTile], warn, fix, chart, facts },

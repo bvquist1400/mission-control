@@ -234,7 +234,7 @@ await test("Item 2: the counter names the section only (no \"42 of 54 rounds tic
   const finished = render(buildCraftView(mitten({ handTicked: 21 })));
   assert.doesNotMatch(card(finished), /rounds ticked/);
   const withHistory = render(buildCraftView({ ...mitten(), sessions: [{ id: "x", session_date: "2026-12-18", created_at: "2026-12-18T21:00:00Z", minutes: 60, note: null, exclude_from_stats: false }], session_items: [] }), "pace");
-  assert.match(withHistory, /Recent sittings<\/h2><p class="craft-meta craft-wholepiece">Whole-piece history/);
+  assert.match(withHistory, /Recent sittings<\/h3><p class="craft-meta craft-wholepiece">Whole-piece history/);
 });
 await test("Item 4: \"−\" is disabled at the minimum and enabled above it; the CSS dims it", () => {
   const v = buildCraftView(mitten());

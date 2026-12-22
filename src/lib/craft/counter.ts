@@ -3,7 +3,7 @@
  * (rule 4b) in plain words. The database decides what Mark reached and the label fix change (craft_reach_preview,
  * craft_relabel_preview); this file only numbers rows the way craft_counter_rows does and words the previews.
  */
-import { rowDescription, runsListText, type RowWord } from "@/lib/craft/actions";
+import { rowDescription, runsListText, withPiece, type RowWord } from "@/lib/craft/actions";
 import { readCraftLabel } from "@/lib/craft/label";
 export { namedRowText, namedRowsText, type RowNames } from "@/lib/craft/actions";
 
@@ -202,7 +202,7 @@ export interface RelabelPlan {
 export type RelabelAction = "fix" | "keep";
 export interface RelabelChoice { part_id: string; key: string; action: RelabelAction; fingerprint: string }
 
-const sectionHead = (section: RelabelSection, partCount: number) => `${partCount > 1 ? `${section.part_name} · ` : ""}${section.section_name}`;
+const sectionHead = (section: RelabelSection, partCount: number) => (partCount > 1 ? withPiece(section.part_name, section.section_name) : section.section_name);
 
 /** "Top decreases: Rnd 50 → Rnd 1, Rnd 51 → Rnd 2, … Rnd 55 → Rnd 6." Every label the fix would rewrite, one by one. */
 export function relabelFixLine(section: RelabelSection, partCount: number): string {

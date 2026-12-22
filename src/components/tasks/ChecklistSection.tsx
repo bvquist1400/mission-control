@@ -15,8 +15,11 @@ interface ChecklistSectionProps {
   headingAction?: ReactNode;
   /** A line under the heading (an umbrella: "kept for the record"). */
   note?: string | null;
-  /** Craft slice 2: a line that isn't ticked here ("counter": marked reached on the craft counter; "wait": may be one, still loading). */
-  craftStep?: (item: TaskChecklistItem) => "counter" | "wait" | null;
+  /** Craft slice 2: a line that isn't ticked here ("counter": marked reached on the craft counter; "wait": may be one, still loading;
+   *  "unknown": may be one, and the counter could not be read). */
+  craftStep?: (item: TaskChecklistItem) => "counter" | "wait" | "unknown" | null;
+  /** Reads the counter again, for an "unknown" line. */
+  onCraftRetry?: () => void;
 }
 
 interface ParsedChecklistText {
@@ -139,7 +142,7 @@ function buildChecklistLayout(checklist: TaskChecklistItem[]) {
   };
 }
 
-export function ChecklistSection({ checklist, onToggle, onAdd, onUpdate, onDelete, headingAction, note, craftStep }: ChecklistSectionProps) {
+export function ChecklistSection({ checklist, onToggle, onAdd, onUpdate, onDelete, headingAction, note, craftStep, onCraftRetry }: ChecklistSectionProps) {
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [pendingDeleteItemId, setPendingDeleteItemId] = useState<string | null>(null);
@@ -241,7 +244,7 @@ export function ChecklistSection({ checklist, onToggle, onAdd, onUpdate, onDelet
           <input
             type="checkbox"
             checked={item.is_done}
-            disabled={held === "wait"}
+            disabled={held === "wait" || held === "unknown"}
             onChange={() => onToggle(item)}
             className="mt-0.5 h-4 w-4 rounded accent-accent"
           />
@@ -273,6 +276,7 @@ export function ChecklistSection({ checklist, onToggle, onAdd, onUpdate, onDelet
               >
                 {parsed.content}
                 {held === "counter" ? <small className="block text-xs text-muted-foreground">Mark reached on the counter</small> : null}
+                {held === "unknown" ? <small className="block text-xs text-muted-foreground">The counter didn&apos;t load, so this can&apos;t be ticked here yet. {onCraftRetry ? <button type="button" className="min-h-6 underline pointer-coarse:min-h-11" onClick={onCraftRetry}>Try again</button> : null}</small> : null}
               </span>
             ) : null}
           </div>

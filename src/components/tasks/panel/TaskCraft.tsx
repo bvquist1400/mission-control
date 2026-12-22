@@ -39,12 +39,13 @@ export function useTaskCraft(taskId: string): { state: TaskCraftState; reload: (
 
 /**
  * How a checklist line shows: "counter" = the measuring step of an open measured section, which is marked reached on the
- * counter (ticking it here would not close the section); "wait" = it may be one, until the answer is in.
+ * counter (ticking it here would not close the section); "wait" = it may be one, until the answer is in; "unknown" = it may be
+ * one and the read failed, so it isn't ticked here either.
  */
-export function craftStepState(state: TaskCraftState, item: { id: string; text: string; is_done: boolean }): "counter" | "wait" | null {
+export function craftStepState(state: TaskCraftState, item: { id: string; text: string; is_done: boolean }): "counter" | "wait" | "unknown" | null {
   if (item.is_done) return null;
   if (state.status === "ready") return state.craft.measure_step_ids.includes(item.id) ? "counter" : null;
-  return state.status === "loading" && isMeasureStepText(item.text) ? "wait" : null;
+  return !isMeasureStepText(item.text) ? null : state.status === "loading" ? "wait" : "unknown";
 }
 
 /** The switch, sent to the project being opened (085 saves a timer running on any other one). */

@@ -172,7 +172,7 @@ await test("Row done with a check showing asks first: \"Not done yet\" lists the
   assert.match(src, /checkFirstActions\(\{ checkIds: view\.due_checks\.map\(\(entry\) => entry\.id\), close: \(\) => setSheet\(null\), next: nextRowNow,\n      tickChecks: async \(ids\) => \{ const reply = await send\("check", \{ item_ids: ids \}\);/);
   const view = C.buildCraftView(mittenOneNow());
   const html = renderToStaticMarkup(createElement(CheckFirstSheet, { view, onClose: () => {}, onYes: async () => null }));
-  assert.match(html, /aria-label="Not done yet"[\s\S]*<small>Before Round 1 \(Thumb gusset\):<\/small><p>Check: cuff 4 in/);
+  assert.match(html, /<h2[^>]*>Not done yet<\/h2>[\s\S]*<small>Before Round 1 \(Thumb gusset\):<\/small><p>Check: cuff 4 in/);
   // Slice 2: Not yet counts nothing; counting the round without the step is its own, quieter button.
   assert.match(html, /Done it\?[\s\S]*Yes ticks the step, then round 1\.[\s\S]*Not yet counts nothing\.[\s\S]*>Not yet<\/button>[\s\S]*>Yes, done<\/button>[\s\S]*>Count round 1 anyway<\/button>/);
 });

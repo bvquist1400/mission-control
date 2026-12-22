@@ -6,7 +6,7 @@ import { CraftNotFoundError, loadCraftView } from "@/lib/craft/loader";
 import { CraftSetupRefusal, createCraftSetup, loadCraftResetPreview, loadCraftSetupPreview, removeCraftProject, resetCraftProject } from "@/lib/craft/setup-service";
 import { GearRefusal, commitCraftGear, previewCraftGear, readCraftGear } from "@/lib/craft/gear-service";
 import {
-  CraftWriteError, deleteNote, writeAddBack, writeBreak, writeCheck, writeConvert, writeFrog, writeMatch, writeNote, writePart, writeQuietTimer, writeRaiseUndo, writeReach, writeReached, writeRelabel,
+  CraftWriteError, deleteNote, readBreak, writeAddBack, writeBreak, writeCheck, writeConvert, writeFrog, writeMatch, writeNote, writePart, writeQuietTimer, writeRaiseUndo, writeReach, writeReached, writeRelabel,
   writeRowGauge, writeRows, writeSection, writeSitting, writeSittingRows, writeSwitchBack, writeTimer, writeTotal,
 } from "@/lib/craft/write-service";
 
@@ -88,6 +88,23 @@ export async function craftWriteRoute(request: NextRequest, kind: CraftWriteKind
     if (error instanceof CraftWriteError) return json({ error: error.message, reason: error.reason, ...error.extra }, error.status);
     if (isPostgrestNotFound(error as { code: string } | null)) return json({ error: "Craft project or part not found" }, 404);
     console.error(`Error in craft write (${kind}):`, error);
+    return json({ error: "Internal server error" }, 500);
+  }
+}
+
+/** Slice 3: GET /api/craft/[id]/break, the break time on the round he is on. */
+export async function craftBreakRead(request: NextRequest, projectId: string) {
+  const json = jsonFor(request);
+  try {
+    const auth = await requireAuthenticatedRoute(request);
+    if (auth.response || !auth.context) return auth.response as Response;
+    const query = request.nextUrl.searchParams;
+    if (!UUID.test(projectId) || !UUID.test(query.get("part_id") ?? "")) return json({ error: "projectId and part_id must be UUIDs" }, 400);
+    return json(await readBreak(auth.context.supabase, auth.context.userId, projectId.toLowerCase(), query), 200);
+  } catch (error) {
+    if (error instanceof CraftWriteError) return json({ error: error.message, reason: error.reason }, error.status);
+    if (isPostgrestNotFound(error as { code: string } | null)) return json({ error: "Craft project or part not found" }, 404);
+    console.error("Error reading the break time:", (error as { code?: string })?.code ?? "error");
     return json({ error: "Internal server error" }, 500);
   }
 }

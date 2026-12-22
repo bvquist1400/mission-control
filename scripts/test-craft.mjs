@@ -225,7 +225,7 @@ await test("Switcher list: one entry per craft project with its active part's ro
     const list = craftModel.buildCraftProjectList(listInput());
     assert.deepEqual(list, [
         { id: emptyId, name: "Personal — Empty Craft", craft: "other", progress: null, section: null, place: null },
-        { id: blanketId, name: "Personal — Test Blanket", craft: "crochet", progress: "row 7 of 19", section: "Tree 2", place: "Row 7 of 19" },
+        { id: blanketId, name: "Personal — Test Blanket", craft: "crochet", progress: "row 7 of 19", section: "Tree 2", place: "Row 7 of 19", piece: "Blanket" },
         { id: scarfId, name: "Personal — Test Scarf", craft: "knit", progress: "row 19 of 100", section: "Rows 101–200", place: "Row 19 of 100" },
     ]);
     assert.deepEqual(list.map(craftModel.craftProjectOptionLabel), ["Personal — Empty Craft", "Personal — Test Blanket · row 7 of 19", "Personal — Test Scarf · row 19 of 100"]);
@@ -338,7 +338,7 @@ await test("Real GET detail and last-used carry the projects list, with the same
     assert.equal(detail.status, 200);
     const body = await detail.json();
     assert.equal(body.project.id, blanketId);
-    assert.deepEqual(body.projects, [{ id: blanketId, name: "Personal — Test Blanket", craft: "crochet", progress: "row 7 of 19", section: "Tree 2", place: "Row 7 of 19" }, { id: scarfId, name: "Personal — Test Scarf", craft: "knit", progress: "row 19 of 100", section: "Rows 101–200", place: "Row 19 of 100" }]);
+    assert.deepEqual(body.projects, [{ id: blanketId, name: "Personal — Test Blanket", craft: "crochet", progress: "row 7 of 19", section: "Tree 2", place: "Row 7 of 19", piece: "Blanket" }, { id: scarfId, name: "Personal — Test Scarf", craft: "knit", progress: "row 19 of 100", section: "Rows 101–200", place: "Row 19 of 100" }]);
     const last = await lastGet(request(fakeDb(dbRows()), "/api/craft"), { params: Promise.resolve({}) });
     assert.equal(last.status, 200);
     assert.equal((await last.json()).projects.length, 2);

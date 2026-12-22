@@ -493,34 +493,27 @@ if (!onlyPace) {
   const render = (component, props) => renderToStaticMarkup(createElement(component, props));
   const scarf = () => est(craft({ sessions: [session({ id: "a", session_date: "2026-11-21", minutes: 90 }), session({ id: "b", session_date: "2026-11-22", minutes: 15 })] }));
 
-  test("E2 Today box: head, chip, bar, one line, and 'N sittings have no rows' only when true; the whole box opens Pace", () => {
-    const html = render(ui.CraftTodayBox, { estimate: scarf(), onOpen: () => {} });
-    assert.match(html, /^<div class="cp-strip"><button type="button" class="cp-open" aria-label="Today: 0 of 15 rows\. 15 to go\. 15 rows a day to finish by Fri, Dec 18\. Open Pace">/);
+  // Slice 3: one Pace. The Today box is the first thing in a project's details; the This project / All projects tabs and the sheet are the page itself.
+  const own = (estimate, props = {}) => render(ui.ProjectPace, { estimate, shared: null, projectId: "p1", ...props });
+  test("E2 Today box: head, chip, bar and one line, first in the project's details; its state's colour while behind", () => {
+    const html = own(scarf());
+    assert.match(html, /^<div class="craft-pace"><div class="cp-strip" role="group" aria-label="Today">/);
     assert.match(html, /<em>Today<\/em><strong>0 of 15 rows<\/strong><\/span><span class="cp-chip">15 to go<\/span>/);
     assert.match(html, /<span class="cp-meter" aria-hidden="true"><i style="width:0%"><\/i><\/span><span class="cp-cap">15 rows a day to finish by Fri, Dec 18<\/span>/);
-    assert.match(html, /<button type="button" class="cp-link">2 sittings have no rows\.<\/button>/);
-    const hoodHtml = render(ui.CraftTodayBox, { estimate: est(hoodToday()), onOpen: () => {} });
+    const hoodHtml = own(est(hoodToday()));
     assert.match(hoodHtml, /<span class="cp-chip">\d+ to go<\/span>/, "pace fixes 2: the Today box chip is about today's target, never the project's Behind so far");
     assert.doesNotMatch(hoodHtml, /Behind so far/);
     assert.match(hoodHtml, /class="cp-meter short"/, "the bar is amber while behind");
-    assert.doesNotMatch(hoodHtml, /cp-link/, "no sittings without rows → no line");
+    assert.doesNotMatch(hoodHtml, /cp-fix/, "no sittings without rows → no line");
   });
 
-  test("E2 Pace: This project (tiles, warning, facts) and All projects (E4: the shared time, 'Working out…' until it is read); tabs are toggle buttons", () => {
-    const hood = est(hoodToday());
-    const html = render(ui.CraftPaceBody, { estimate: hood, tab: "this", onTab: () => {} });
-    assert.match(html, /<div class="cp-tabs" role="group" aria-label="Pace for"><button[^>]*aria-pressed="true"[^>]*>This project<\/button><button[^>]*aria-pressed="false"[^>]*>All projects<\/button><\/div>/);
+  test("E2 Pace: one project's tiles, warning and facts; the sittings with no rows are named", () => {
+    const html = own(est(hoodToday()));
     assert.match(html, /<span class="craft-eyebrow">Needed today<\/span><p class="cp-num"><strong>\d+<\/strong> rows<\/p><p class="cp-sub">to row \d+ of 318, set this morning<\/p>/);
     assert.match(html, /<span class="craft-eyebrow">You<\/span><p class="cp-num"><strong>50<\/strong> rows today<\/p><p class="cp-sub">138 min in 3 sittings<\/p>/);
     assert.match(html, /<p class="cp-warn"><strong>Needs \d+ min a day at your speed\. Your longest day is 138\.<\/strong> At plan speed it would need \d+\.<\/p>/);
     assert.match(html, /<dt>From here<\/dt>.*<dt>Finish<\/dt>.*<dt>Speed<\/dt>.*<dt>Left<\/dt>/);
-    // E4 (Baseline f98e79da) replaced the placeholder: before the shared time is read the tab says so; it never shows This project's tiles.
-    const all = render(ui.CraftPaceBody, { estimate: hood, tab: "all", onTab: () => {} });
-    assert.match(all, /<p class="cp-sub cp-all-wait">Working out the shared time…<\/p>/);
-    assert.doesNotMatch(all, /cp-tiles/);
-    const section = render(ui.CraftPaceSection, { estimate: null });
-    assert.match(section, /<section class="cp-section" aria-label="Pace"><div class="cp-hd"><h2>Pace<\/h2><\/div><p class="cp-sub">Working out the pace…<\/p><\/section>/);
-    const scarfHtml = render(ui.CraftPaceBody, { estimate: scarf(), tab: "this", onTab: () => {} });
+    const scarfHtml = own(scarf());
     assert.match(scarfHtml, /<div class="cp-fix"><p>2 sittings have time but no rows: Sat 11\/21, 90 min; Sun 11\/22, 15 min\./);
     assert.doesNotMatch(scarfHtml, /Add rows/, "E3's Add rows… shows only when the screen can open the sheet (onAddRows)");
   });
@@ -533,10 +526,11 @@ if (!onlyPace) {
       Object.assign(done, ticks("p1", d * 16 + 1, d * 16 + 16, day));
     }
     const e = est(craft({ done, sessions }));
-    const html = render(ui.CraftPaceBody, { estimate: e, tab: "this", onTab: () => {} });
+    const html = own(e);
     assert.equal((html.match(/<rect /g) ?? []).length, 4);
     assert.match(html, /class="cp-need"/);
     assert.match(html, /aria-label="Rows each day from 11\/19 to 11\/22: 16, 16, 16, 16\. \d+ needed a day now\."/);
+    assert.match(own({ ...e, row_word: "round" }), /<strong>Rounds each day<\/strong>[\s\S]*aria-label="Rounds each day from/, "a piece in rounds says rounds");
     const two = est(craft({ done: ticks("p1", 1, 10, "2026-11-22"), sessions: [session({ session_date: "2026-11-21", minutes: 10 }), session({ minutes: 40, item_ids: rowIds("p1", 1, 10) })] }));
     assert.equal(two.sheet.chart, null, "under 3 days: no chart");
   });
@@ -551,15 +545,15 @@ if (!onlyPace) {
     assert.doesNotMatch(plain, /cp-partline/, "no estimate → the list as before");
   });
 
-  test("E2 wiring: the screen reads the estimate after a saved row or sitting (a key), never on a timer; the Today box, then Pace, in the Pace view", () => {
+  test("E2 wiring: the screen reads the estimate after a saved row or sitting (a key), never on a timer; one Pace, the page", () => {
     const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
     const pace = readFileSync(new URL("../src/components/craft/CraftPace.tsx", import.meta.url), "utf8");
     assert.match(screen, /const \{ estimate, behind \} = useCraftPace\(projectId, paceKey\);/);
     assert.match(screen, /paceKey = \[view\.today\.date, part\?\.id \?\? "", `w\$\{writes\}`, \.\.\.view\.parts\.map\(\(entry\) => `\$\{entry\.id\}:\$\{entry\.done_rows\}:\$\{entry\.row_count\}:\$\{entry\.total_rows\}`\)/);
-    // E3 (Baseline f98e79da) adds onAddRows to the Today box and the Pace section; E4 passes the reload key.
-    assert.match(screen, /<CraftPaceView view=\{view\} estimate=\{estimate\} projectId=\{projectId\} reload=\{paceKey\} onOpenPace=\{\(\) => setSheet\("pace"\)\} onAddRows=\{addRows\}/);
-    const details = readFileSync(new URL("../src/components/craft/CraftDetails.tsx", import.meta.url), "utf8");
-    assert.match(details, /\{estimate \? <CraftTodayBox estimate=\{estimate\} onOpen=\{onOpenPace\} onAddRows=\{onAddRows\} \/>\s*: <section className="craft-today"[\s\S]{0,300}<CraftPaceSection estimate=\{estimate\} projectId=\{projectId\} reload=\{reload\} onAddRows=\{onAddRows\} \/>/);
+    // Slice 3: the page reads every project while it is open, by the same key; Add rows… is passed to its details.
+    assert.match(screen, /const pace = useAllPace\(inPace, `\$\{paceKey\}\|/);
+    assert.match(screen, /<CraftPacePage [\s\S]{0,1500}\baddRows\b/);
+    assert.doesNotMatch(screen + pace, /CraftPaceSheet|CraftTodayBox|setSheet\("pace"\)/, "no second copy of Pace in a sheet");
     assert.doesNotMatch(pace, /setInterval|setTimeout/, "no polling");
     assert.match(pace, /fetch\(`\/api\/craft\/pace\?project_id=\$\{encodeURIComponent\(projectId\)\}`, \{ cache: "no-store" \}\)/);
     const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8").split("Craft estimates E2")[1];
@@ -786,7 +780,7 @@ etest("FR1 P3d: rows-only On track compares rows a day with the unrounded need (
 
 etest("FR1 P2-5: the screen re-reads the estimate after any saved write that can change it, and when a total changes", () => {
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(screen, /const saved = kind === "quiet-timer" \? [^;]*saved\) : kind !== "notes" && kind !== "match";\s*if \(res\.ok && saved\) setWrites\(\(n\) => n \+ 1\);/);
+  assert.match(screen, /const saved = kind === "quiet-timer" \? [^;]*saved\) : kind !== "notes" && kind !== "match" && kind !== "break";\s*if \(res\.ok && saved\) setWrites\(\(n\) => n \+ 1\);/);
   // The key itself, evaluated: a raised total changes it even with the same rows done.
   const keyOf = (view, writes) => [view.today.date, view.part.id, `w${writes}`, ...view.parts.map((entry) => `${entry.id}:${entry.done_rows}:${entry.row_count}:${entry.total_rows}`)].join("|");
   const v = { today: { date: "2026-11-22" }, part: { id: "a" }, parts: [{ id: "a", done_rows: 10, row_count: 20, total_rows: 20 }] };

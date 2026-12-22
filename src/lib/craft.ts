@@ -26,7 +26,7 @@ export interface CraftInput {
   /** `target_date`: the due date, so the counter keeps a place for today's line before the estimate is read. */
   project: { id: string; name: string; target_date?: string | null };
   /** `row_gauge` (084): the project's rows per inch, typed in Yarn & tools; null or absent = not set. */
-  craft_project: Pick<Row<"craft_projects">, "craft" | "gear" | "active_part_id"> & Partial<Pick<Row<"craft_projects">, "row_gauge">>;
+  craft_project: Pick<Row<"craft_projects">, "craft" | "gear" | "active_part_id"> & Partial<Pick<Row<"craft_projects">, "row_gauge" | "break_minutes">>;
   parts: CraftPart[];
   segments: CraftSegment[];
   items: CraftItem[];
@@ -575,6 +575,8 @@ export function buildCraftView(input: CraftInput) {
   });
   return {
     project: input.project, craft: input.craft_project.craft, gear: input.craft_project.gear, row_gauge: input.craft_project.row_gauge ?? null,
+    /** Slice 3: the timer's break time as set; null = the craft's own (45 minutes knitting, 60 crochet), 0 = only when paused. */
+    break_minutes: input.craft_project.break_minutes ?? null,
     // Slice 2, the counter: what it is knitted with here, what comes after this section, Match, the last tap and what Undo last change… takes back.
     needles: needlesNow(needle_changes, input.craft_project.gear, input.craft_project.craft, active_part && !active_part.finished ? { part_id: active_part.id, row: active_part.current_row } : null),
     up_next: active_part && !active_part.finished ? upNextOf(active_part, parts, segments, input, needle_changes) : null,
@@ -712,6 +714,8 @@ export function bandCheckFor(taskId: string, countItems: NonNullable<CraftInput[
 export interface CraftProjectOption { id: string; name: string; craft: string; progress: string | null;
   /** Slice 2, the Projects dialog: the section it is in ("Hand") and its place there ("Round 3 of 6", "20 repeats completed", "Finished"). */
   section?: string | null; place?: string | null;
+  /** Slice 3: the piece that section is on, when the project has more than one ("Mitten 2"). */
+  piece?: string | null;
   /** Why it is under Finished in the Projects dialog: its stage is Cancelled or Done, or every piece is finished. */
   finished?: "Finished" | "Cancelled" }
 export interface CraftProjectListInput {
@@ -742,7 +746,7 @@ export function buildCraftProjectList(input: CraftProjectListInput): CraftProjec
       : at ? `${at.row_word === "round" ? "Round" : "Row"} ${at.current_row}` : parts.length ? "Finished" : null;
     // Every piece, not just the active one ("done" above); a piece on an open measured section is never finished.
     const finished = stage === "Cancelled" ? "Cancelled" as const : stage === "Done" || (parts.length > 0 && parts.every((part) => part.finished)) ? "Finished" as const : null;
-    return [{ id: craft.project_id, name, craft: craft.craft, progress, section: at ? at.section?.name || at.name : null, place, ...(finished ? { finished } : {}) }];
+    return [{ id: craft.project_id, name, craft: craft.craft, progress, section: at ? at.section?.name || at.name : null, place, ...(at && parts.length > 1 ? { piece: at.name } : {}), ...(finished ? { finished } : {}) }];
   }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 /**

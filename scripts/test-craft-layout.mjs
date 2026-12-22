@@ -20,7 +20,7 @@ async function test(name, fn) {
   catch (e) { failed++; console.error(`FAIL - ${name}`, e); }
 }
 const file = (path) => { try { return readFileSync(new URL(`../src/components/craft/${path}`, import.meta.url), "utf8"); } catch { return ""; } };
-const css = file("craft-counter.css"), sheets = file("craft.css");
+const css = file("craft-counter.css") + file("craft-pace.css"), sheets = file("craft.css");
 
 /** Top-level blocks of a CSS text: { prelude, body } (comments dropped). */
 function blocks(text) {
@@ -151,18 +151,21 @@ await test("on the fold: dialogs and sheets open in the left screen, never acros
   assert.equal(applied(TABLET, sheet, sheets).size, 0, "the 50/50 fallback leaves sheets as they are");
   assert.equal(applied(TABLET, ".ck-dialog").get("margin-left"), undefined);
 });
-await test("S2C on the fold: Pace puts today and the forecast on the left screen and the sittings on the right; its message stays on the left", () => {
+await test("S2C on the fold: Pace puts the gifts on the left screen and one project's details on the right, each scrolling on its own; its message stays on the left", () => {
   const pace = applied(OPEN, ".ck-pace-in"), panes = applied(OPEN, ".ck-panes");
   assert.deepEqual([pace.get("display"), pace.get("grid-template-columns"), pace.get("gap"), pace.get("max-width"), pace.get("margin")], ["grid", panes.get("grid-template-columns"), panes.get("gap"), "none", "0"]);
+  assert.deepEqual([applied(OPEN, ".ck-pace").get("overflow"), applied(OPEN, ".pg-all").get("overflow-y"), applied(OPEN, ".pg-one").get("overflow-y")], ["hidden", "auto", "auto"]);
   assert.match(applied(OPEN, ".ck-pace-note").get("max-width"), /^calc\(env\(viewport-segment-width 0 0, 50vw\) - 32px\)$/);
   assert.match(applied(OPEN, ".ck-pace-note").get("left"), /viewport-segment-width 0 0, 50vw\) \/ 2/);
-  for (const screen of [TABLET, CLOSED]) assert.deepEqual([applied(screen, ".ck-pace-in").get("display"), applied(screen, ".ck-pace-in").get("max-width")], [undefined, "760px"], "one column elsewhere");
+  for (const screen of [TABLET, CLOSED]) assert.deepEqual([applied(screen, ".ck-pace-in").get("display"), applied(screen, ".ck-pace-in").get("max-width")], [undefined, "1180px"], "one page elsewhere");
 });
 await test("the counter's CSS: Clay tokens only, 12 px floor, no outline removal", () => {
   assert.ok(css);
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i);
   for (const size of css.matchAll(/font(?:-size)?: [^;]*?(\d+)px/g)) assert.ok(Number(size[1]) >= 12, size[0]);
-  assert.doesNotMatch(css, /outline: none|outline: 0/);
+  // A card's Details draws its focus ring round the whole card instead; the heading only takes focus from that tap.
+  assert.match(css, /\.pg-more:focus-visible::after \{ outline: 3px solid var\(--clay-focus\)/);
+  assert.doesNotMatch(css.replace(/\.ck-pace \.pg-more:focus-visible \{ outline: 0; \}|\.pg-one-title h2:focus \{ outline: 0; \}/g, ""), /outline: none|outline: 0/);
 });
 
 // ── 5. Structure ─────────────────────────────────────────────────────────────

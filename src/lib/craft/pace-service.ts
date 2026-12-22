@@ -76,15 +76,18 @@ async function untilItMeasures(client: SupabaseClient<Database>, userId: string,
   const { data, error } = await client.from("craft_segments").select("id, part_id, name, from_row, to_row, estimate_repeats, repeat_rows, row_word").eq("user_id", userId).in("id", [...openRows.keys()]);
   if (error) throw error;
   const partById = new Map(parts.map((part) => [part.id, part]));
+  // Two open sections with one name ("Hand" on both mittens): each says whose it is.
+  const named = (data ?? []).map((segment) => segment.name);
   const lines = [...(data ?? [])].sort((a, b) => (partById.get(a.part_id)?.sort_order ?? 0) - (partById.get(b.part_id)?.sort_order ?? 0) || a.from_row - b.from_row).map((segment) => {
     const part = partById.get(segment.part_id);
     // Fix round 1 (Codex P2-4): the section's own word, else its piece's.
     const word = ((segment as { row_word?: string | null }).row_word ?? part?.row_word) === "round" ? "round" : "row";
     const n = openRows.get(segment.id) ?? 1;
     const done = rows.filter((row) => row.part_id === segment.part_id && row.is_done && row.row >= segment.from_row && row.row <= segment.to_row).length;
-    const name = segment.name || part?.name || "This section";
+    const twin = Boolean(segment.name && part?.name && named.filter((other) => other === segment.name).length > 1);
+    const name = twin ? `${part?.name} · ${segment.name}` : segment.name || part?.name || "This section";
     const estimateRows = segment.estimate_repeats ? segment.estimate_repeats * Math.max(1, segment.repeat_rows ?? 1) : null;
-    if (estimateRows === null) return `Plus ${name.charAt(0).toLowerCase()}${name.slice(1)}, until it measures`;
+    if (estimateRows === null) return `Plus ${twin ? name : `${name.charAt(0).toLowerCase()}${name.slice(1)}`}, until it measures`;
     if (done >= estimateRows) return `${name}: at least 1 more ${word}, until it measures`;
     return `${name}: about ${n} more ${n === 1 ? word : `${word}s`}, until it measures`;
   });

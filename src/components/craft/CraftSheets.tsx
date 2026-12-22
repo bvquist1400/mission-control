@@ -8,6 +8,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { CraftDialog } from "@/components/craft/CraftChrome";
 import { Input, Select } from "@/components/ui/Field";
 import type { CraftCounterChange, CraftView } from "@/lib/craft";
 import { checkFirstWords } from "@/lib/craft/check-first";
@@ -15,7 +16,7 @@ import type { CraftEstimate } from "@/lib/craft/estimate";
 import { RIP_CHOICES, checkBeforeText, earlierStepsText, partRowsOf, trailingStepsOf } from "@/lib/craft";
 import {
   CRAFT_MAX_ROWS, SITTING_MAX_MINUTES, clockText, fixCountPlan, frogBody, frogPlan, keepsText, logSittingBody, logSittingDefaults, loggableRows, minutesText,
-  newIdempotencyKey, partwayDefault, partwayRow, quarterText, retakeLogForm, setTotalPlan, setTotalRefusalText, sheetChangeText,
+  withPiece, newIdempotencyKey, partwayDefault, partwayRow, quarterText, retakeLogForm, setTotalPlan, setTotalRefusalText, sheetChangeText,
   sheetFactsOf, sittingCountText, sittingPlan, sittingSummary, timerMinutes, undoChoices, wordTitle, type LogForm, type RowWord, type SheetFacts,
   addRowsBody, addRowsDefaultPart, addRowsDefaults, addRowsPlan, addRowsRefusal, addRowsSummary, addRowsTarget, sittingChoiceText, type SittingChoice,
   raiseDefaults, raiseSummary, rowLabelOf, namedPlaceText, namedPlaceShort, namedRowText, namedRowsText, namedRowsShort, isLongSection, stripSection, type OtherPartRows, type RowNames,
@@ -27,12 +28,16 @@ import {
 import { counterRefusalText, fixCountSectionText } from "@/lib/craft/measured";
 
 export type Send = (kind: "row" | "quiet-timer" | "timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows" | "reach" | "relabel"
-  | "reached" | "convert" | "switch-back" | "raise-undo" | "match" | "add-back" | "row-gauge", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
+  | "reached" | "convert" | "switch-back" | "raise-undo" | "match" | "add-back" | "row-gauge" | "break", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
 export interface SendReply { ok: boolean; status: number | null; body: Record<string, unknown> | null; error: string | null }
 type Part = NonNullable<CraftView["active_part"]>;
 
 function Sheet({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
   return <Modal open={open} onClose={onClose} title={title}><div className="craft-sheet">{children}</div></Modal>;
+}
+/** The same sheet in Clay's frame, like the counter's other dialogs (slice 3: Not done yet, Parts and Log sitting). */
+function ClaySheet({ open = true, title, onClose, children }: { open?: boolean; title: string; onClose: () => void; children: ReactNode }) {
+  return open ? <CraftDialog title={title} onClose={onClose}><div className="craft-sheet craft-sheet-clay">{children}</div></CraftDialog> : null;
 }
 function Actions({ busy, onCancel, saveLabel, disabled }: { busy: boolean; onCancel: () => void; saveLabel: string; disabled?: boolean }) {
   return (
@@ -195,7 +200,7 @@ export function LogSittingSheet({ open, onClose, view: live, part: livePart, sen
     onSaved(reply);
   }
   return (
-    <Sheet open={open} onClose={onClose} title="Log sitting">
+    <ClaySheet open={open} onClose={onClose} title="Log sitting">
       <form onSubmit={submit}>
         <p className="craft-sheet-sub">{view.project.name} · {part.name}</p>
         <Stepper id="craft-log-minutes" label="Minutes" step={5} min={1} max={SITTING_MAX_MINUTES} value={shownMinutes}
@@ -236,7 +241,7 @@ export function LogSittingSheet({ open, onClose, view: live, part: livePart, sen
         <Foot changed={notice} summary={sittingSummary(word, part.name, plan, other, shownMinutes, partway ? partRow : null, names)} error={state.error}
           busy={state.busy} onCancel={onClose} saveLabel={changed ? CHANGED_LABEL : "Save sitting"} />
       </form>
-    </Sheet>
+    </ClaySheet>
   );
 }
 
@@ -301,7 +306,7 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
   // A long section name is said once in the summary: the rows after it ("row 16", "Round 14 next") drop it when they are in that same section.
   const later: RowNames = frog ? withoutLongSection(names, frog.ripped) : names;
   const ripSummary = !frog || !frog.ripped.length ? null
-    : `Unticks ${namedRowsText(word, frog.ripped, names)}${frog.partway !== null ? ` and takes the part of ${namedRowText(word, frog.partway, later)} out of its sitting` : ""}. `
+    : `Unticks ${namedRowsText(word, frog.ripped, names)}${frog.partway !== null ? `. ${namedRowText(word, frog.partway, later)}, only partly done, comes out of its sitting` : ""}. `
       + `${leftOut ? `${leftOut} ${leftOut === 1 ? "sitting" : "sittings"} left out of speed. ` : "Speed: no sitting left out. "}${nextSentence(word, frog.from, part.total_rows, later)}`;
   return (
     <Sheet open={open} onClose={onClose} title={mode === "rip" ? "Ripped back" : `Undo ${word}s`}>
@@ -728,7 +733,7 @@ export function RelabelSheet({ projectId, word, partCount, send, onClose, onFixe
         {plan && !offered.length && !kept.length && <p className="craft-sheet-sub">{`Every ${word} label already matches its number. Nothing to fix.`}</p>}
         {offered.map((section) => {
           const pick = picks[idOf(section)] ?? null;
-          const head = `${partCount > 1 ? `${section.part_name} · ` : ""}${section.section_name}`;
+          const head = partCount > 1 ? withPiece(section.part_name, section.section_name) : section.section_name;
           const range = section.has_range;
           return (
             <fieldset key={idOf(section)} className="craft-relabel-sec" data-pick={pick ?? undefined}>
@@ -753,7 +758,7 @@ export function RelabelSheet({ projectId, word, partCount, send, onClose, onFixe
           );
         })}
         {kept.map((section) => (
-          <p key={idOf(section)} className="craft-relabel-kept">{partCount > 1 ? `${section.part_name} · ` : ""}{section.section_name}: keeping the pattern&apos;s numbers{section.start_number !== null ? ` (${section.start_number}–${section.start_number + section.count - 1})` : ""}. Undo kept numbers… in the ⋯ menu puts it back to counting.</p>
+          <p key={idOf(section)} className="craft-relabel-kept">{partCount > 1 ? withPiece(section.part_name, section.section_name) : section.section_name}: keeping the pattern&apos;s numbers{section.start_number !== null ? ` (${section.start_number}–${section.start_number + section.count - 1})` : ""}. Undo kept numbers… in the ⋯ menu puts it back to counting.</p>
         ))}
         {mismatches > 0 && <p className="craft-sheet-hint">{mismatches} {mismatches === 1 ? word : `${word}s`} on a piece numbered by the pattern {mismatches === 1 ? "doesn't" : "don't"} match; those labels are left alone.</p>}
         <ErrorLine text={state.error} />
@@ -778,11 +783,11 @@ export function PartsSheet({ open, onClose, view, send, onChangeTotal, estimate 
     onClose();
   }
   return (
-    <Sheet open={open} onClose={onClose} title="Parts">
+    <ClaySheet open={open} onClose={onClose} title="Parts">
       <PartsList view={view} busy={state.busy} onPick={pick} onChangeTotal={onChangeTotal} estimate={estimate} />
       <ErrorLine text={state.error} />
       <div className="craft-sheet-actions craft-sheet-actions-one"><Button type="button" variant="secondary" size="lg" onClick={onClose}>Close</Button></div>
-    </Sheet>
+    </ClaySheet>
   );
 }
 /**
@@ -825,7 +830,7 @@ export function CheckFirstSheet({ view, onClose, onYes, onNotYet, onAnyway }: { 
   }
   const words = checkFirstWords(view);
   return (
-    <Sheet open title="Not done yet" onClose={onClose}>
+    <ClaySheet open title="Not done yet" onClose={onClose}>
       <form onSubmit={yes}>
         <ul className="craft-check-list">{checks.map((check) => <li key={check.id}><small>{checkBeforeText(check)}</small><p>{check.text}</p></li>)}</ul>
         <p className="craft-check-q">{words.question}</p>
@@ -840,7 +845,7 @@ export function CheckFirstSheet({ view, onClose, onYes, onNotYet, onAnyway }: { 
           <div className="craft-anyway"><Button type="button" variant="ghost" size="sm" onClick={onAnyway} disabled={state.busy}>{words.anyway}</Button><small>{words.after}</small></div>
         </div>
       </form>
-    </Sheet>
+    </ClaySheet>
   );
 }
 
@@ -1081,6 +1086,7 @@ export function ConvertSheet({ send, onClose, onConverted, initialPlan }: {
   const offered = sections.filter((section) => section.offered);
   const chosen = offered.filter((section) => picked[section.key]);
   const parts = new Set(sections.map((section) => section.part_id)).size;
+  const word = sections.length && sections.every((section) => section.row_word === "round") ? "round" : "row";
   async function commit(event: FormEvent) {
     event.preventDefault();
     if (!chosen.length) return;
@@ -1099,7 +1105,7 @@ export function ConvertSheet({ send, onClose, onConverted, initialPlan }: {
   return (
     <Sheet open title="Convert this project" onClose={onClose}>
       <form onSubmit={commit} className="craft-convert">
-        <p className="craft-sheet-sub">A stretch of the same round up to a measuring step can become “knit until it measures”: the counter shows repeats completed, and you tap Mark reached when it measures. Nothing you knitted changes.</p>
+        <p className="craft-sheet-sub">A stretch of the same round up to a measuring step can become “knit until it measures”: the counter shows repeats completed, and you tap Mark reached when it measures. Nothing you knitted changes, and Switch back in the ⋯ menu lists the {word}s again.</p>
         {state.notice && <p className="craft-clay-refusal" role="status">{state.notice}</p>}
         {plan && !offered.length && <p className="craft-clay-note">Nothing here can be converted: no stretch runs up to a measuring step.</p>}
         {sections.map((section) => {
@@ -1109,7 +1115,7 @@ export function ConvertSheet({ send, onClose, onConverted, initialPlan }: {
           const canLater = section.offered && section.first_row !== null && section.last_row !== null && section.first_row < section.last_row;
           return (
             <fieldset key={section.key} className="craft-relabel-sec craft-convert-sec">
-              <legend>{parts > 1 ? `${section.part_name} · ` : ""}{section.name}</legend>
+              <legend>{parts > 1 ? withPiece(section.part_name, section.name) : section.name}</legend>
               {section.offered ? (
                 <>
                   <label data-on={on || undefined}>

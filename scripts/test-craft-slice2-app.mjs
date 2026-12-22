@@ -257,7 +257,7 @@ await test("S2B 9 the big button has one line: no 'round 20 → 21' under it, an
   const html = render(buildCraftView(project([mitten1(HAND(20)), mitten2()])));
   const button = html.match(/<button type="button" class="ck-primary"[\s\S]*?<\/button>/)?.[0] ?? assert.fail("no big button");
   assert.doesNotMatch(button, /<small|→/);
-  const all = ["CraftScreen", "CraftCounter", "CraftChrome", "CraftDetails", "CraftSheets", "CraftScreenMenu", "CraftPace", "CraftPage"].map((name) => src(`src/components/craft/${name}.tsx`));
+  const all = ["CraftScreen", "CraftCounter", "CraftChrome", "CraftDetails", "CraftSheets", "CraftScreenMenu", "CraftPace", "CraftPacePage", "CraftBreakTime", "CraftPage"].map((name) => src(`src/components/craft/${name}.tsx`));
   assert.ok(all.every((text) => text.length > 0), "every file of the screen is read");
   const code = all.join("\n") + src("src/lib/craft/quiet-timer.ts");
   assert.doesNotMatch(code, /["'`/]timer["'`]\s*,\s*\{/, "no send(\"timer\", …)");
@@ -269,7 +269,7 @@ await test("S2B 9 the big button has one line: no 'round 20 → 21' under it, an
 await test("S2B 10 the ⋯ menu in the brief's order, then slice 1's lines, Reset and Remove", () => {
   const view = buildCraftView(project([mitten1(HAND(20)), mitten2()]));
   const lines = menuLines(render({ ...view, conversions_open: 1, can_remove: true, ravelry: { available: true, connected: true, links: [], yarns: [] } }));
-  assert.deepEqual(lines, ["Fix count…", "Ripped back…", "Undo last change…", "Undo rounds…", "Adjust time…", "Add a note…", "Yarn & tools", "Ravelry…", "Keep screen awake", "Projects", "Parts…", "Open project page",
+  assert.deepEqual(lines, ["Fix count…", "Ripped back…", "Undo last change…", "Undo rounds…", "Adjust time…", "Timer break time…", "Add a note…", "Yarn & tools", "Ravelry…", "Keep screen awake", "Projects", "Parts…", "Open project page",
     "Convert this project…", "Switch back to listed rounds…", "Check round labels…", "Reset craft screen…", "Remove from craft screen"]);
   assert.equal(menuLines(render(view)).includes("Ravelry…"), false, "no Ravelry line without Ravelry");
 });
@@ -350,7 +350,7 @@ await test("S2B 15 quiet timer: coming back to the page sends an unanswered tap 
   const s = src("src/components/craft/CraftScreen.tsx");
   assert.match(s, /quiet\.pause\(part\?\.id \?\? null, timer\.version\)/);
   assert.match(s, /setTimeout\(\(\) => \{[^}]*void settle\(\);\n    \}, 0\)/, "settles on load");
-  assert.match(s, /visibilityState === "visible"\) \{ void settle\(\); start\(\); \}/, "and when it is visible again");
+  assert.match(s, /visibilityState === "visible"\) \{ void settle\(\); start\(\); setLooks/, "and when it is visible again");
 });
 
 // ── Undo last change ─────────────────────────────────────────────────────────
@@ -452,7 +452,7 @@ await test("S2B 23 what a toast says when a section ends: where the knitting goe
 
 // ══ Part C: the right pane, Pace and the task panel ══════════════════════════
 const PV = await soft("../src/lib/craft/pattern-view.ts"), Craft = await import("../src/lib/craft.ts");
-const Details = await soft("../src/components/craft/CraftDetails.tsx"), Tools = await soft("../src/components/craft/CraftYarnTools.tsx"), Sheets = await import("../src/components/craft/CraftSheets.tsx");
+const PacePage = await soft("../src/components/craft/CraftPacePage.tsx"), Tools = await soft("../src/components/craft/CraftYarnTools.tsx"), Sheets = await import("../src/components/craft/CraftSheets.tsx");
 const TaskCraft = await soft("../src/components/tasks/panel/TaskCraft.tsx"), { ChecklistSection } = await import("../src/components/tasks/ChecklistSection.tsx");
 const html = (component, props) => { assert.equal(typeof component, "function", "the component exists"); return renderToStaticMarkup(createElement(component, props)); };
 const words = (markup) => markup.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
@@ -557,20 +557,23 @@ await test("S2C 7 Yarn & tools: yarn, needles, row gauge, pattern and Ravelry ea
 
 const sat = (id, minutes, detail = null) => [{ id, session_date: "2026-12-18", created_at: "2026-12-18T21:00:00Z", minutes, note: null, exclude_from_stats: false }, detail && { session_id: id, part_id: "m1", ...detail }];
 const cutView = (minutes, cut, added_back = []) => { const [session, detail] = sat("s1", minutes, { ended_by: "break", cut_minutes: cut }); return buildCraftView(project([mitten1(HAND(20))], { sessions: [session], sitting_details: [detail], added_back })); };
-const cutLine = (view, props = {}) => { const m = html(Details.CraftPaceView, { view, estimate: null, projectId: "project", reload: "k", onOpenPace() {}, onLog() {}, onAddBack() {}, onUndoAddBack() {}, ...props }).match(/<p class="ck-cut">([\s\S]*?)<\/p>/)?.[1] ?? null; return m; };
+/** The Pace page with one project's details, as the screen draws it. */
+const pacePage = (view, props = {}) => html(PacePage.CraftPacePage, { openId: "project", pace: { reply: null, old: true, failed: false }, places: [], shown: { id: "project", view, failed: false }, runningId: null, change: { busy: null, failed: null, retry() {}, onAnyway() {}, onLink() {} }, unsaved: "", locked: false, busy: null, breakTime: null,
+  on: { show() {}, resume() {}, again() {}, log() {}, addBack() {}, undoAddBack() {}, adjust() {}, remove() {} }, ...props });
+const cutLine = (view, props = {}) => { const m = pacePage(view, props).match(/<p class="ck-cut">([\s\S]*?)<\/p>/)?.[1] ?? null; return m; };
 await test("S2C 8 Pace: 'Ended by the timer · Add back 3 h 40 min'; once added, '… added back · Undo' while its minutes stand; never over 24 hours; nothing on other sittings; off while offline", () => {
   const offer = cutLine(cutView(60, 220));
-  // Craft time: every sitting's line ends with Adjust time.
-  assert.equal(words(offer), "Ended by the timer Add back 3 h 40 min Adjust time");
+  // Every sitting's line ends with Adjust time and Delete.
+  assert.equal(words(offer), "Ended by the timer Add back 3 h 40 min Adjust time Delete");
   assert.match(offer, /<button type="button">Add back 3 h 40 min<\/button>/);
   assert.match(cutLine(cutView(60, 220), { locked: true }), /<button type="button" disabled="">Add back/);
   const added = cutLine(cutView(280, 220, [{ change_id: "c1", session_id: "s1", minutes_after: 280 }]));
-  assert.equal(words(added), "Ended by the timer 3 h 40 min added back Undo Adjust time");
+  assert.equal(words(added), "Ended by the timer · 3 h 40 min added back Undo Adjust time Delete");
   assert.doesNotMatch(cutLine(cutView(300, 220, [{ change_id: "c1", session_id: "s1", minutes_after: 280 }])), />Undo</, "edited since: the server would refuse this Undo");
-  assert.equal(words(cutLine(cutView(900, 600))), "Ended by the timer 10 h can't be added back: the sitting would be over 24 hours Adjust time");
+  assert.equal(words(cutLine(cutView(900, 600))), "Ended by the timer · 10 h can't be added back: the sitting would be over 24 hours Adjust time Delete");
   assert.equal(cutLine(cutView(840, 600)) === null, false); assert.match(cutLine(cutView(840, 600)), /Add back 10 h/, "24 hours exactly is allowed");
   const [session, detail] = sat("s1", 60, { ended_by: "pause", cut_minutes: null });
-  assert.equal(words(cutLine(buildCraftView(project([mitten1(HAND(20))], { sessions: [session], sitting_details: [detail] })))), "Adjust time");
+  assert.equal(words(cutLine(buildCraftView(project([mitten1(HAND(20))], { sessions: [session], sitting_details: [detail] })))), "Adjust time Delete");
   const screen = src("src/components/craft/CraftScreen.tsx");
   assert.match(screen, /act\(label, "add-back", \{ action: "add", session_id: sitting\.id \}/);
   assert.match(screen, /act\(label, "add-back", \{ action: "undo", change_id: changeId \}/);
@@ -605,12 +608,17 @@ await test("S2C 10 the task panel: 'Winter mittens · Hand · Repeats completed 
   assert.match(line, /<p>Winter mittens · Hand · Repeats completed 20<\/p><a[^>]*href="\/craft\/project"[^>]*>Resume knitting<\/a>/);
   for (const state of [ready({ resume: null, measure_step_ids: [] }), { status: "loading" }, { status: "failed" }]) assert.equal(html(TaskCraft.TaskCraftLine, { state }), "");
   const items = [{ id: "a", text: "Rnd 1 · knit", is_done: true, sort_order: 1 }, { id: "b", text: "Check: hand 3 in above the thumb gap?", is_done: false, sort_order: 2 }, { id: "c", text: "Weave in ends", is_done: false, sort_order: 3 }];
-  const list = (state) => html(ChecklistSection, { checklist: items, onToggle() {}, onAdd() {}, onUpdate() {}, onDelete() {}, craftStep: (item) => TaskCraft.craftStepState(state, item) }).match(/<li[\s\S]*?<\/li>/g);
+  const list = (state) => html(ChecklistSection, { checklist: items, onToggle() {}, onAdd() {}, onUpdate() {}, onDelete() {}, onCraftRetry() {}, craftStep: (item) => TaskCraft.craftStepState(state, item) }).match(/<li[\s\S]*?<\/li>/g);
   const open = list(ready({ resume, measure_step_ids: ["b"] }));
   assert.deepEqual(open.map((li) => /type="checkbox"/.test(li)), [true, false, true]);
   assert.match(words(open[1]), /Check: hand 3 in above the thumb gap\? Mark reached on the counter/);
   assert.match(list({ status: "loading" })[1], /type="checkbox"[^>]*disabled=""/, "while it loads the box can't be tapped");
-  assert.deepEqual([list({ status: "loading" })[2], list({ status: "failed" })[1]].map((li) => /disabled=""/.test(li)), [false, false]);
+  assert.equal(/disabled=""/.test(list({ status: "loading" })[2]), false);
+  // Slice 3 (Fable's finding 3): a failed read can't tell, so the step isn't ticked here; it says why and offers Try again. Other lines are free.
+  const failed = list({ status: "failed" });
+  assert.deepEqual(failed.map((li) => /disabled=""/.test(li)), [false, true, false]);
+  assert.match(words(failed[1]), /The counter didn't load, so this can't be ticked here yet\. Try again/);
+  assert.match(src("src/components/tasks/panel/TaskPanelBody.tsx"), /onCraftRetry=\{reloadCraft\}/);
   assert.match(src("src/components/tasks/panel/TaskPanelBody.tsx"), /<TaskCraftLine state=\{craft\} \/>/);
 });
 

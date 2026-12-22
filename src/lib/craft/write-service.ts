@@ -893,7 +893,17 @@ export async function writeAddBack(client: Client, userId: string, projectId: st
   throw new CraftWriteError(409, `${words[String(result.reason)] ?? "Not saved."} Nothing was changed.`, String(result.reason ?? "refused"), { result });
 }
 
-/** POST /api/craft/[id]/break. `minutes`: the project's break time (0 = only when I pause; no settings screen until slice 3). */
+/** GET /api/craft/[id]/break?part_id=&row=: the break time the timer would use on that round now (a slow one gets longer). Reads only. */
+export async function readBreak(client: Client, userId: string, projectId: string, query: URLSearchParams) {
+  const partId = query.get("part_id") ?? "", row = int(Number(query.get("row")), "row", 1, 100000);
+  await craftProjectIn(client, userId, projectId);
+  const part = await client.from("craft_parts").select("id").eq("user_id", userId).eq("project_id", projectId).eq("id", partId).single();
+  if (part.error) throw part.error;
+  const { data, error } = await client.rpc("craft_break_minutes", { p_user_id: userId, p_project_id: projectId, p_part_id: partId, p_row: row });
+  if (error) rpcFailure(error);
+  return { minutes_now: data as number };
+}
+/** POST /api/craft/[id]/break. `minutes`: the project's break time (0 = only when I pause). */
 export async function writeBreak(client: Client, userId: string, projectId: string, raw: unknown) {
   const body = record(raw);
   onlyKeys(body, ["minutes"]);

@@ -95,6 +95,15 @@ export function patternModel(view: CraftView): PatternModel | null {
     sections.push({ ...listed(`rows-${group.from}`, group.name, part.finished || group.to < part.current_row ? "done" : now ? "now" : "later", partWord, rowsIn(group.from, group.to)), at: group.from });
   }
   sections.sort((a, b) => a.at - b.at);
+  // A measured Hand and the listed rounds before it carry one name: the listed ones say which rounds they are.
+  const names = sections.map((section) => section.name);
+  const word = partWord;
+  for (const group of loose) {
+    const twin = sections.find((section) => section.key === `rows-${group.from}`)!;
+    if (names.filter((name) => name === twin.name).length < 2) continue;
+    const from = view.row_numbers[group.from]?.n ?? group.from, to = view.row_numbers[group.to]?.n ?? group.to;
+    twin.name = `${twin.name} · ${Word(word)}${from === to ? ` ${from}` : `s ${from}–${to}`}`;
+  }
   const at = sections.findIndex((section) => section.state === "now");
   return { title: part.name, place: part.finished ? "Finished" : at >= 0 ? `Section ${at + 1} of ${sections.length}` : null, sections: sections.map(({ key, name, state, text, small, rows }) => ({ key, name, state, text, small, rows })) };
 }

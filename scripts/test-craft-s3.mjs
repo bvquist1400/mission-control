@@ -283,7 +283,7 @@ await test("Screen: Recent sittings say \"part of row 63\" and a ripped-back sit
   assert.match(html, /Blanket: row 61 · Blanket: row 62 · Blanket: part of row 63/);
   assert.match(html, /Blanket: part of row 61</);
   assert.match(html, /Left out of speed: ripped back rows 55–56/);
-  assert.match(html, /<h2>Recent sittings<\/h2>[\s\S]*<section class="craft-frogs"><h3>Ripped back<\/h3><ol aria-label="Ripped back history">[\s\S]*Blanket · Tree 2 rows 3–4[\s\S]*twisted stitches[\s\S]*1 sitting left out of speed/);
+  assert.match(html, /<h3 id="pg-sittings">Recent sittings<\/h3>[\s\S]*<section class="craft-frogs pg-sub"><h3>Ripped back<\/h3><ol aria-label="Ripped back history">[\s\S]*Blanket · Tree 2 rows 3–4[\s\S]*twisted stitches[\s\S]*1 sitting left out of speed/);
   assert.ok(menuLines(renderToStaticMarkup(createElement(CraftScreen, { view: buildCraftView(blanketWithSittings()) }))).includes("Ripped back…"));
   assert.doesNotMatch(html, /Claude|Anthropic|OpenAI|ChatGPT/);
 });
@@ -311,7 +311,7 @@ await test("Undo sheet: Wrong count and Ripped back are two clearly named choice
   // FR1 (Fable f): one plain line, in the sticky foot right above Rip back (in view at 360 and 700), says rip-backs stay out of speed.
   assert.match(html, /<div class="craft-sheet-foot"><p class="craft-sheet-hint craft-rip-after">Fix count puts the rows back; the sittings stay left out of speed\.<\/p>[\s\S]*>Rip back<\/button>/);
   assert.doesNotMatch(html, /There is no un-rip/);
-  assert.match(html, /Unticks Tree 2 rows 9–10 and takes the part of Tree 2 row 11 out of its sitting\. 2 sittings left out of speed\. Tree 2 · Row 9 next\./);
+  assert.match(html, /Unticks Tree 2 rows 9–10\. Tree 2 row 11, only partly done, comes out of its sitting\. 2 sittings left out of speed\. Tree 2 · Row 9 next\./);
   // The default is the last row only; that sitting (rows 61–62) is then only partly ripped.
   const one = renderToStaticMarkup(createElement(UndoRowsSheet, { open: true, onClose: () => {}, view, part: view.active_part, send, initialMode: "rip" }));
   assert.match(one, /<span>Nov 12 · 48 min<\/span><small>keeps Tree 2 row 9<\/small>/);

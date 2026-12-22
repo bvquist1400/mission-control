@@ -2,16 +2,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CraftProjectOption, CraftView } from "@/lib/craft";
 import { CraftScreenMenu, type CraftMenuAction } from "@/components/craft/CraftScreenMenu";
-import { CraftHeader, LastChangeDialog, MatchDialog, ProjectsDialog, type CraftMode } from "@/components/craft/CraftChrome";
+import { CraftDialog, CraftHeader, LastChangeDialog, MatchDialog, ProjectsDialog, type CraftMode } from "@/components/craft/CraftChrome";
 import { CraftCounter, type Notice } from "@/components/craft/CraftCounter";
-import { CraftDetails, CraftPaceView, tabButtonId, type DetailsTab } from "@/components/craft/CraftDetails";
+import { CraftDetails, tabButtonId, type DetailsTab } from "@/components/craft/CraftDetails";
 import {
   AddRowsSheet, BandCloseSheet, ChangeTotalSheet, CheckFirstSheet, ConvertSheet, CounterUndoSheet, FixCountSheet, LogSittingSheet, MarkReachedSheet, NoteSheet, PartsSheet,
   RaiseUndoSheet, ReachConfirmSheet, RelabelSheet, SwitchBackSheet, UndoRowsSheet, type BandCheck, type Send, type SendReply,
 } from "@/components/craft/CraftSheets";
 import { AdjustTimeSheet } from "@/components/craft/CraftAdjustTime";
 import { useWakeLock } from "@/components/craft/useWakeLock";
-import { CraftPaceSheet, useCraftPace } from "@/components/craft/CraftPace";
+import { useAllPace, useCraftPace } from "@/components/craft/CraftPace";
+import { CraftPacePage, type Sitting } from "@/components/craft/CraftPacePage";
+import { BreakTime } from "@/components/craft/CraftBreakTime";
 import {
   VIEW_REFRESH_MS, checkBatches, clockOffsetMs, frogReason, minutesText, newIdempotencyKey, savedSittingText, sittingRowsAddedText, timerElapsedAt, writeFailureText, type RowWord,
 } from "@/lib/craft/actions";
@@ -28,19 +30,21 @@ import { undoKey, type LastChange, type UndoRequest } from "@/lib/craft/last-cha
 import { createQuietTimer, type QuietOutcome } from "@/lib/craft/quiet-timer";
 import { savedElsewhereText, switchUnsavedText, takeNote, type QuietSaved } from "@/lib/craft/project-switch";
 import { adjustOutcome, adjustTargetOf, adjustedMinutes, sittingAdjustBody, timerAdjustBody, type AdjustOutcome, type AdjustReply, type AdjustTarget } from "@/lib/craft/adjust-time";
+import { breakLabel, craftBreak } from "@/lib/craft/break-time";
 import { todayLine } from "@/lib/craft/today-line";
 import { useProjectSwitch } from "@/components/craft/useProjectSwitch";
 import "./craft.css";
 import "./craft-clay.css";
 import "./craft-counter.css";
+import "./craft-pace.css";
 
 type Screen = CraftView & { projects?: CraftProjectOption[]; ravelry?: RavelryState | null };
-type SheetName = "log" | "undo" | "fix" | "total" | "note" | "parts" | "check-first" | "pace" | "add-rows" | "reach" | "undo-reached" | "undo-relabel" | "undo-numbers" | "relabel"
+type SheetName = "log" | "undo" | "fix" | "total" | "note" | "parts" | "check-first" | "break" | "add-rows" | "reach" | "undo-reached" | "undo-relabel" | "undo-numbers" | "relabel"
   | "convert" | "switch-back" | "undo-switch" | "undo-raise" | "projects" | "match" | "last-change";
 type Position = { section_key: string; done: number };
 /** A write that never got an answer: the same body (the same one-time key) again, while the place it was made from still stands. */
 interface Unsent { retry: () => void; position: Position | null }
-interface Attempt { onOk?: (reply: SendReply) => void; onNotOk?: (reply: SendReply) => boolean; method?: "POST" | "DELETE" }
+interface Attempt { /** The project it is for: this screen's, or the one whose details Pace shows. */ target?: string; onOk?: (reply: SendReply) => void; onNotOk?: (reply: SendReply) => boolean; method?: "POST" | "DELETE" }
 /** What the last quiet pause or start rounded off the clock, for as long as today's saved minutes stay what they were. */
 interface Carry { date: string; minutes: number; seconds: number }
 
@@ -88,6 +92,11 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   const [totalPartId, setTotalPartId] = useState<string | null>(null);
   // Craft estimates FR1 (P2-5): every saved write that can change the estimate re-reads it at once; notes and Match can't.
   const [writes, setWrites] = useState(0);
+  // Pace: the project whose details show (this screen's until a card's Details), and that project's own view when it is another.
+  const [paceId, setPaceId] = useState(initial.project.id);
+  const [other, setOther] = useState<{ view: Screen | null; failed: boolean }>({ view: null, failed: false });
+  // Pace is read again when the page comes back into view, or by Try again.
+  const [looks, setLooks] = useState(0);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const projectId = view.project.id;
 
@@ -104,7 +113,12 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
 
   // ── Reading and writing ────────────────────────────────────────────────────
   const accept = useCallback((next: Screen | undefined | null) => {
-    if (!next || next.project?.id !== projectId) return;
+    if (!next) return;
+    if (next.project?.id !== projectId) {
+      // A write for the project Pace shows; any other project's reply is for no one here.
+      setOther((now) => (now.view?.project.id === next.project?.id && Date.parse(next.server_now) >= Date.parse(now.view.server_now) ? { view: next, failed: false } : now));
+      return;
+    }
     // A read that left before a write but came back after it is older than what is on the screen: it is dropped.
     setView((now) => (Date.parse(next.server_now) < Date.parse(now.server_now) ? now
       : { ...next, projects: next.projects ?? now.projects, ravelry: next.ravelry !== undefined ? next.ravelry : now.ravelry }));
@@ -130,7 +144,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     setOffline(false);
     const json = await res.json().catch(() => null) as Record<string, unknown> | null;
     if (json && typeof json === "object" && "view" in json) accept(json.view as Screen);
-    const saved = kind === "quiet-timer" ? Boolean((json?.result as { saved?: unknown } | undefined)?.saved) : kind !== "notes" && kind !== "match";
+    const saved = kind === "quiet-timer" ? Boolean((json?.result as { saved?: unknown } | undefined)?.saved) : kind !== "notes" && kind !== "match" && kind !== "break";
     if (res.ok && saved) setWrites((n) => n + 1);
     return { ok: res.ok, status: res.status, body: json, error: res.ok ? null : writeFailureText(res.status, json as { error?: string } | null) };
   }, [accept]);
@@ -140,10 +154,10 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
    * A write from the screen itself (not a sheet). No answer: the same body, with the same one-time key, can be sent
    * again. A 409 or 400 means nothing was saved and the screen now shows the server's state: its words, and no retry.
    */
-  const act = useCallback((label: string, kind: Parameters<Send>[0], body: Record<string, unknown>, { onOk, onNotOk, method = "POST" }: Attempt = {}): Promise<SendReply> => {
+  const act = useCallback((label: string, kind: Parameters<Send>[0], body: Record<string, unknown>, { target, onOk, onNotOk, method = "POST" }: Attempt = {}): Promise<SendReply> => {
     const attempt = async (): Promise<SendReply> => {
       setBusy(label); hush(); setUnsent(null);
-      const reply = await send(kind, body, method);
+      const reply = await sendTo(target ?? projectId, kind, body, method);
       setBusy(null);
       if (reply.ok) { onOk?.(reply); return reply; }
       if (onNotOk?.(reply)) return reply;
@@ -152,7 +166,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
       return reply;
     };
     return attempt();
-  }, [send, hush, fail]);
+  }, [sendTo, projectId, hush, fail]);
 
   // ── The quiet timer ────────────────────────────────────────────────────────
   const quiet = useMemo(() => createQuietTimer(async (body, to) => {
@@ -196,7 +210,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     let interval: ReturnType<typeof setInterval> | null = null;
     const start = () => { if (!interval) interval = setInterval(() => { void refresh(); }, VIEW_REFRESH_MS); };
     const stop = () => { if (interval) { clearInterval(interval); interval = null; } };
-    const onVisibility = () => { if (document.visibilityState === "visible") { void settle(); start(); } else stop(); };
+    const onVisibility = () => { if (document.visibilityState === "visible") { void settle(); start(); setLooks((n) => n + 1); } else stop(); };
     const onOnline = () => { void settle(); };
     const onOffline = () => setOffline(true);
     if (document.visibilityState === "visible") start();
@@ -300,7 +314,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   }, []);
   function showMode(next: CraftMode) {
     if (next === mode) return;
-    setMode(next); setReading(false); hush();
+    setPaceId(projectId); setMode(next); setReading(false); hush();
     window.history.pushState(null, "", next === "pace" ? `${window.location.pathname}?view=pace` : window.location.pathname);
   }
   const patternPane = useRef<HTMLElement | null>(null);
@@ -323,8 +337,6 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   // ── Words and facts the sheets share ───────────────────────────────────────
   const model = counterModel(view);
   const word: RowWord = model.word;
-  /** A part's row numbers by row: the active part's are the view's own, the others come with it. */
-  const namesOfPart = (partId: string) => (partId === part?.id ? view.row_numbers : view.row_numbers_by_part[partId]);
   // 083's Mark reached (a listed stretch) or 084's (a measured section): the newest one not undone.
   const reachedUndo = [view.counter_undo?.reached, view.counter_undo?.mark_reached].filter((change): change is NonNullable<typeof change> => Boolean(change))
     .sort((a, b) => b.created_at.localeCompare(a.created_at))[0] ?? null;
@@ -342,8 +354,32 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   // read that failed it is empty, never an older number.
   const dayLine = behind ? null : todayLine(estimate, view.today.date);
   const dayPlace = dayLine !== null || Boolean(view.project.target_date && view.parts.some((entry) => entry.row_count > 0));
-  const noRowSittings = estimate?.sittings_without_rows ?? [];
-  const addRows = part && noRowSittings.length > 0 ? () => setSheet("add-rows") : undefined;
+
+  // ── Pace ───────────────────────────────────────────────────────────────────
+  // Every project's numbers, read again after every saved write, a change another screen made, and once the connection is back.
+  const inPace = mode === "pace", away = inPace && paceId !== projectId;
+  const pace = useAllPace(inPace, `${paceKey}|${looks}|${offline ? "offline" : ""}`);
+  // Another project's details need its own view (its sittings, its pieces); its writes go to it, never to this one.
+  useEffect(() => {
+    if (!away) return;
+    let live = true;
+    fetch(`/api/craft/${paceId}`, { cache: "no-store" }).then((res) => (res.ok ? res.json() : null)).catch(() => null)
+      .then((next: Screen | null) => { if (live) setOther((now) => (next ? { view: next, failed: false } : { ...now, failed: true })); });
+    return () => { live = false; };
+  }, [away, paceId, writes, looks, offline]);
+  const otherView = other.view?.project.id === paceId ? other.view : null;
+  /** The view behind Pace's details and the sheets they open. */
+  const shown = away ? otherView : view, shownPart = shown?.active_part ?? null;
+  const sendShown: Send = useCallback((kind, body, method) => sendTo(away ? paceId : projectId, kind, body, method), [sendTo, away, paceId, projectId]);
+  const shownEstimate = inPace ? pace.reply?.projects.find((project) => project.project_id === paceId)?.estimate ?? null : estimate;
+  const noRowSittings = shownEstimate?.sittings_without_rows ?? [];
+  const addRows = shownPart && noRowSittings.length > 0 ? () => setSheet("add-rows") : undefined;
+  function setBreak(minutes: number) {
+    const target = shown?.project.id;
+    if (!target) return;
+    void act("break", "break", { minutes }, { target, onOk: () => { say(minutes === 0 ? "The timer stops only when you pause" : `Break time: ${minutes} minutes`); if (away) setLooks((n) => n + 1); else void refresh(); } });
+  }
+  const breakTime = shown && <BreakTime projectId={shown.project.id} craft={shown.craft} minutes={shown.break_minutes} partId={shownPart?.id ?? null} row={shownPart?.current_row ?? null} locked={busy !== null || offline} onSet={setBreak} />;
   const ravelryLink = linkForPart(view.ravelry, part?.id ?? null);
 
   // ── Counting ───────────────────────────────────────────────────────────────
@@ -412,24 +448,41 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   }
 
   // ── Add back (rule 6) ──────────────────────────────────────────────────────
-  type Sitting = Screen["recent_sittings"][number];
   /** Already so on the server (a retry of a tap that did land, or another screen's): the fresh view shows it, no alarm. */
   const alreadySo = (reason: string, words: string) => ({ onNotOk: (reply: SendReply) => {
     if (reply.status !== 409) return false;
-    void refresh();
+    void refresh(); setLooks((n) => n + 1);
     if (reply.body?.reason !== reason) return false;
     say(words); return true;
   } });
   function addBack(sitting: Sitting) {
     if (!sitting.cut) return;
     const time = minutesText(sitting.cut.minutes), label = `add-back-${sitting.id}`;
-    void act(label, "add-back", { action: "add", session_id: sitting.id }, { ...alreadySo("already_added", `${time} added back`), onOk: (reply) => {
+    void act(label, "add-back", { action: "add", session_id: sitting.id }, { target: paceId, ...alreadySo("already_added", `${time} added back`), onOk: (reply) => {
       const changeId = (reply.body?.result as { change_id?: string } | undefined)?.change_id;
       say(`${time} added back`, changeId ? { button: { label: "Undo", onClick: () => undoAddBack(label, changeId, time) } } : {});
     } });
   }
   function undoAddBack(label: string, changeId: string, time: string) {
-    void act(label, "add-back", { action: "undo", change_id: changeId }, { ...alreadySo("already_undone", `${time} taken off again`), onOk: () => say(`${time} taken off again`) });
+    void act(label, "add-back", { action: "undo", change_id: changeId }, { target: paceId, ...alreadySo("already_undone", `${time} taken off again`), onOk: () => say(`${time} taken off again`) });
+  }
+
+  // ── Delete a sitting ───────────────────────────────────────────────────────
+  /** DELETE /api/work-sessions/[id]: its time goes, its rounds stay ticked. Sent again after no answer, "not found" means it went. */
+  async function removeSitting(sitting: Sitting) {
+    setBusy(`delete-${sitting.id}`); hush(); setUnsent(null);
+    let status: number | null = null, body: { error?: string } | null = null;
+    try {
+      const res = await fetch(`/api/work-sessions/${sitting.id}`, { method: "DELETE" });
+      status = res.status; body = await res.json().catch(() => null);
+      setOffline(false);
+    } catch { setOffline(true); }
+    setBusy(null);
+    if (status === null) { setUnsent({ retry: () => { void removeSitting(sitting); }, position: null }); return; }
+    if (status !== 200 && status !== 404) { fail(writeFailureText(status, body)); return; }
+    setWrites((n) => n + 1);
+    void refresh();
+    say(`${minutesText(sitting.minutes)} deleted${sitting.rows.length ? `. Its ${sitting.rows[0].row_word}s stay ticked` : ""}`);
   }
 
   // ── The cue ────────────────────────────────────────────────────────────────
@@ -500,12 +553,12 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   // ── Ravelry, parts and the rest, as slice 1 has them ───────────────────────
   function onSittingSaved(reply: SendReply) {
     const result = reply.body?.result as Parameters<typeof savedSittingText>[0] | undefined;
-    if (!part || !result) return;
-    // Ravelry 1/4: the one-tap nudge. It only opens the Send sheet; nothing is sent without the sheet's own tap.
-    const fresh = (reply.body?.view as Screen | undefined) ?? view;
-    const link = fresh.ravelry?.available ? linkForPart(fresh.ravelry, fresh.active_part?.id ?? null) : null;
+    if (!shown || !shownPart || !result) return;
+    // Ravelry 1/4: the one-tap nudge. It only opens the Send sheet (this screen's project's); nothing is sent without the sheet's own tap.
+    const fresh = (reply.body?.view as Screen | undefined) ?? shown;
+    const link = !away && fresh.ravelry?.available ? linkForPart(fresh.ravelry, fresh.active_part?.id ?? null) : null;
     const pct = link ? percentFor(hereFor(fresh, link) ?? { percent: null }, "keep") : null;
-    say(savedSittingText(result, part.row_word === "round" ? "round" : "row", part.name, view.parts, view.row_numbers, namesOfPart),
+    say(savedSittingText(result, shownPart.row_word === "round" ? "round" : "row", shownPart.name, shown.parts, shown.row_numbers, (partId) => (partId === shownPart.id ? shown.row_numbers : shown.row_numbers_by_part[partId])),
       link && pct !== null ? { button: { label: `Send ${pct}% to Ravelry`, onClick: () => { hush(); setRavelrySheet("send"); } } } : {});
   }
   function onRavelrySent(result: SendResult) {
@@ -548,10 +601,11 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     { label: "Undo last change…", icon: "undo", note: view.last_change ? `${view.last_change.title} · ${view.last_change.text}` : null, disabled: !view.last_change, onSelect: () => setSheet("last-change") },
     ...(hasRows || (part && !part.finished) ? [{ label: `Undo ${word}s…`, icon: "undo" as const, onSelect: () => openUndo("undo") }] : []),
     ...(part || adjustTargetOf(view) ? [{ label: "Adjust time…", icon: "timer" as const, onSelect: openAdjust }] : []),
+    { label: "Timer break time…", icon: "timer", note: breakLabel(view.break_minutes ?? craftBreak(view.craft)), onSelect: () => setSheet("break") },
     { label: "Add a note…", icon: "pen", onSelect: () => setSheet("note") },
     { label: "Yarn & tools", icon: "needle", onSelect: () => showTab("gear", true) },
     ...(ravelryOpen ? [{ label: "Ravelry…", icon: "yarn" as const, onSelect: openRavelry }] : []),
-    { label: screenOn ? "Allow screen sleep" : "Keep screen awake", icon: "star", onSelect: toggleAwake },
+    { label: screenOn ? "Allow screen sleep" : "Keep screen awake", icon: "awake", onSelect: toggleAwake },
     { label: "Projects", icon: "stack", onSelect: () => setSheet("projects") },
     ...(view.parts.length ? [{ label: "Parts…", icon: "menu" as const, onSelect: () => setSheet("parts") }] : []),
     { label: "Open project page", icon: "book", href: `/projects/${view.project.id}` },
@@ -576,9 +630,11 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
       <CraftHeader mode={mode} onMode={showMode} onProjects={() => setSheet("projects")}
         menu={mode === "pace" ? null : <CraftScreenMenu projectId={view.project.id} projectName={view.project.name} canRemove={view.can_remove} partCount={view.parts.length} blockers={view.remove_blockers} actions={actions} setup={setup} />} />
       {mode === "pace" ? (
-        <CraftPaceView view={view} estimate={estimate} projectId={projectId} reload={paceKey} onOpenPace={() => setSheet("pace")} onAddRows={addRows} onLog={part ? () => setSheet("log") : null}
-          locked={busy !== null || offline} busy={busy} onAddBack={addBack} onAdjust={(sitting) => { hush(); setAdjusting({ kind: "sitting", sitting }); }}
-          onUndoAddBack={(sitting) => { if (sitting.cut?.change_id) undoAddBack(`add-back-${sitting.id}`, sitting.cut.change_id, minutesText(sitting.cut.minutes)); }} />
+        <CraftPacePage openId={projectId} pace={pace} places={view.projects ?? []} shown={{ id: paceId, view: shown, failed: away && other.failed && !otherView }} runningId={running ? projectId : elsewhere?.project_id ?? null}
+          change={change} unsaved={switchUnsavedText(runningName)} locked={busy !== null || offline} busy={busy} breakTime={breakTime}
+          on={{ show: (id) => { hush(); if (id !== paceId) { setOther({ view: null, failed: false }); setPaceId(id); } }, resume: () => showMode("counter"), again: () => { void refresh(); setLooks((n) => n + 1); }, log: shownPart ? () => setSheet("log") : null, addRows, addBack,
+            undoAddBack: (sitting) => { if (sitting.cut?.change_id) undoAddBack(`add-back-${sitting.id}`, sitting.cut.change_id, minutesText(sitting.cut.minutes)); },
+            adjust: (sitting) => { hush(); setAdjusting({ kind: "sitting", sitting }); }, remove: (sitting) => { void removeSitting(sitting); } }} />
       ) : (
         <div className="ck-panes">
           <CraftCounter model={model} view={view} offset={offset} carry={carrySeconds} busy={busy} offline={offline} hidden={reading} notice={notice} day={dayLine} dayPlace={dayPlace}
@@ -593,12 +649,12 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
       )}
       {mode === "pace" && <PaceNote offline={offline} retry={retry} notice={notice} onDismiss={() => { hush(); setUnsent(null); }} />}
 
-      {adjusting && <AdjustTimeSheet target={adjusting} serverNow={view.server_now} offset={offset} rows={view.row_states} today={view.today.date} word={word} onSave={saveAdjust}
+      {adjusting && <AdjustTimeSheet target={adjusting} serverNow={view.server_now} offset={offset} rows={(shown ?? view).row_states} today={view.today.date} word={shownPart?.row_word === "row" ? "row" : shownPart ? "round" : word} onSave={saveAdjust}
         onClose={(unsure) => { setAdjusting(null); if (unsure) void refresh(); }} />}
       {sheet === "projects" && <ProjectsDialog projects={view.projects ?? []} currentId={projectId} currentName={view.project.name} change={change} unsaved={switchUnsavedText(runningName)} onClose={() => { change.cancel(); close(); }} />}
       {sheet === "match" && offer && <MatchDialog offer={offer} onPick={match} onClose={close} />}
       {sheet === "last-change" && view.last_change && <LastChangeDialog change={view.last_change} partCount={view.parts.length} busy={busy !== null} onClose={close} onUndo={() => { const change = view.last_change!; close(); takeBack(change); }} />}
-      {part && sheet === "log" && <LogSittingSheet open onClose={close} view={view} part={part} send={send} onSaved={(reply) => { close(); onSittingSaved(reply); }} />}
+      {shown && shownPart && sheet === "log" && <LogSittingSheet open onClose={close} view={shown} part={shownPart} send={sendShown} onSaved={(reply) => { close(); onSittingSaved(reply); }} />}
       {part && sheet === "undo" && <UndoRowsSheet open onClose={close} view={view} part={part} send={send} initialTo={undoTo} initialMode={undoMode} onRipped={onRipped} />}
       {part && sheet === "fix" && <FixCountSheet open onClose={close} view={view} part={part} send={send} />}
       {totalPart && sheet === "total" && <ChangeTotalSheet key={totalPart.id} open onClose={close} view={view} part={totalPart} send={send}
@@ -610,8 +666,8 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
           if (changeId && (result?.added ?? 0) > 0) say(`${totalPart.name}: ${result?.added} ${result?.added === 1 ? w : `${w}s`} added`, { button: { label: "Undo…", onClick: () => undoBy({ via: "raise", change_id: changeId }, changeId, totalPart.name) } });
         }} />}
       {sheet === "parts" && <PartsSheet open onClose={close} view={view} send={send} onChangeTotal={openTotal} estimate={estimate} />}
-      {sheet === "pace" && estimate && <CraftPaceSheet estimate={estimate} projectId={projectId} onClose={close} reload={paceKey} onAddRows={addRows} />}
-      {part && sheet === "add-rows" && <AddRowsSheet open onClose={close} view={view} part={part} send={send} sittings={noRowSittings} sittingParts={estimate?.sitting_parts}
+      {sheet === "break" && <CraftDialog title="Timer break time" onClose={close}>{breakTime}</CraftDialog>}
+      {shown && shownPart && sheet === "add-rows" && <AddRowsSheet open onClose={close} view={shown} part={shownPart} send={sendShown} sittings={noRowSittings} sittingParts={shownEstimate?.sitting_parts}
         onSaved={(reply, target) => { close(); say(sittingRowsAddedText(target.word, (reply.body?.result ?? {}) as Parameters<typeof sittingRowsAddedText>[1], target.parts > 1 ? target.name : null)); }} />}
       {part && sheet === "reach" && reachPlan && <MarkReachedSheet plan={reachPlan} send={send} onClose={close} onReached={onReached} nextSection={view.next_segment?.name ?? null} />}
       {sheet === "undo-reached" && reachedUndo && <CounterUndoSheet kind={reachedUndo.kind} changes={[reachedUndo]} word={word} send={send} onClose={close}

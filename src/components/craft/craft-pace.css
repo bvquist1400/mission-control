@@ -1,0 +1,123 @@
+/*
+ * Craft slice 3: Pace, in Clay (mock-craft-v3-clay's `.pace`). Colours are the --clay-* light-dark() tokens only. The page
+ * scrolls as one; on the Duo each screen scrolls on its own, the gifts on the left and one project's details on the right.
+ */
+.ck-pace-in { max-width: 1180px; margin: 0 auto; padding: clamp(22px, 4vw, 48px) max(var(--ck-pad), env(safe-area-inset-right)) max(88px, env(safe-area-inset-bottom)) max(var(--ck-pad), env(safe-area-inset-left)); }
+.ck-pace :where(p, dd, li, h2, h3) { overflow-wrap: anywhere; }
+.ck-pace button:focus-visible, .ck-pace a:focus-visible, .pg-break input:focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
+.ck-pace button:disabled { opacity: .45; cursor: default; }
+.pg-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 20px; }
+.pg-head h1 { font: normal 44px/1.12 var(--ck-serif); letter-spacing: -.042em; }
+.pg-head p { color: var(--clay-soft); }
+.pg-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 26px; }
+.craft-inside .pg-title h2 { margin: 0; font-family: inherit; font-size: 17px; font-weight: 650; }
+.pg-wait, .pg-empty, .pg-stale, .pg-left-out { margin-top: 14px; color: var(--clay-soft); }
+.pg-stale button, .pg-link { min-height: 44px; padding: 0 6px; color: var(--clay-accent); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+
+/* ── The gift cards ── */
+.pg-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 16px; margin-top: 16px; padding: 0; list-style: none; }
+.pg-card, .pg-box { min-width: 0; padding: 24px; border: 1px solid var(--clay-rule); border-radius: 18px; background: var(--clay-base); }
+.pg-card { position: relative; display: flex; flex-direction: column; }
+.pg-card[data-shown] { border-color: var(--clay-accent); box-shadow: 0 0 0 1px var(--clay-accent); }
+.pg-card h3 { margin-top: 6px; font: normal 27px/1.18 var(--ck-serif); letter-spacing: -.035em; }
+.pg-today { margin-top: 6px; color: var(--clay-soft); }
+.pg-line { margin-top: 8px; color: var(--clay-soft); font-size: 14px; }
+.pg-bar { display: flex; gap: 2px; height: 8px; margin-top: 8px; overflow: hidden; border-radius: 6px; background: var(--clay-rule); }
+.pg-bar i { display: block; height: 100%; }
+.pg-card .pg-bar i { border-radius: 6px; }
+[data-tone] { --tone: var(--clay-accent); }
+[data-tone="1"] { --tone: var(--clay-leaf); }
+[data-tone="2"] { --tone: var(--clay-soft); }
+[data-tone="3"] { --tone: var(--clay-focus); }
+[data-tone="4"] { --tone: var(--clay-ink); }
+.pg-bar i, .pg-shares i { background: var(--tone, var(--clay-accent)); }
+.pg-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 14px; margin: 18px 0 6px; }
+.pg-stats dt { color: var(--clay-soft); font-size: 13px; }
+.pg-stats dd { margin-top: 2px; font-size: 18px; font-weight: 650; line-height: 1.3; }
+.pg-stats small { display: block; color: var(--clay-soft); font-size: 13px; font-weight: 400; }
+/* The whole card opens the details; Resume stays its own button above that. */
+.pg-more { min-height: 44px; margin-top: 2px; border-radius: 9px; color: var(--clay-soft); font-size: 14px; cursor: pointer; }
+.pg-more::after { content: ""; position: absolute; inset: 0; border-radius: 18px; }
+.pg-more:hover { color: var(--clay-accent); }
+.ck-pace .pg-more:focus-visible { outline: 0; }
+.pg-more:focus-visible::after { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
+.ck-pace .ck-outline { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 16px; border-radius: 10px; background: var(--clay-base); color: var(--clay-accent); font-size: 15px; font-weight: 600; cursor: pointer; }
+.ck-pace .ck-outline:hover { background: var(--clay-active); }
+.ck-pace .pg-resume { position: relative; z-index: 1; margin-top: auto; }
+.pg-line + .pg-resume { margin-top: auto; }
+.pg-card > .pg-line:last-of-type { margin-bottom: 14px; }
+.pg-unsaved { position: relative; z-index: 1; margin-bottom: 10px; padding: 10px 12px; border-radius: 10px; background: var(--clay-active); font-size: 14px; }
+.pg-unsaved button { min-height: 44px; margin-right: 16px; color: var(--clay-accent); text-decoration: underline; text-underline-offset: 3px; }
+
+/* ── The boxes under them ── */
+.pg-boxes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 16px; margin-top: 30px; }
+.pg-box h2 { font: normal 27px/1.18 var(--ck-serif); letter-spacing: -.035em; }
+.pg-box > p { margin-top: 8px; color: var(--clay-soft); }
+.pg-speeds, .pg-shares { margin-top: 12px; padding: 0; list-style: none; }
+.pg-speeds li { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; padding: 9px 0; border-bottom: 1px solid var(--clay-rule); }
+.pg-speeds li:last-child { border-bottom: 0; }
+.pg-speeds li > span:last-child { text-align: right; }
+.pg-speeds strong { font-weight: 650; white-space: nowrap; }
+.pg-speeds small { display: block; color: var(--clay-soft); font-size: 13px; }
+.pg-box .pg-total strong { color: var(--clay-ink); font: normal 34px/1.1 var(--ck-serif); }
+.pg-shares li { display: flex; align-items: center; gap: 9px; min-height: 28px; }
+.pg-shares i { flex: none; width: 10px; height: 10px; border-radius: 3px; }
+.pg-shares span { margin-left: auto; color: var(--clay-soft); white-space: nowrap; }
+
+/* ── One project's details ── */
+.pg-one { margin-top: 38px; padding-top: 12px; border-top: 1px solid var(--clay-rule); scroll-margin-top: 0; }
+.craft-inside .pg-one-title h2 { flex: 1 1 auto; margin: 0; font: normal 32px/1.16 var(--ck-serif); letter-spacing: -.04em; scroll-margin-top: 14px; }
+.pg-one-title h2:focus { outline: 0; }
+.pg-one-in { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 clamp(24px, 4vw, 48px); margin-top: 16px; }
+.pg-one-in > div { min-width: 0; }
+.pg-sub { margin-top: 26px; }
+.pg-one-in > :last-child > .pg-sub:first-child { margin-top: 0; }
+.craft-inside .pg-sub > h3 { margin-bottom: 8px; font-family: inherit; font-size: 17px; font-weight: 650; }
+/* The older pieces in Clay: one typeface, round corners, a lighter line. */
+.ck-pace :where(.cp-strip, .cp-tiles, .cp-chart) { border: 1px solid var(--clay-rule); border-radius: 12px; background: var(--clay-base); }
+.ck-pace .cp-strip { padding: 11px 14px 12px; }
+.ck-pace .cp-tiles { overflow: hidden; }
+/* Its words are drawn with it, so it stays near the size it was drawn for. */
+.ck-pace .cp-chart svg { max-width: 360px; margin-inline: auto; }
+.ck-pace :is(.cp-l1 em, .cp-l1 strong, .cp-cap, .cp-chip, .cp-num, .cp-sub, .cp-facts dt, .cp-ct span, .cp-chart text, .craft-eyebrow) { font-family: inherit; }
+.ck-pace :is(.cp-l1 em, .craft-eyebrow) { color: var(--clay-soft); font-size: 13px; letter-spacing: 0; text-transform: none; }
+.ck-pace :is(.cp-cap, .cp-sub, .cp-facts dt) { font-size: 13px; }
+.ck-pace .cp-num strong { font: normal 32px/1.1 var(--ck-serif); }
+.ck-pace .cp-meter { height: 6px; overflow: hidden; border: 0; border-radius: 6px; background: var(--clay-rule); }
+.ck-pace .cp-chip { padding: 2px 10px; border-radius: 20px; }
+.ck-pace :is(.cp-warn, .cp-note, .cp-fix) { border-radius: 0 10px 10px 0; }
+.pg-title + :is(.cp-warn, .cp-note) { margin-top: 12px; }
+.pg-one .craft-sittings li > div { font-family: inherit; font-size: 14px; }
+.pg-one .craft-sittings strong { font-weight: 650; }
+.pg-one .craft-sittings p { margin-top: 4px; }
+.pg-one .craft-frogs li > div { font-family: inherit; font-size: 14px; }
+
+/* ── Timer break time (Pace, and the ⋯ dialog) ── */
+.pg-break { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.pg-break:disabled { opacity: .6; }
+.pg-break label { display: flex; align-items: center; gap: 11px; min-height: 46px; padding: 6px 13px; border: 1px solid var(--clay-rule); border-radius: 10px; background: var(--clay-base); font-size: 15px; cursor: pointer; }
+.pg-break label:has(:checked) { border-color: var(--clay-accent); background: var(--clay-active); }
+.pg-break input { flex: none; width: 18px; height: 18px; accent-color: var(--clay-accent); }
+.pg-break small { display: block; color: var(--clay-soft); font-size: 13px; }
+.pg-break p { margin: 4px 0 0; color: var(--clay-soft); font-size: 14px; }
+
+@media (max-width: 850px) {
+  .pg-one-in { grid-template-columns: minmax(0, 1fr); }
+  .pg-one-in > :last-child > .pg-sub:first-child { margin-top: 26px; }
+}
+@media (max-width: 599px) {
+  .pg-head h1 { font-size: 36px; }
+  .pg-card, .pg-box { padding: 20px 18px; }
+  .craft-inside .pg-one-title h2 { font-size: 28px; }
+}
+/* The Duo open: the gifts on the left screen, the details on the right, the hinge between them, each scrolling on its own. */
+@media (horizontal-viewport-segments: 2) {
+  .ck-pace { overflow: hidden; }
+  .ck-pace-in { display: grid; max-width: none; height: 100%; margin: 0; padding: 0 max(var(--ck-pad), env(safe-area-inset-right)) 0 max(var(--ck-pad), env(safe-area-inset-left));
+    grid-template-columns: calc(env(viewport-segment-width 0 0, 50vw) - max(var(--ck-pad), env(safe-area-inset-left)) - 8px) calc(env(viewport-segment-width 1 0, 50vw) - max(var(--ck-pad), env(safe-area-inset-right)) - 8px);
+    gap: calc(env(viewport-segment-left 1 0, 50vw) - env(viewport-segment-right 0 0, 50vw) + 16px); }
+  .pg-all, .pg-one { min-height: 0; margin: 0; padding: 26px 3px 88px; overflow-y: auto; overscroll-behavior: contain; border: 0; }
+  .pg-one-title { margin-top: 0; }
+  .pg-one-in { grid-template-columns: minmax(0, 1fr); }
+  .pg-one-in > :last-child > .pg-sub:first-child { margin-top: 26px; }
+}

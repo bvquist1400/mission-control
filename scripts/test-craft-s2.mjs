@@ -267,7 +267,7 @@ await test("FR1 Undo toast (Fable F2 / R3, pure): Row done 59 with rows 60–63 
 await test("FR1 Delete note (Astra follow-up): the screen's Delete sends DELETE { id } to /notes", () => {
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
   assert.match(src, /void act\("note", "notes", \{ id \}, \{ method: "DELETE" \}\)/);
-  assert.match(src, /const reply = await send\(kind, body, method\)/);
+  assert.match(src, /const reply = await sendTo\(target \?\? projectId, kind, body, method\)/);
 });
 await test("FR1 Change total (Fable R9, pure): new rows copy the last row's stitches and type when the part has no stitch count; else the part's count; the sheet says so", () => {
   const r = states(10, 2).map((s) => ({ ...s, units: 36 + s.row, type: "stockinette" }));

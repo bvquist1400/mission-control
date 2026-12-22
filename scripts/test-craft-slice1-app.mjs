@@ -122,7 +122,7 @@ await test("Open until reached (Pace, shared time): with a measured section stil
   const listed = shared.finishFactWithShared([{ ...facts[0], strong: "About Fri, Dec 18", small: "" }], time, "p")[0];
   assert.match(listed.small, /^About Tue, Dec 22 with time shared\.$/);
   const src = readFileSync(new URL("../src/components/craft/CraftPace.tsx", import.meta.url), "utf8");
-  assert.match(src, /finishFactWithShared\(sheet\.facts, shared, projectId, Boolean\(estimate\.until_measures\?\.length\)\)/);
+  assert.match(src, /open = Boolean\(estimate\.until_measures\?\.length\);[\s\S]*finishFactWithShared\(sheet\.facts, shared, projectId, open\)/);
 });
 
 await test("Open until reached (Ravelry): the open section's round still to come keeps the % under 100 and Finished off; reached, it is 100", () => {
@@ -260,10 +260,14 @@ await test("CSS: the new pieces are in Clay's own files with Clay's tokens only"
   for (const cls of ["craft-reach-ask", "craft-convert-move"]) assert.match(css, new RegExp(`\\.${cls}`));
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i);
   assert.deepEqual([...new Set([...css.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)].map((m) => m[1]).filter((t) => !/^--(clay|font)-/.test(t)))], []);
-  // Slice 2: the counter's own file; the app palette's names are only set there (to Clay's) for the pattern pane's older pieces.
+  // Slice 2: the counter's own file; the app palette's names are only set there (to Clay's) for the older pieces inside it.
   const counterCss = src("src/components/craft/craft-counter.css");
   assert.doesNotMatch(counterCss, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(/i);
-  assert.deepEqual([...new Set([...counterCss.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)].map((m) => m[1]).filter((t) => !/^--(clay|font|ck)-/.test(t)))], ["--stroke"]);
+  assert.deepEqual([...new Set([...counterCss.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)].map((m) => m[1]).filter((t) => !/^--(clay|font|ck)-/.test(t)))], []);
+  const paceCss = src("src/components/craft/craft-pace.css");
+  assert.doesNotMatch(paceCss, /#[0-9a-f]{3,8}\b|rgba?\(|oklch\(|!important/i);
+  assert.deepEqual([...new Set([...paceCss.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)].map((m) => m[1]).filter((t) => !/^--(clay|ck)-/.test(t)))], ["--tone"]);
+  for (const size of paceCss.matchAll(/font(?:-size)?:[^;]*?(\d+)px/g)) assert.ok(Number(size[1]) >= 12, `type floor: ${size[0]}`);
 });
 
 

@@ -531,6 +531,7 @@ export const TaskPanelBody = memo(function TaskPanelBody({
               void detail.deleteChecklistItem(itemId).then(checklistSaved);
             }}
             craftStep={(item) => craftStepState(craft, item)}
+            onCraftRetry={reloadCraft}
             note={isUmbrella ? "Kept for the record. This task's progress now counts its steps (above)." : null}
             headingAction={
               showBreak ? (

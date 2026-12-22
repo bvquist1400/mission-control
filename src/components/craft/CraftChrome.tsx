@@ -8,6 +8,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { craftProjectHref, type CraftProjectOption, type MatchOffer } from "@/lib/craft";
 import type { ProjectSwitch } from "@/components/craft/useProjectSwitch";
+import { withPiece } from "@/lib/craft/actions";
 import type { LastChange } from "@/lib/craft/last-change";
 import { applyThemeColorMeta, pageIsDark, themeCookieString, watchPageDark } from "@/lib/theme";
 
@@ -16,6 +17,8 @@ const PATHS = {
   more: "M4 12h.5M12 12h.5M20 12h.5", down: "M6 9l6 6 6-6", right: "M9 6l6 6-6 6", next: "M4 12h16m-7-7 7 7-7 7", minus: "M4 12h16", plus: "M4 12h16M12 4v16",
   check: "M5 12l4 4 10-10", close: "M5 5l14 14M19 5 5 19", pause: "M8 5v14M16 5v14", play: "M6 4l13 8-13 8z",
   star: "M12 2v4m7-1-2.5 2.5M22 12h-4m1 7-2.5-2.5M12 22v-4m-7 1 2.5-2.5M2 12h4M5 5l2.5 2.5M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+  // A screen with a tick: it stays on. The sun is the light theme's alone.
+  awake: "M3 4h18v12H3zM8 20h8M12 16v4M8.5 10l2.5 2.5 4.5-4.5",
   moon: "M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z", pen: "M12 4H4v16h16v-8M10 14l1-4 8-8 3 3-8 8z", ruler: "M2 15 15 2l7 7L9 22zM6 11l3 3m0-6 2 2m1-5 3 3",
   needle: "M5 5l15 16M19 5 4 21M6 3.5A2.5 2.5 0 1 1 1 3.5 2.5 2.5 0 1 1 6 3.5M23 3.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",
   stitch: "M12 20C12 6 4 3 3 6c-2 5 6 10 9 14Zm0 0C12 6 20 3 21 6c2 5-6 10-9 14Z", undo: "M9 4 3 10l6 6M3 10h12a6 6 0 0 1 0 12",
@@ -135,7 +138,7 @@ export function MatchDialog({ offer, onPick, onClose }: { offer: MatchOffer; onP
 export function LastChangeDialog({ change, partCount, busy, onUndo, onClose }: { change: LastChange; partCount: number; busy: boolean; onUndo: () => void; onClose: () => void }) {
   return (
     <CraftDialog title="Undo last change" onClose={onClose}>
-      <p><b>{change.title}</b><br />{partCount > 1 && change.part_name && !change.text.startsWith(change.part_name) ? `${change.part_name} · ` : ""}{change.text}</p>
+      <p><b>{change.title}</b><br />{partCount > 1 && change.part_name ? withPiece(change.part_name, change.text) : change.text}</p>
       <button type="button" className="ck-primary ck-wide" onClick={onUndo} disabled={busy} aria-busy={busy || undefined}>{change.undo.via === "raise" || change.undo.via === "rows-sheet" ? "Undo…" : "Undo"}</button>
     </CraftDialog>
   );

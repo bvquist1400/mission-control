@@ -321,48 +321,52 @@ registerHooks({ load(url, context, nextLoad) {
   }
   return nextLoad(url, context);
 } });
-const ui = await import("../src/components/craft/CraftPace.tsx");
+const ui = await import("../src/components/craft/CraftPace.tsx"), pacePageUi = await import("../src/components/craft/CraftPacePage.tsx");
 const render = (component, props) => renderToStaticMarkup(createElement(component, props));
 const { NextRequest } = await import("next/server");
 const { writeInternalAuthContext } = await import("../src/lib/supabase/internal-auth.ts");
 const { GET: paceGet } = await import("../src/app/api/craft/pace/route.ts");
 
-await test("E4 tab: needed vs you, who gives way, each project soonest due first with a bar, Order and Finish; the placeholder is gone", () => {
-  const s = share([entry("scarf", "Mom's One Row Scarf", est(scarfInput())), entry("hood", "Sophie Hood (Jenna)", est(hoodToday()))]);
-  const html = render(ui.CraftPaceBody, { estimate: est(scarfInput()), tab: "all", onTab: () => {}, shared: s });
-  assert.doesNotMatch(html, /comes in the next update/);
+/** Pace's page with these projects, as the screen draws it (slice 3: the All projects tab is the page). */
+const pagePlaces = [], pageModel = await import("../src/lib/craft/pace-page.ts");
+const pageOf = (entries, today) => render(pacePageUi.CraftPacePage, { openId: "none", pace: { reply: { projects: entries.map((e) => ({ project_id: e.project_id, name: e.name, estimate: { sitting_days: [], speeds: [], today_need_minutes: null, parts: [], ...e.estimate }, error: null })), shared: share(entries, today) }, old: false, failed: false }, places: pagePlaces, shown: { id: "none", view: null, failed: false }, runningId: null,
+  change: { busy: null, failed: null, retry() {}, onAnyway() {}, onLink() {} }, unsaved: "", locked: false, busy: null, breakTime: null, on: { show() {}, resume() {}, again() {}, log: null, addBack() {}, undoAddBack() {}, adjust() {}, remove() {} } });
+const cards = (html) => [...html.matchAll(/<li class="pg-card"[\s\S]*?<\/li>/g)].map((m) => m[0].replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim());
+
+await test("E4 page: every gift side by side, soonest due first, with who gives way; needed vs you, Order and Finish beside them", () => {
+  const entries = [entry("scarf", "Mom's One Row Scarf", est(scarfInput())), entry("hood", "Sophie Hood (Jenna)", est(hoodToday()))], s = share(entries);
+  const html = pageOf(entries), [mom, hood] = cards(html);
   assert.match(html, new RegExp(`<span class="craft-eyebrow">Needed</span><p class="cp-num"><strong>${s.tiles[0].value}</strong> min a day</p><p class="cp-sub">for 2 projects</p>`));
   assert.match(html, /<span class="craft-eyebrow">You<\/span><p class="cp-num"><strong>122<\/strong> min a day<\/p><p class="cp-sub">over 2 days<\/p>/);
   assert.match(html, /<p class="cp-warn"><strong>At 122 min a day there is time for Mom(&#x27;|')s One Row Scarf, but not both\.<\/strong> If Sophie Hood \(Jenna\) reaches its plan speed, both need \d+\.<\/p>/);
-  assert.match(html, /<ol class="cp-projects" aria-label="Projects, soonest due first"><li data-state="tight"><div class="cp-p1"><strong>Mom(&#x27;|')s One Row Scarf<\/strong><span>due Fri, Dec 18<\/span><\/div><div class="cp-p2"><strong>15 rows a day from now<\/strong><span>74 min<\/span><\/div><span class="cp-meter" role="img" aria-label="Gets 74 of 74 min a day"><i style="width:100%"><\/i><\/span><p class="cp-pl">Fits with time shared · finish about Dec 18\. Tight: on the due date\.<\/p><\/li>/);
-  assert.match(html, /<li data-state="short">.*<span class="cp-meter short" role="img" aria-label="Gets 4[78] of \d+ min a day"><i style="width:\d+%"><\/i><\/span><p class="cp-pl">Short: 4[78] min a day left for it, about \d+ rows\. Finish about [^<]+ days late\.<\/p><\/li><\/ol>/);
+  assert.match(mom, /^Mom's One Row Scarf .*Daily pace needed 1 h 14 min 15 rows a day from now .*Gift date Dec 18 .*Fits with time shared · finish about Dec 18\. Tight: on the due date\. Resume/);
+  assert.match(hood, /^Sophie Hood \(Jenna\) .*Short: 4[78] min a day left for it, about \d+ rows\. Finish about [^<]+ days late\. Resume/);
   assert.match(html, /<dt>Order<\/dt><dd><strong>Soonest due first<\/strong><small>Its rows come first\. The rest goes to the next one\.<\/small><\/dd>/);
   assert.match(html, /<dt>Finish<\/dt><dd><strong>With time shared, at 122 min a day<\/strong>/);
-  assert.match(render(ui.SharedTimeBody, { shared: null }), /Working out the shared time…/);
-  assert.match(render(ui.SharedTimeBody, { shared: "failed" }), /couldn&#x27;t be read/);
-  const empty = render(ui.SharedTimeBody, { shared: share([entry("b", "Socks", est(scarfInput({ target: null })))]) });
-  assert.match(empty, /<div class="cp-all"><p>No open craft project has a due date, so there is no time to share\.<\/p><p class="cp-sub">Not shared: Socks \(no due date\)\.<\/p><\/div>/);
+  const blank = (pace) => render(pacePageUi.CraftPacePage, { ...{ openId: "x", places: [], shown: { id: "x", view: null, failed: false }, runningId: null, change: { busy: null, failed: null }, unsaved: "", locked: false, busy: null, breakTime: null, on: { log: null } }, pace });
+  assert.match(blank({ reply: null, old: true, failed: false }), /Working out the pace…/);
+  assert.match(blank({ reply: null, old: true, failed: true }), /Pace couldn&#x27;t be read\. <button type="button">Try again/);
+  const empty = pageOf([entry("b", "Socks", est(scarfInput({ target: null })))]);
+  assert.match(empty, /No gifts in progress\. An open craft project shows here once it has a due date\.<\/p><p class="pg-left-out">Not shared: Socks \(no due date\)\.<\/p>/);
+  assert.doesNotMatch(empty, /Sharing your time/);
 });
 
-await test("E4 wiring: the tab reads every project only while it is open, with the screen's reload key; never on a timer", () => {
+await test("E4 wiring: the page reads every project only while it is open, with the screen's reload key; never on a timer", () => {
   const src = readFileSync(new URL("../src/components/craft/CraftPace.tsx", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../src/components/craft/CraftPacePage.tsx", import.meta.url), "utf8");
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(src, /export function useSharedTime\(enabled: boolean, reload: string\)/);
+  assert.match(src, /export function useAllPace\(enabled: boolean, reload: string\)/);
   assert.match(src, /if \(!enabled\) return;/);
-  assert.ok(src.includes("useSharedTime(estimate !== null, reload)"), "the section reads the shared time with its estimate (the header chip and the Finish fact use it too)");
   assert.match(src, /fetch\("\/api\/craft\/pace", \{ cache: "no-store" \}\)/);
-  assert.ok(src.includes("useSharedTime(true, reload)"), "the sheet");
-  assert.doesNotMatch(src, /setInterval|setTimeout/);
-  assert.match(screen, /<CraftPaceView view=\{view\} estimate=\{estimate\} projectId=\{projectId\} reload=\{paceKey\}/);
-  assert.match(readFileSync(new URL("../src/components/craft/CraftDetails.tsx", import.meta.url), "utf8"), /<CraftPaceSection estimate=\{estimate\} projectId=\{projectId\} reload=\{reload\} onAddRows=\{onAddRows\} \/>/);
-  assert.match(screen, /<CraftPaceSheet estimate=\{estimate\} projectId=\{projectId\} onClose=\{close\} reload=\{paceKey\} onAddRows=\{addRows\} \/>/);
+  assert.doesNotMatch(src + page, /setInterval|setTimeout/);
+  assert.match(screen, /useAllPace\(inPace, `\$\{paceKey\}\|\$\{looks\}\|\$\{offline \? "offline" : ""\}`\)/, "after every write, on coming back to the page, and with the connection");
   const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8").split("Craft estimates E3 + E4")[1];
   assert.ok(css, "E3 + E4 styles");
   for (const size of css.matchAll(/font(?:-size)?:[^;]*?(\d+)px/g)) assert.ok(Number(size[1]) >= 12, `type floor: ${size[0]}`);
   assert.doesNotMatch(css, /!important|#[0-9a-f]{3,6}\b/i, "tokens only");
-  const shared = readFileSync(new URL("../src/lib/craft/shared.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(src + screen + shared, /Claude|Anthropic|inch/i);
-  assert.doesNotMatch(shared, /computeForecast\(|buildUnitEntries\(/, "one copy of the math: shared time reads the estimates, it never re-prices");
+  const shared = readFileSync(new URL("../src/lib/craft/shared.ts", import.meta.url), "utf8"), model = readFileSync(new URL("../src/lib/craft/pace-page.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src + page + screen + shared + model, /Claude|Anthropic|inch/i);
+  assert.doesNotMatch(shared + model, /computeForecast\(|buildUnitEntries\(/, "one copy of the math: shared time and the page read the estimates, they never re-price");
 });
 
 // A small in-memory database (every query must filter by user); rpc calls are recorded.
@@ -490,8 +494,7 @@ await test("pace fixes 4: rounding: you 115.4 and Mom 57.6 leave Sophie 57.8, sh
   const s = share([entry("mom", "Mom's One Row Scarf", mom({ need: 57.6, work: 1037 })), entry("sophie", "Sophie Hood", sophie({ sittings: tenDays(115.4) }))], "2026-12-01");
   assert.equal(s.you_minutes_per_day, 115.4);
   assert.ok(Math.abs(s.projects[1].given - 57.8) < 1e-9);
-  const html = render(ui.SharedTimeBody, { shared: s });
-  assert.match(html, /aria-label="Gets 58 of 66 min a day"/);
+  const html = render(ui.SharedTimeBox, { shared: s });
   assert.match(html, /<strong>115<\/strong> min a day/);
   assert.match(html, /<strong>124<\/strong> min a day/, "needed 57.6 + 65.9 = 123.5, shown 124");
 });
@@ -1023,39 +1026,34 @@ await test("pace fixes FR3: one project alone, 1,500 random projects (cadence, w
   assert.ok(compared > 1000 && gaps > 100 && unsectioned > 500 && behindCount > 150 && divisions > 300, `${divisions} no-gap divisions, ${compared} compared, ${gaps} with a gap, ${unsectioned} with unsectioned work, ${behindCount} behind`);
 });
 
-await test("pace fixes 1: the Pace header chip follows the tab: the project's own on This project, the worst project's on All projects; Past due is its own state", () => {
+await test("pace fixes 1: the gifts carry the worst project's chip, a project's details its own; Past due is its own state", () => {
   const e = fake({ need: 58.4, due: "2026-12-18", work: 1051, days: 18 });
-  const s = screen1201();
-  assert.deepEqual(ui.paceHeaderChip("this", e, s), e.chip, "This project keeps the project's own chip");
-  assert.deepEqual(ui.paceHeaderChip("all", e, s), { kind: "tight", label: "Tight" });
-  assert.equal(ui.paceHeaderChip("all", e, null), null, "nothing is claimed while the shared time is read");
-  assert.equal(ui.paceHeaderChip("all", e, "failed"), null);
-  // A green project chip never shows on All projects while a project is Short.
-  const short = share([entry("mom", "Mom's One Row Scarf", mom({ chip: { kind: "ok", label: "On track" } })), entry("sophie", "Sophie Hood", sophie({ sittings: tenDays(109.6) }))], "2026-12-01");
-  assert.equal(ui.paceHeaderChip("all", e, short).label, "Short");
-  assert.equal(ui.paceHeaderChip("this", e, short).label, "On track");
+  assert.deepEqual(screen1201().chip, { kind: "tight", label: "Tight" });
+  // A green project chip never stands for all of them while a project is Short.
+  assert.equal(share([entry("mom", "Mom's One Row Scarf", mom({ chip: { kind: "ok", label: "On track" } })), entry("sophie", "Sophie Hood", sophie({ sittings: tenDays(109.6) }))], "2026-12-01").chip.label, "Short");
   // Worst first: Past due > Short > Tight > Fits.
   const late = share([entry("old", "Late hat", fake({ need: 10, due: "2026-11-25", work: 80, days: 8 })), entry("mom", "Mom's One Row Scarf", mom()), entry("sophie", "Sophie Hood", sophie({ sittings: tenDays(109.6) }))], "2026-12-01");
   assert.deepEqual(late.chip, { kind: "past_due", label: "Past due" });
   assert.equal(late.projects[0].state, "past_due");
-  const fits = share([entry("a", "A", fake({ need: 30, due: "2026-12-20", work: 600, days: 20, sittings: tenDays(100) }))], "2026-12-01");
-  assert.deepEqual(fits.chip, { kind: "fits", label: "Fits" });
+  assert.deepEqual(share([entry("a", "A", fake({ need: 30, due: "2026-12-20", work: 600, days: 20, sittings: tenDays(100) }))], "2026-12-01").chip, { kind: "fits", label: "Fits" });
   assert.equal(share([entry("r", "Rows only", { ...fake({ need: 1, due: "2026-12-20", work: null, days: 20 }), mode: "rows" })], "2026-12-01").chip, null, "nothing to say: no chip");
-  // The inside section and the sheet both pick the chip with it.
-  const src = readFileSync(new URL("../src/components/craft/CraftPace.tsx", import.meta.url), "utf8");
-  assert.equal((src.match(/paceHeaderChip\(tab, estimate, shared\)/g) ?? []).length, 2, "section and sheet");
-  assert.doesNotMatch(src, /<PaceChip chip=\{estimate\.chip\} \/>/, "no header chip that ignores the tab");
+  assert.ok(e.chip);
+  const page = readFileSync(new URL("../src/components/craft/CraftPacePage.tsx", import.meta.url), "utf8");
+  assert.match(page, /Gifts in progress<\/h2>\{shared\.chip && <PaceChip chip=\{shared\.chip\} \/>\}/);
+  assert.match(page, /\{estimate && <PaceChip chip=\{estimate\.chip\} \/>\}/);
 });
 
-await test("pace fixes 1/4: All projects tab shows the note, the labelled rows count, the Tight state and the per-day bar; This project's Finish fact adds the shared date", () => {
+await test("pace fixes 1/4: the gifts show the note, the labelled rows count, the Tight state and what each gets a day for now", () => {
+  const entries = [entry("mom", "Mom's One Row Scarf", est(scarfInput())), entry("hood", "Sophie Hood", est(hoodToday()))];
+  assert.match(cards(pageOf(entries))[0], /rows a day from now/);
   const s = screen1201();
-  const html = render(ui.SharedTimeBody, { shared: s });
-  assert.doesNotMatch(html, /not both/);
-  assert.match(html, /<p class="cp-note"><strong>Both fit: <\/strong>Sophie Hood gets 56 min a day until Dec 18, then 115\.<\/p>/);
-  assert.match(html, /<li data-state="tight">.*Sophie Hood.*<strong>17 rows a day from now<\/strong><span>66 min<\/span>.*aria-label="Gets 56 of 66 min a day".*Fits with time shared · finish about Dec 22\. Tight: on the due date\./);
-  assert.doesNotMatch(html, /class="cp-meter short"/, "a project that fits isn't drawn as short");
-  assert.match(html, /<dt>Finish<\/dt><dd><strong>With time shared, at 115 min a day<\/strong>/);
-  assert.ok(!/Claude|Anthropic/i.test(html));
+  assert.deepEqual([s.note.strong, s.note.rest], ["Both fit: ", "Sophie Hood gets 56 min a day until Dec 18, then 115."]);
+  const { buildPacePage } = pageModel;
+  const model = buildPacePage(s.projects.map((line) => ({ project_id: line.project_id, name: line.name, error: null, estimate: { sitting_days: [], speeds: [], today_need_minutes: null, ...est(hoodToday()) } })), s, new Map());
+  const sophieCard = model.gifts.find((gift) => gift.name === "Sophie Hood");
+  assert.equal(sophieCard.shared, "Fits with time shared · finish about Dec 22. Tight: on the due date. Gets 56 of 66 min a day for now.");
+  assert.doesNotMatch(render(ui.SharedTimeBox, { shared: s }), /not both/);
+  assert.match(render(ui.SharedTimeBox, { shared: s }), /<dt>Finish<\/dt><dd><strong>With time shared, at 115 min a day<\/strong>/);
 });
 
 await test("pace fixes 5: the This project Finish fact reads 'at this project's pace' and 'with time shared' when the project shares time; unchanged when it doesn't", () => {
@@ -1075,21 +1073,22 @@ await test("pace fixes 5: the This project Finish fact reads 'at this project's 
   assert.match(fn(noDate, s, "sophie")[0].small, /^Needs 3 counted sittings\. About Tue, Dec 22 with time shared \(the due date\)\.$/);
   // Rendered through the This project body when the shared time is passed in.
   const e = est(scarfInput());
-  const html = render(ui.CraftPaceBody, { estimate: e, tab: "this", onTab: () => {}, shared: share([entry("p1", "Mom's One Row Scarf", e), entry("p2", "Sophie Hood", est(hoodToday()))]), projectId: "p1" });
+  const html = render(ui.ProjectPace, { estimate: e, shared: share([entry("p1", "Mom's One Row Scarf", e), entry("p2", "Sophie Hood", est(hoodToday()))]), projectId: "p1" });
   assert.match(html, /<dt>Finish<\/dt><dd><strong>No date yet<\/strong><small>Needs 3 counted sittings[^<]*About \w{3}, \w{3} \d+ with time shared/);
 });
 
-await test("pace fixes 2: the Today box chip is its own: 'N to go' or 'Done today' on the front; no chip when there is no target; the project chip stays in the Pace header", () => {
+await test("pace fixes 2: the Today box chip is its own: 'N to go' or 'Done today' on the front; no chip when there is no target; the project chip stays beside its name", () => {
   const scarf = est(scarfInput());
-  const html = render(ui.CraftTodayBox, { estimate: scarf, onOpen: () => {} });
+  const todayBox = (estimate) => render(ui.ProjectPace, { estimate, shared: null, projectId: "p1" }).match(/<div class="cp-strip"[\s\S]*?<\/div>/)[0];
+  const html = todayBox(scarf);
   assert.match(html, /<span class="cp-chip">15 to go<\/span>/);
   assert.doesNotMatch(html, /Too early to tell/);
   const done = { ...scarf, front: { ...scarf.front, chip: { kind: "ok", label: "Done today" } } };
-  assert.match(render(ui.CraftTodayBox, { estimate: done, onOpen: () => {} }), /<span class="cp-chip ok">Done today<\/span>/);
+  assert.match(todayBox(done), /<span class="cp-chip ok">Done today<\/span>/);
   const none = { ...scarf, front: { ...scarf.front, chip: null } };
-  const bare = render(ui.CraftTodayBox, { estimate: none, onOpen: () => {} });
+  const bare = todayBox(none);
   assert.doesNotMatch(bare, /cp-chip/);
-  assert.match(bare, /aria-label="Today: 0 of 15 rows\. 15 rows a day to finish by Fri, Dec 18\. Open Pace"/);
+  assert.match(bare, /<strong>0 of 15 rows<\/strong><\/span><\/span>[\s\S]*15 rows a day to finish by Fri, Dec 18/);
   // The tight chip has its own colour class.
   assert.match(render(ui.PaceChip, { chip: { kind: "tight", label: "Tight" } }), /class="cp-chip tight"/);
   assert.match(render(ui.PaceChip, { chip: { kind: "short", label: "Short" } }), /class="cp-chip behind"/);
@@ -1211,7 +1210,7 @@ await test("FR1 (Codex P2): a no-row sitting on a finished Cuff, screen on the H
   assert.match(html, /<label for="craft-addrows-to">To round<\/label>.*max="20" value="20"/);
   assert.match(html, /Adds Cuff rounds 1–20 to Sat 11\/21, 40 min\. Its 40 min stay as they are\./);
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(screen, /sittingParts=\{estimate\?\.sitting_parts\}/);
+  assert.match(screen, /sittingParts=\{shownEstimate\?\.sitting_parts\}/);
   assert.match(screen, /sittingRowsAddedText\(target\.word, .*target\.parts > 1 \? target\.name : null\)/, "the confirmation names the part");
 });
 
@@ -1321,16 +1320,14 @@ await test("E3 control: after adding rows the forecast moves the right way (sitt
   assert.equal(after.rows_left, 355);
 });
 
-await test("E3 wiring: 'N sittings have no rows. Add rows' and the Pace sheet's Add rows… open the sheet; it saves through the screen's send", () => {
+await test("E3 wiring: '2 sittings have time but no rows…' and its Add rows… open the sheet; it saves through the screen's send", () => {
   const scarf = est(scarfInput());
-  const box = render(ui.CraftTodayBox, { estimate: scarf, onOpen: () => {}, onAddRows: () => {} });
-  assert.match(box, /<button type="button" class="cp-link">2 sittings have no rows\. Add rows<\/button>/);
-  const body = render(ui.CraftPaceBody, { estimate: scarf, tab: "this", onTab: () => {}, onAddRows: () => {} });
+  const body = render(ui.ProjectPace, { estimate: scarf, shared: null, projectId: "p1", onAddRows: () => {} });
   assert.match(body, /<div class="cp-fix"><p>2 sittings have time but no rows: [^<]*<\/p><button[^>]*>Add rows…<\/button><\/div>/);
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
   const sheets = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
-  assert.match(screen, /const addRows = part && noRowSittings\.length > 0 \? \(\) => setSheet\("add-rows"\) : undefined;/);
-  assert.match(screen, /<CraftPaceView [^>]*onOpenPace=\{\(\) => setSheet\("pace"\)\} onAddRows=\{addRows\}/);
+  assert.match(screen, /const addRows = shownPart && noRowSittings\.length > 0 \? \(\) => setSheet\("add-rows"\) : undefined;/);
+  assert.match(screen, /<CraftPacePage [\s\S]{0,1500}\baddRows\b/);
   assert.match(screen, /sheet === "add-rows" && <AddRowsSheet open/);
   assert.match(sheets, /send\("sitting-rows", addRowsBody\(target, sitting\.id, from as number, to as number\)\)/, "FR1: the picked part and its own current row");
   assert.ok(readFileSync(new URL("../src/app/api/craft/[projectId]/sitting-rows/route.ts", import.meta.url), "utf8").includes('craftWriteRoute(request, "sitting_rows"'));
