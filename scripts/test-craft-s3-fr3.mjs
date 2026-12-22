@@ -169,7 +169,7 @@ await test("Row done with a check showing asks first: \"Not done yet\" lists the
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
   assert.match(src, /if \(view\.due_checks\.length\) \{ setSheet\("check-first"\); return; \}/);
   // Slice 2, Not yet: the sheet's buttons are checkFirstActions (test-craft-slice2-app S2N 1 presses them); the screen only wires them.
-  assert.match(src, /checkFirstActions\(\{ checkIds: view\.due_checks\.map\(\(entry\) => entry\.id\), close: \(\) => setSheet\(null\), next: nextRowNow,\n    tickChecks: async \(ids\) => \{ const reply = await send\("check", \{ item_ids: ids \}\);/);
+  assert.match(src, /checkFirstActions\(\{ checkIds: view\.due_checks\.map\(\(entry\) => entry\.id\), close: \(\) => setSheet\(null\), next: nextRowNow,\n      tickChecks: async \(ids\) => \{ const reply = await send\("check", \{ item_ids: ids \}\);/);
   const view = C.buildCraftView(mittenOneNow());
   const html = renderToStaticMarkup(createElement(CheckFirstSheet, { view, onClose: () => {}, onYes: async () => null }));
   assert.match(html, /aria-label="Not done yet"[\s\S]*<small>Before Round 1 \(Thumb gusset\):<\/small><p>Check: cuff 4 in/);

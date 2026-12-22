@@ -198,7 +198,7 @@ await test("FR4 2 the screen: one quiet line (collapsed), its list with Done on 
 });
 await test("FR4 2 \"Count … anyway\" lets Brent carry on (slice 2: Not yet counts nothing): Row done ticks the row and the check stays, listed with the earlier steps (source + the sheet's words)", () => {
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(src, /onNotYet=\{checkFirst\.notYet\} onAnyway=\{checkFirst\.anyway\}/);
+  assert.match(src, /onNotYet=\{\(\) => checkFirst\(\)\.notYet\(\)\} onAnyway=\{\(\) => checkFirst\(\)\.anyway\(\)\}/);
   const g = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 31, gussetDone: 16, active: "gusset" }));
   const html = renderToStaticMarkup(createElement(CheckFirstSheet, { view: g, onClose: () => {}, onYes: async () => null, onNotYet: () => {}, onAnyway: () => {} }));
   assert.match(html, /Yes ticks the step, then round 17\.[\s\S]*Not yet counts nothing\.[\s\S]*>Count round 17 anyway<\/button><small>The step moves to your earlier steps\.<\/small>/);

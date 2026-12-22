@@ -622,7 +622,7 @@ const sheet = (input) => { const view = buildCraftView(input); assert.ok(view.du
 await test("S2N 1 Not yet sends nothing and leaves the count and the step; 'Count … anyway' sends one Next and never the step; Yes sends the step, then the round, and stops if the step isn't saved", async () => {
   const s = src("src/components/craft/CraftScreen.tsx"), sheets = src("src/components/craft/CraftSheets.tsx");
   assert.doesNotMatch(s, /onNotYet=\{[^}]*nextRowNow/, "Not yet never sends a Next");
-  assert.match(s, /onClose=\{close\} onYes=\{checkFirst\.yes\} onNotYet=\{checkFirst\.notYet\} onAnyway=\{checkFirst\.anyway\}/);
+  assert.match(s, /onClose=\{close\} onYes=\{\(\) => checkFirst\(\)\.yes\(\)\} onNotYet=\{\(\) => checkFirst\(\)\.notYet\(\)\} onAnyway=\{\(\) => checkFirst\(\)\.anyway\(\)\}/);
   assert.match(sheets, /onClick=\{onNotYet\}[^>]*>Not yet<\/Button>/);
   assert.match(sheets, /onClick=\{onAnyway\}[^>]*>\{words\.anyway\}<\/Button>/);
   const press = async (button, reply = { ok: true }) => {

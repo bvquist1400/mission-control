@@ -313,9 +313,11 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
       if (band) setCheck(band);
     } });
   }
-  /** The step-due sheet's buttons: only Yes and "Count … anyway" send anything. */
-  const checkFirst = checkFirstActions({ checkIds: view.due_checks.map((entry) => entry.id), close: () => setSheet(null), next: nextRowNow,
-    tickChecks: async (ids) => { const reply = await send("check", { item_ids: ids }); return reply.ok ? { ok: true } : { ok: false, error: reply.error ?? "Not saved." }; } });
+  /** The step-due sheet's buttons, built on the tap: only Yes and "Count … anyway" send anything. */
+  function checkFirst() {
+    return checkFirstActions({ checkIds: view.due_checks.map((entry) => entry.id), close: () => setSheet(null), next: nextRowNow,
+      tickChecks: async (ids) => { const reply = await send("check", { item_ids: ids }); return reply.ok ? { ok: true } : { ok: false, error: reply.error ?? "Not saved." }; } });
+  }
   /** − and +: a correction of this section's count. Never knitting, time or speed (rule 5). */
   function setCount(to: number) {
     if (!part || !view.place) return;
@@ -579,7 +581,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
             : `${change.section_name}: keeping the pattern's numbers`).join(" · ");
           say(`${text || "Saved"}. Undo is in the ⋯ menu.`);
         }} />}
-      {sheet === "check-first" && <CheckFirstSheet view={view} onClose={close} onYes={checkFirst.yes} onNotYet={checkFirst.notYet} onAnyway={checkFirst.anyway} />}
+      {sheet === "check-first" && <CheckFirstSheet view={view} onClose={close} onYes={() => checkFirst().yes()} onNotYet={() => checkFirst().notYet()} onAnyway={() => checkFirst().anyway()} />}
       {sheet === "note" && <NoteSheet open onClose={close} part={part} send={send} />}
       {ravelrySheet === "link" && <RavelryLinkSheet projectId={projectId} view={view} onClose={() => setRavelrySheet(null)} onLinked={(next) => { accept(next); setRavelrySheet(null); say("Linked to Ravelry. Pattern & yarn imported."); }} />}
       {ravelrySheet === "again" && ravelryLink && <RavelryLinkSheet projectId={projectId} view={view} again={{ ravelry_id: ravelryLink.project.ravelry_id, url: ravelryLink.project.url, part_id: ravelryLink.part_id }}
