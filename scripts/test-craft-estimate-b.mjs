@@ -1390,6 +1390,11 @@ await test("C3 r1 page (rule 8b): with a measured section open nothing on the pa
   for (const [one, two] of [[far, "2026-12-30"], ["2026-12-20", "2027-01-20"], [near, "2027-03-01"], [near, near]]) {
     const all = [entry("a", "Hat", open(one)), entry("b", "Mitts", open(two))]; assert.doesNotMatch(text(all), bare, `${one} ${two}`);
   }
+  // A gift after an open one: its shared date waits on it. One before it doesn't.
+  const [first, after] = lines([entry("a", "Hat", open("2026-12-20")), entry("b", "Mitts", plain("2027-01-20"))]); assert.match(first, /open until it measures\.$/); assert.match(after, /^At least \w+ \d+(, 2027)? with time shared: Hat comes first and is open until it measures\.$/);
+  const both = [entry("a", "Hat", plain("2026-12-20")), entry("b", "Mitts", open("2027-01-20"))]; assert.match(lines(both)[0], /^Fits with time shared · finish about /); assert.match(lines(both)[1], /^At least /);
+  const facts = (list, id) => shared.finishFactWithShared(list.find((e) => e.project_id === id).estimate.sheet.facts, share(list), id).find((f) => f.key === "finish").small;
+  assert.match(facts([entry("a", "Hat", open("2026-12-20")), entry("b", "Mitts", plain("2027-01-20"))], "b"), /At least [^.]* with time shared/, "its details say the same as its card"); assert.match(facts(both, "a"), /About [^.]* with time shared/);
   assert.match(text([entry("a", "Hat", plain("2026-12-20")), entry("b", "Mitts", plain("2027-01-20"))]), bare, "with nothing open it does say so");
 });
 

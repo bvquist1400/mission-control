@@ -56,6 +56,8 @@ export interface SharedProjectLine {
   bar: number | null;
   /** The day its work runs out when time is shared (null: not within the horizon, or no time / no minutes to share). */
   finish: string | null;
+  /** Rule 8b: `finish` is a floor: a measured section is open on it, or on a gift that gets its time first. */
+  at_least?: boolean;
   /** Minutes a day it gets, in runs: "56 min until Dec 18, then 115" (whole minutes; the day it finishes isn't a run). */
   schedule: Array<{ from: string; to: string; minutes: number }>;
   line: string;
@@ -311,6 +313,8 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
     return { id: input.project_id, due, need: simNeed, work, days, lanes: estimate.work_lanes?.length ? estimate.work_lanes : undefined, allow: exact ? 0 : ROUNDED_NEED * (days ?? 1) };
   }), today, you);
   const shareCount = planned.length;
+  /** The gift whose open measured section makes this one's shared date a floor: its own, else the first that gets its time before it. */
+  const openAt = planned.findIndex(({ estimate }) => isOpen(estimate));
   const lines: SharedProjectLine[] = ordered.map(({ input, estimate, name, due }) => {
     const word = estimate.row_word;
     const rowsWord = (n: number) => (n === 1 ? word : `${word}s`);
@@ -350,12 +354,12 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
     const rows = fits || given >= (simNeeds.get(input.project_id) as number) - 1e-9 ? estimate.rows_needed_per_day : estimate.walk_minutes ? rowsWithin(estimate.walk_minutes, given) : null;
     const speed = estimate.measured ? "your" : "plan";
     // Rule 8b: a measured section still open makes its date a floor, and nothing "fits" that isn't known.
-    const open = isOpen(estimate), late = () => (result.finish ? ` Finish ${open ? "at least" : "about"} ${md(result.finish)}, ${open ? "at least " : ""}${plural(daysBetween(due, result.finish), "day")} late.` : "");
+    const own = isOpen(estimate), open = own || (openAt >= 0 && openAt < planned.findIndex((entry) => entry.input === input)), late = () => (result.finish ? ` Finish ${open ? "at least" : "about"} ${md(result.finish)}, ${open ? "at least " : ""}${plural(daysBetween(due, result.finish), "day")} late.` : "");
     const finishText = result.finish === null ? "" : ` · finish about ${md(result.finish)}`;
     let line: string;
     if (fits && open) {
       const tight = state === "tight" ? ` Tight: ${slack === 0 ? "on the due date" : `at most ${plural(slack as number, "day")} before the due date`}.` : "";
-      line = `${result.finish === null ? "No date yet" : `At least ${md(result.finish)}`}${shareCount > 1 ? " with time shared" : ` at ${speed} speed`}, open until it measures.${tight}`;
+      line = `${result.finish === null ? "No date yet" : `At least ${md(result.finish)}`}${shareCount > 1 ? " with time shared" : ` at ${speed} speed`}${own ? ", open until it measures" : `: ${planned[openAt].name} comes first and is open until it measures`}.${tight}`;
     } else if (fits) {
       const tight = state === "tight" ? ` Tight: ${slack === 0 ? "on the due date" : `${plural(slack as number, "day")} before the due date`}.` : "";
       line = `${shareCount > 1 ? "Fits with time shared" : `Fits, at ${speed} speed`}${finishText}.${tight}`;
@@ -365,13 +369,13 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
       line = `Short: ${whole(given)} min a day left for it${rows !== null && estimate.walk_minutes ? `, about ${rows} ${rowsWord(rows)}` : ""}.${late()}`;
     }
     return {
-      ...base, state, needed: need, given, rows, bar: need > 0 ? Math.min(1, given / need) : 1, finish: result.finish, schedule: result.schedule,
+      ...base, state, needed: need, given, rows, bar: need > 0 ? Math.min(1, given / need) : 1, finish: result.finish, schedule: result.schedule, ...(open ? { at_least: true } : {}),
       minutes_text: `${whole(need)} min`, rows_text: rowsText(estimate.rows_needed_per_day), line,
     };
   });
 
   const counted = lines.filter((line) => line.needed !== null);
-  const openIds = new Set(shared.filter(({ estimate }) => isOpen(estimate)).map(({ input }) => input.project_id));
+  const anyOpen = counted.some((line) => line.at_least);
   const needed = counted.length ? counted.reduce((sum, line) => sum + (line.needed as number), 0) : null;
   const notCounted = lines.length - counted.length;
   const tiles: [EstimateTile, EstimateTile] = [
@@ -392,7 +396,7 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
     const n = counted.length;
     const strong = fitting.length === 0
       ? `At ${whole(you)} min a day there isn't time for ${n === 1 ? "it" : n === 2 ? "either" : "any of them"}.`
-      : `At ${whole(you)} min a day there is time for ${listOf(fitting)}${counted.some((line) => line.state !== "short" && openIds.has(line.project_id)) ? " so far" : ""}, but not ${allOf(n)}.`;
+      : `At ${whole(you)} min a day there is time for ${listOf(fitting)}${counted.some((line) => line.state !== "short" && line.at_least) ? " so far" : ""}, but not ${allOf(n)}.`;
     const byId = new Map(ordered.map((entry) => [entry.input.project_id, entry.estimate]));
     const faster = counted.filter((line) => {
       const plan = byId.get(line.project_id)?.forecast.plan_cadence_minutes_per_day;
@@ -416,11 +420,11 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
       // Up to three runs; when there are more, the last one shown still ends on its date (never read as "from then on").
       const runs = (line: SharedProjectLine) => line.schedule.slice(0, 3).map((run, i, all) => {
         const more = line.schedule.length > all.length;
-        const until = `until ${openIds.size ? "at least " : ""}${md(run.to)}`;
+        const until = `until ${anyOpen ? "at least " : ""}${md(run.to)}`;
         return i === 0 ? `${whole(run.minutes)} min a day ${until}`
           : i < all.length - 1 || more ? `${whole(run.minutes)} ${until}` : `${whole(run.minutes)}`;
       }).join(", then ") + (line.schedule.length > 3 ? ", and so on" : "");
-      note = { strong: openIds.size ? "With time shared: " : `${allOf(counted.length)[0].toUpperCase()}${allOf(counted.length).slice(1)} fit: `, rest: `${changing.map((line) => `${line.name} gets ${runs(line)}`).join("; ")}.` };
+      note = { strong: anyOpen ? "With time shared: " : `${allOf(counted.length)[0].toUpperCase()}${allOf(counted.length).slice(1)} fit: `, rest: `${changing.map((line) => `${line.name} gets ${runs(line)}`).join("; ")}.` };
     }
   }
   // The header chip on this tab: the worst project state.
@@ -429,7 +433,7 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
     : has("short") ? { kind: "short", label: "Short" }
       : has("no_time") ? { kind: "none", label: onlyWait ? "No knitting time" : "No sittings" }
         : has("tight") ? { kind: "tight", label: "Tight" }
-          : has("fits") && openIds.size ? { kind: "none", label: OPEN_CHIP.label }
+          : has("fits") && anyOpen ? { kind: "none", label: OPEN_CHIP.label }
             : has("fits") ? { kind: "fits", label: "Fits" } : null;
 
   const facts: SharedFact[] = [{
@@ -455,14 +459,14 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
  * Pace fixes 5: the This project tab's Finish fact when the project shares time with another: its own date stays
  * ("About Fri, Dec 18 at this project's pace") and the shared date is added ("About Tue, Dec 22 with time shared").
  * Facts come back unchanged when the project isn't shared (alone, or no shared time read yet). `untilMeasures`
- * (084): the project has a measured section still open, so the shared date reads "At least" too.
+ * (084): the project has a measured section still open, so the shared date reads "At least" too (as it does after such a gift).
  */
 export function finishFactWithShared(facts: EstimateFact[], shared: SharedTime | "failed" | null, projectId: string, untilMeasures = false): EstimateFact[] {
   if (!shared || shared === "failed" || shared.counted < 2) return facts;
   const line = shared.projects.find((project) => project.project_id === projectId);
   if (!line || line.needed === null || line.state === "no_time") return facts;
   const wd = (date: string) => `${weekdayDate(date)}${date.slice(0, 4) === shared.today.slice(0, 4) ? "" : `, ${date.slice(0, 4)}`}`;
-  const withShared = line.finish === null ? (line.state === "short" ? "No date with time shared (it doesn't finish within the plan)." : "No date with time shared (too far out to work out).") : `${untilMeasures ? "At least" : "About"} ${wd(line.finish)} with time shared`
+  const withShared = line.finish === null ? (line.state === "short" ? "No date with time shared (it doesn't finish within the plan)." : "No date with time shared (too far out to work out).") : `${untilMeasures || line.at_least ? "At least" : "About"} ${wd(line.finish)} with time shared`
     + `${line.state === "short" ? ` (${plural(daysBetween(line.due, line.finish), "day")} late)` : line.state === "tight" && line.finish === line.due ? " (the due date)" : ""}.`;
   return facts.map((fact) => {
     if (fact.key !== "finish") return fact;

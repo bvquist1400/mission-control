@@ -92,6 +92,6 @@ async function untilItMeasures(client: SupabaseClient<Database>, userId: string,
     return `${name}: about ${n} more ${n === 1 ? word : `${word}s`}, until it measures`;
   });
   const facts = estimate.sheet.facts.map((fact) => (fact.key === "finish" && fact.strong.startsWith("About ")
-    ? { ...fact, strong: `At least ${fact.strong.slice("About ".length)}`, small: `${fact.small} Open until it measures.` } : fact));
+    ? { ...fact, strong: `At least ${fact.strong.slice("About ".length)}`, small: `${fact.small.replace(/^(\d+ days? early)/, "At most $1")} Open until it measures.` } : fact));
   return { ...estimate, until_measures: lines, sheet: { ...estimate.sheet, facts } };
 }
