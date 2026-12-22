@@ -397,7 +397,7 @@ UPDATE task_checklist_items SET completed_at = completed_at - interval '${minute
     assert.deepEqual(m, l);
   });
 
-  await test("S2R db 3 a sitting cut at the break time counts toward its round too, and follows Add back and its Undo", async () => {
+  await test("S2R db 3 a sitting cut at the break time with no tap in it is all wait: out of the round's speed (slice 3) until Add back counts it, and out again with its Undo", async () => {
     const { listed, measured } = await pair(), seen = [];
     for (const m of [listed, measured]) {
       const cut = await sit(m, 45, { end: "break" });
@@ -409,7 +409,7 @@ UPDATE task_checklist_items SET completed_at = completed_at - interval '${minute
       seen.push([plain, more, await paceOf(m)]);
     }
     assert.deepEqual(seen[1], seen[0], "as on the listed round");
-    assert.deepEqual(seen[1].map((x) => x.speed), [50 * 60, 250 * 60, 50 * 60]);
+    assert.deepEqual(seen[1].map((x) => x.speed), [5 * 60, 250 * 60, 5 * 60]);
   });
 
   await test("S2R db 4 never finished: Mark reached, its Undo and Match work with such a sitting, the count and 'at least' don't move, and the minutes stay in the totals with no speed", async () => {
@@ -479,7 +479,7 @@ UPDATE task_checklist_items SET completed_at = completed_at - interval '${minute
       assert.deepEqual([r.status, r.repeats], ["ok", done], `${label}: ${JSON.stringify(r).slice(0, 200)}`);
       const two = await run(), at = hand(two);
       await sit(two, 1, { rounds: 1 });
-      assert.deepEqual([(await paceOf(two)).speed, hand(two)], [(min + 1) * 60, at + 1], label);
+      assert.deepEqual([(await paceOf(two)).speed, hand(two)], [(end === "break" ? 1 : min + 1) * 60, at + 1], `${label}: a break with no tap is all wait (slice 3)`);
     }
     // A listed section keeps the partway link.
     const { listed } = await pair();

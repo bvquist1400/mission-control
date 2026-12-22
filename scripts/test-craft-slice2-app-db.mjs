@@ -971,6 +971,8 @@ UPDATE task_checklist_items SET completed_at = now() - interval '${ago} minutes'
   };
 
   await test("C3 db 3 Pace after each write: Next, −, +, Undo, a pause, Adjust time, a delete: the card, the counter's line and the header all have the new numbers; soonest gift first; another project's card stays as it was", async () => {
+    // Pace reads every craft project one after the other; the ones the tests before left aren't needed any more.
+    psql(`DELETE FROM craft_projects WHERE user_id='${a.id}';`);
     const hat = await paceHat(), other = await paceHat(); dueDays(hat.projectId, 5); dueDays(other.projectId, 9); psql(`UPDATE projects SET name = 'Fake Other Hat' WHERE id='${other.projectId}';`);
     const start = await pageAt(hat.projectId), still = start.page.gifts.find((g) => g.project_id === other.projectId);
     const at = start.page.gifts.map((g) => g.project_id); assert.ok(at.indexOf(hat.projectId) < at.indexOf(other.projectId)); assert.equal(start.gift.section, "Body");

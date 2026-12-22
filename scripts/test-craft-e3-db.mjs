@@ -131,8 +131,11 @@ try {
     const forecastAfter = (await getProjectForecast(A.client, A.id, s.projectId)).forecast;
     assert.equal(forecastAfter.sittings_with_rows, forecastBefore.sittings_with_rows + 1);
     assert.equal(forecastAfter.cadence_minutes_per_day, forecastBefore.cadence_minutes_per_day);
-    assert.ok(forecastAfter.work_left_minutes < forecastBefore.work_left_minutes, "rows 11–15 are done now");
     const paceAfter = (await getCraftPace(A.client, A.id, s.projectId)).projects[0].estimate;
+    assert.equal(paceAfter.rows_left, paceBefore.rows_left - 5, "rows 11–15 are done now");
+    // Slice 3: S3's 20 minutes on row 16, still unfinished, are in no speed. So 15 min over rows 1–5, then 105 over 1–15
+    // (the time left can go up: the 90-minute sitting was slower, and now it counts).
+    assert.deepEqual([paceBefore, paceAfter].map((e) => e.speeds.map((speed) => speed.seconds_per_unit)), [[(15 * 60) / 150], [(105 * 60) / 450]]);
     assert.ok(paceBefore.sittings_without_rows.some((x) => x.id === s.sessions.S1));
     assert.ok(!paceAfter.sittings_without_rows.some((x) => x.id === s.sessions.S1));
     // The same request again: nothing new, nothing written.
