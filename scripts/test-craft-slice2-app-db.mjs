@@ -44,6 +44,7 @@ const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
 const taskCraftRoute = await soft("../src/app/api/tasks/[id]/craft/route.ts"), PV = await soft("../src/lib/craft/pattern-view.ts"), A = await import("../src/lib/craft/actions.ts");
 const { CraftPaceView } = await soft("../src/components/craft/CraftDetails.tsx");
 const First = await soft("../src/lib/craft/check-first.ts");
+const Sheets = await import("../src/components/craft/CraftSheets.tsx");
 const V = await soft("../src/lib/craft/counter-view.ts"), Q = await soft("../src/lib/craft/quiet-timer.ts"), L = await soft("../src/lib/craft/last-change.ts");
 
 const ctx = (projectId) => ({ params: Promise.resolve({ projectId }) });
@@ -516,30 +517,33 @@ try {
     psql(`DELETE FROM projects WHERE id IN ('${Object.values(made).map((p) => p.projectId).join("','")}');`);
   });
 
+  // What the refusal's words name, sent as the screen sends it (S2T db 2, S2U).
+  const hatId = seedPiece(a.id, { name: "Fake Hat 2", sections: [{ name: "Body", word: "round", rows: rows(4, (n) => `Rnd ${n} · knit`), ticked: 1 }] }).projectId;
+  const press = {
+    next: async (m, times) => { for (let i = 0; i < times; i++) await saved(m.projectId, "row", tapNext(await getView(m.projectId))); },
+    plus: async (m, times) => { for (let i = 0; i < times; i++) await saved(m.projectId, "row", tapCount(await getView(m.projectId), "plus")); },
+    /** The Ripped back sheet as it opens (the last round), or from the round the words name. */
+    rip: async (m, fromN) => {
+      const v = await getView(m.projectId), part = v.active_part, choices = A.undoChoices(v.row_states, part.total_rows, 40, v.undo_floor ?? 0, part.current_row);
+      const from = fromN === null ? choices[0] : choices.find((row) => v.row_numbers[row].n === fromN && v.row_numbers[row].section === "Hand");
+      assert.ok(from, `the sheet offers round ${fromN}`);
+      return saved(m.projectId, "frog", A.frogBody(part, A.frogPlan(v.row_states, part.total_rows, part.id, v.rip_sittings, from, part.current_row), { note: "", key: tapKey(), exclude: [] }));
+    },
+  };
+  const knit = async (m, times, end = "pause") => {
+    clearTimer();
+    const was = sessionsOf(m.projectId);
+    await saved(m.projectId, "quiet-timer", { action: "start", part_id: m.m1, client_key: tapKey() });
+    await press.next(m, times); beganAgo(12);
+    if (end === "break") psql(`UPDATE craft_projects SET break_minutes = 60 WHERE project_id='${m.projectId}'; SET session_replication_role = replica; UPDATE craft_timers SET sitting_started_at = now() - interval '300 minutes', running_since = now() - interval '300 minutes' WHERE user_id='${a.id}'; UPDATE craft_counter_changes SET created_at = now() - interval '290 minutes' WHERE project_id='${m.projectId}'; UPDATE task_checklist_items SET completed_at = now() - interval '290 minutes' WHERE completed_at > now() - interval '1 hour' AND task_id IN (SELECT id FROM tasks WHERE project_id='${m.projectId}');`);
+    await saved(end === "switch" ? hatId : m.projectId, "quiet-timer", { action: end === "break" ? "settle" : end, client_key: tapKey(), ...(end === "switch" ? {} : { part_id: m.m1 }) });
+    assert.equal(sessionsOf(m.projectId), was + 1, end);
+  };
+  const mark = (m) => post(m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
+  const reachedAt = async (m, label) => { const r = await mark(m); assert.deepEqual([r.status, r.body.result?.reached_count ?? r.body.result?.repeats ?? r.body.error], [200, doneIn(m.m1, m.segs.hand)], label); return doneIn(m.m1, m.segs.hand); };
+  const refused = async (m) => { const before = shown(m.projectId), r = await mark(m); assert.equal(r.status, 409); assert.equal(r.body.reason, "in_sitting"); assert.equal(shown(m.projectId), before, "nothing was changed"); return r.body.error; };
+
   await test("S2T db 2 Mark reached refused after Next, then pause, a switch or the break, then −: each step the words name, sent as the screen sends it, gets there; several, none counted and a round left partway too", async () => {
-    const hatId = seedPiece(a.id, { name: "Fake Hat 2", sections: [{ name: "Body", word: "round", rows: rows(4, (n) => `Rnd ${n} · knit`), ticked: 1 }] }).projectId;
-    const press = {
-      next: async (m, times) => { for (let i = 0; i < times; i++) await saved(m.projectId, "row", tapNext(await getView(m.projectId))); },
-      plus: async (m, times) => { for (let i = 0; i < times; i++) await saved(m.projectId, "row", tapCount(await getView(m.projectId), "plus")); },
-      /** The Ripped back sheet as it opens (the last round), or from the round the words name. */
-      rip: async (m, fromN) => {
-        const v = await getView(m.projectId), part = v.active_part, choices = A.undoChoices(v.row_states, part.total_rows, 30, v.undo_floor ?? 0);
-        const from = fromN === null ? choices[0] : choices.find((row) => v.row_numbers[row].n === fromN && v.row_numbers[row].section === "Hand");
-        assert.ok(from, `the sheet offers round ${fromN}`);
-        await saved(m.projectId, "frog", A.frogBody(part, A.frogPlan(v.row_states, part.total_rows, part.id, v.rip_sittings, from), { note: "", key: tapKey(), exclude: [] }));
-      },
-    };
-    const knit = async (m, times, end = "pause") => {
-      clearTimer();
-      await saved(m.projectId, "quiet-timer", { action: "start", part_id: m.m1, client_key: tapKey() });
-      await press.next(m, times); beganAgo(12);
-      if (end === "break") psql(`UPDATE craft_projects SET break_minutes = 60 WHERE project_id='${m.projectId}'; SET session_replication_role = replica; UPDATE craft_timers SET sitting_started_at = now() - interval '300 minutes', running_since = now() - interval '300 minutes' WHERE user_id='${a.id}'; UPDATE craft_counter_changes SET created_at = now() - interval '290 minutes' WHERE project_id='${m.projectId}'; UPDATE task_checklist_items SET completed_at = now() - interval '290 minutes' WHERE completed_at > now() - interval '1 hour' AND task_id IN (SELECT id FROM tasks WHERE project_id='${m.projectId}');`);
-      await saved(end === "switch" ? hatId : m.projectId, "quiet-timer", { action: end === "break" ? "settle" : end, client_key: tapKey(), ...(end === "switch" ? {} : { part_id: m.m1 }) });
-      assert.equal(sessionsOf(m.projectId), 1, end);
-    };
-    const mark = (m) => post(m.projectId, "reached", { action: "mark", part_id: m.m1, segment_id: m.segs.hand });
-    const reachedAt = async (m, label) => { const r = await mark(m); assert.deepEqual([r.status, r.body.result?.reached_count ?? r.body.result?.repeats ?? r.body.error], [200, doneIn(m.m1, m.segs.hand)], label); return doneIn(m.m1, m.segs.hand); };
-    const refused = async (m) => { const before = shown(m.projectId), r = await mark(m); assert.equal(r.status, 409); assert.equal(r.body.reason, "in_sitting"); assert.equal(shown(m.projectId), before, "nothing was changed"); return r.body.error; };
     const ONE = "Not marked: round 21 was counted in a saved sitting, then taken off. If you knitted it, tap Next, then Mark reached. If not: Ripped back in the ⋯ menu, Rip back, tap + once, then Mark reached. Nothing was changed.";
     for (const end of ["pause", "switch", "break"]) {
       const make = async () => { const m = await mittensAt20(); await knit(m, 1, end); await correct(a, m.m1, 20); age(m.projectId); assert.equal(await refused(m), ONE, end); return m; };
@@ -561,6 +565,101 @@ try {
     assert.equal(await refused(part), "Not marked: round 21 isn't finished but is in a saved sitting. When you've knitted it, tap Next, then Mark reached. Nothing was changed.");
     await press.next(part, 1); assert.equal(await reachedAt(part, "partway: Next"), 21);
     clearTimer();
+  });
+
+  /** Log sitting for the round being worked on, left partway (none finished). */
+  const leavePartway = async (m, minutes = 10) => {
+    const v = await getView(m.projectId), t = Date.now(), at = v.active_part.current_row;
+    await saved(m.projectId, "sittings", { part_id: m.m1, use_timer: false, timer_version: null, minutes, started_at: new Date(t - 1200000).toISOString(), ended_at: new Date(t - 600000).toISOString(), from_row: at - 1, to_row: at - 1, to_quarter: 0, expected_row: at, note: null, idempotency_key: tapKey(), in_progress: true });
+  };
+  await test("S2U db 1 the refusal names Ripped back only where it gets there: a round both finished and partway, and one whose partway place outlived its link, get Next only (and Ripped back really is refused); 40 + taps still reach the named round, 41 don't", async () => {
+    const NEXT = (which, them, taps) => `Not marked: ${which} counted in a saved sitting, then taken off. If you knitted ${them}, tap Next${taps}, then Mark reached. Nothing was changed.`;
+    const both = async () => { const m = await mittensAt20(); await knit(m, 1); await correct(a, m.m1, 20); age(m.projectId); await leavePartway(m); assert.equal(await refused(m), NEXT("round 21 was", "it", "")); return m; };
+    const yes = await both(); await press.next(yes, 1); assert.equal(await reachedAt(yes, "both: Next"), 21);
+    // What round 2 told her to do: the place in the sitting's details stays, so it is refused again, now with no link left.
+    const old = await both(); await press.rip(old, null); await press.plus(old, 1);
+    const state = (await getView(old.projectId)).row_states.find((s) => s.row === 48);
+    assert.deepEqual([state.done, state.linked, state.in_progress, state.kept_partway], [false, false, false, true], "only the details are left");
+    assert.equal(await refused(old), "Not marked: round 21 isn't finished but is in a saved sitting. When you've knitted it, tap Next, then Mark reached. Nothing was changed.");
+    await press.next(old, 1); assert.equal(await reachedAt(old, "details only: Next"), 21);
+    // A round counted later, over that surviving detail, then taken off again.
+    const again = await both(); await press.rip(again, null); await press.plus(again, 1); await knit(again, 1); await correct(a, again.m1, 20); age(again.projectId);
+    assert.equal(await refused(again), NEXT("round 21 was", "it", "")); await press.next(again, 1); assert.equal(await reachedAt(again, "counted over details: Next"), 21);
+    // The picker's 40: at 61 with 20 left, + 40 times shows rounds 21 to 60; at 62, + 41 times would show 22 to 61.
+    const far = async (times) => { const m = await mittensAt20(); await knit(m, times); await correct(a, m.m1, 20); age(m.projectId); return m; };
+    const edge = await far(41);
+    assert.match(await refused(edge), /^Not marked: rounds 21–61 were counted .* tap Next 41 times, .* If not: tap \+ 40 times, then Ripped back in the ⋯ menu from round 21, Rip back, then Mark reached\./);
+    await press.plus(edge, 40); await press.rip(edge, 21); assert.equal(await reachedAt(edge, "40: +, rip"), 20);
+    const past = await far(42);
+    assert.equal(await refused(past), NEXT("rounds 21–62 were", "that far", " 42 times"));
+    await press.next(past, 42); assert.equal(await reachedAt(past, "41: Next"), 62);
+    clearTimer();
+  });
+
+  await test("S2U db 2 Ripped back and Undo rounds… on an open measured section: the sheet says what the server does, with a later section's rows saved, none after it, or one ticked there; from a saved sitting or none; then Next and Mark reached; a fixed section is unchanged", async () => {
+    const words = (view, mode, to) => renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view, part: view.active_part, send: async () => ({ ok: true }), initialMode: mode, initialTo: to }))
+      .replace(/<!-- -->/g, "").replace(/&#x27;/g, "'").match(/Unticks [^<]*/)?.[0];
+    const only = async () => { // the open section is the piece's last: no row after it
+      const p = seedPiece(a.id, { name: "Fake Sleeve 2", sections: [{ name: "Cuff", word: "round", rows: rows(4, (n) => `Rnd ${n} · k2, p2`), ticked: 4 }, { name: "Hand", word: "round", rows: [], room: 80, check: "Check: sleeve 17 in from the cuff?" }] });
+      const changes = { kind: "measured", measure_text: "sleeve 17 in from the cuff", measure_amount: 17, measure_unit: "in", estimate_repeats: 72, lines: [{ words: "knit" }] };
+      const pv = await rpc(a, "craft_section_structure", { p_segment_id: p.segs.Hand, p_action: "preview", p_changes: changes });
+      await rpc(a, "craft_section_structure", { p_segment_id: p.segs.Hand, p_action: "commit", p_changes: changes, p_fingerprint: pv.fingerprint });
+      await correct(a, p.part, 20); age(p.projectId);
+      return { projectId: p.projectId, m1: p.part, segs: { hand: p.segs.Hand } };
+    };
+    const ticked = async () => { // a later section already has a ticked round
+      const m = await mittensAt20();
+      psql(`UPDATE task_checklist_items SET is_done = true, completed_at = '2026-12-10T23:00:00Z' WHERE craft_part_id='${m.m1}' AND craft_row = (SELECT from_row FROM craft_segments WHERE id='${m.segs.top}');`);
+      return m;
+    };
+    const ticks = (m) => psql(`SELECT coalesce(string_agg(craft_row::text, ',' ORDER BY craft_row), '') FROM task_checklist_items WHERE craft_part_id='${m.m1}' AND is_done;`).split(",").map(Number);
+    /** Goes back `count` rounds in a mode; the sheet's words, its plan and the database must agree. */
+    const back = async (m, mode, count, label) => {
+      const v = await getView(m.projectId), part = v.active_part, was = ticks(m), n = v.place.done;
+      const choices = A.undoChoices(v.row_states, part.total_rows, mode === "rip" ? 40 : undefined, v.undo_floor ?? 0, part.current_row), from = choices[count - 1];
+      assert.equal(choices[0], part.current_row - 1, `${label}: the first choice is the round before the place`);
+      const said = words(v, mode, from), first = n - count + 1;
+      assert.ok(said?.startsWith(count === 1 ? `Unticks Hand round ${n}` : `Unticks Hand rounds ${first}–${n}`) && new RegExp(`(Hand )?[Rr]ound ${first} next\\.$`).test(said), `${label}: ${said}`);
+      const r = mode === "rip" ? await press.rip(m, first) : await saved(m.projectId, "row", { part_id: part.id, mode: "undo", expected_row: part.current_row, to_row: from });
+      const plan = mode === "rip" ? A.frogPlan(v.row_states, part.total_rows, part.id, v.rip_sittings, from, part.current_row) : A.fixCountPlan(v.row_states, part.total_rows, from, part.current_row);
+      assert.deepEqual(was.filter((row) => !ticks(m).includes(row)), mode === "rip" ? plan.ripped : plan.untick, `${label}: exactly those rounds`);
+      assert.equal((mode === "rip" ? plan.ripped : plan.untick).length, count);
+      assert.equal(r.view.active_part.current_row, mode === "rip" ? plan.from : plan.next, `${label}: the next round`);
+      assert.equal(doneIn(m.m1, m.segs.hand), n - count);
+      return { plan, result: r.result, said };
+    };
+    /** Next still counts, and the section can be marked reached once its saved rounds are counted again or ripped. */
+    const goesOn = async (m, label) => { const n = doneIn(m.m1, m.segs.hand); await press.next(m, 1); assert.equal(doneIn(m.m1, m.segs.hand), n + 1, `${label}: Next`); assert.equal(await reachedAt(m, `${label}: Mark reached`), n + 1); };
+    for (const [label, make] of [["rows after", mittensAt20], ["none after", only], ["ticked after", ticked]]) {
+      for (const mode of ["rip", "undo"]) for (const count of [1, 3]) {
+        const m = await make(); clearTimer();
+        await back(m, mode, count, `${label}, ${mode} ${count}`);
+        await goesOn(m, `${label}, ${mode} ${count}`);
+      }
+      // One round, then several, already taken off (the place is a saved round now), then ripped further.
+      for (const off of [1, 3]) { const m = await make(); await correct(a, m.m1, 20 - off); age(m.projectId); await back(m, "rip", 2, `${label}, ${off} off`); await goesOn(m, `${label}, ${off} off`); }
+      // From a saved sitting: part of it, then all of it with one round more.
+      const part = await make(); await knit(part, 3);
+      const some = await back(part, "rip", 1, `${label}, sitting in part`);
+      assert.deepEqual([some.plan.all.length, some.plan.partly.length, some.result.excluded.length, some.result.links_removed], [0, 1, 0, 1]);
+      await goesOn(part, `${label}, sitting in part`);
+      const whole = await make(); await knit(whole, 2);
+      const all = await back(whole, "rip", 3, `${label}, whole sitting`);
+      assert.deepEqual([all.plan.all.map((s) => s.id), all.result.excluded.length, all.result.links_removed], [all.result.excluded, 1, 2]);
+      await goesOn(whole, `${label}, whole sitting`);
+      clearTimer();
+    }
+    // Ripped rounds come back with + (the sheet's hint says Fix count): the count and the place are as before.
+    const undone = await mittensAt20(), before = (await getView(undone.projectId)).active_part.current_row;
+    await back(undone, "rip", 2, "put back"); await press.plus(undone, 2);
+    assert.deepEqual([doneIn(undone.m1, undone.segs.hand), (await getView(undone.projectId)).active_part.current_row], [20, before]);
+    // A fixed section: the same as before this round.
+    const hat = seedPiece(a.id, { name: "Fake Hat 3", sections: [{ name: "Body", word: "round", rows: rows(8, (n) => `Rnd ${n} · knit`), ticked: 5 }] }); age(hat.projectId);
+    const hv = await getView(hat.projectId), hp = hv.active_part;
+    assert.deepEqual(A.undoChoices(hv.row_states, hp.total_rows, 40, 0, hp.current_row), A.undoChoices(hv.row_states, hp.total_rows, 40, 0));
+    const fixed = A.frogPlan(hv.row_states, hp.total_rows, hp.id, hv.rip_sittings, 4, hp.current_row);
+    assert.deepEqual(fixed, A.frogPlan(hv.row_states, hp.total_rows, hp.id, hv.rip_sittings, 4));
+    assert.equal((await saved(hat.projectId, "frog", A.frogBody(hp, fixed, { note: "", key: tapKey(), exclude: [] }))).view.active_part.current_row, 4);
   });
 } finally {
   clearTimer();

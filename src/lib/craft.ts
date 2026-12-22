@@ -1,6 +1,6 @@
 /** Pure read model. Checklist ticks are the only source of row progress. */
 import { etDateOf } from "@/lib/work-sessions/parse";
-import { LONG_RUN_MINUTES, SITTING_MAX_MINUTES, countFromCheckText, isCountItemText, timerElapsedAt, type OtherPartRows, type RowState, type RowWord } from "@/lib/craft/actions";
+import { LONG_RUN_MINUTES, RIP_CHOICES, SITTING_MAX_MINUTES, countFromCheckText, isCountItemText, timerElapsedAt, type OtherPartRows, type RowState, type RowWord } from "@/lib/craft/actions";
 import type { Database } from "@/types/supabase.generated";
 import type { RavelryState } from "@/lib/ravelry/types";
 import { counterWords, sectionNumbers, type ReachPlan, type SectionNo, type SectionStart } from "@/lib/craft/counter";
@@ -103,7 +103,7 @@ export interface CraftCounterChange {
 }
 
 /** S3: how far back the "Ripped back" sheet offers rows (the rows it lists, newest first). */
-export const RIP_CHOICES = 40;
+export { RIP_CHOICES };
 
 /** S3: a sitting the "Ripped back" sheet may change: all its links (part and row; null for a row of no part). */
 export interface RipSitting {
@@ -402,6 +402,8 @@ export function buildCraftView(input: CraftInput) {
   // 074: "linked" = finished in a sitting; a row in progress somewhere is shown and counted apart.
   const linkedItems = new Set(input.session_items.filter((link) => !link.in_progress).map((link) => link.checklist_item_id));
   const inProgressItems = new Set(input.session_items.filter((link) => link.in_progress).map((link) => link.checklist_item_id));
+  // Slice 2: the rows a saved sitting's details name as left partway (Ripped back takes the link, not this).
+  const partwayKept = new Set(input.sitting_details.filter((detail) => detail.in_progress_row !== null).map((detail) => `${detail.part_id}:${detail.in_progress_row}`));
   const correctedItems = new Set(input.corrected_ids ?? []);
   const timerRow = input.timer;
   // FR1: "ticked since this project's timer sitting started" (073 compares completed_at with sitting_started_at).
@@ -418,6 +420,7 @@ export function buildCraftView(input: CraftInput) {
     .map((item) => ({ row: item.craft_row as number, done: item.is_done, linked: linkedItems.has(item.id), in_progress: inProgressItems.has(item.id),
       today: Boolean(item.is_done && item.completed_at && etDateOf(item.completed_at) === today),
       since_timer: sinceTimer(item), done_at: item.is_done ? item.completed_at : null, units: item.unit_count ?? null, type: item.work_type ?? null, text: item.text,
+      ...(!inProgressItems.has(item.id) && partwayKept.has(`${partId}:${item.craft_row}`) ? { kept_partway: true } : {}),
       ...(raisedItem(item) ? { raised: true } : {}), ...(item.is_done && correctedItems.has(item.id) ? { corrected: true } : {}) }))
     .sort((a, b) => a.row - b.row);
   const row_states: RowState[] = active_part ? rowStatesOf(active_part.id) : [];

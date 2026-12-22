@@ -907,5 +907,63 @@ await test("S2T 3 Mark reached refused for a round in a saved sitting: the brief
   for (const reason of ["already_reached", "not_measured", "check_changed", "knitted_since"]) assert.doesNotMatch(M.counterRefusalText({ reason }, "round", "reached"), /Ripped back/);
 });
 
+const A = await import("../src/lib/craft/actions.ts"), { RIP_CHOICES } = await import("../src/lib/craft.ts");
+await test("S2U 1 the refusal's 'If not' only where Ripped back gets there: not for a round that is also partway (its link, or only the sitting's details), and only while the picker, after the + taps, still holds the named round (40, not 41)", () => {
+  const says = (flags, current = 21) => {
+    const row_states = Array.from({ length: Math.max(...Object.keys(flags).map(Number)) }, (_, i) => ({ row: i + 1, done: i + 1 < current, linked: false, in_progress: false, ...flags[i + 1] }));
+    return M.inSittingText({ active_part: { id: "p", current_row: current }, row_numbers: Object.fromEntries(row_states.map((s) => [s.row, { n: s.row }])), row_states, segments: [{ id: "s", from_row: 1, to_row: 200 }] }, { part_id: "p", segment_id: "s" }, "round");
+  };
+  const counted = "Not marked: round 21 was counted in a saved sitting, then taken off. If you knitted it, tap Next, then Mark reached. Nothing was changed.";
+  assert.equal(says({ 21: { linked: true, in_progress: true } }), counted);
+  assert.equal(says({ 21: { linked: true, kept_partway: true } }), counted);
+  assert.equal(says({ 21: { kept_partway: true } }), "Not marked: round 21 isn't finished but is in a saved sitting. When you've knitted it, tap Next, then Mark reached. Nothing was changed.");
+  assert.equal(says({ 21: { linked: true }, 22: { linked: true, in_progress: true } }), "Not marked: rounds 21–22 were counted in a saved sitting, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. Nothing was changed.");
+  assert.match(says({ 20: { kept_partway: true }, 21: { linked: true } }), /If not: Ripped back/, "a round that is counted again isn't in the way");
+  // What the words name, against the sheet's own list once + has been tapped that often.
+  for (const last of [22, 60, 61, 62, 63, 100]) {
+    const text = says({ [last]: { linked: true } }), then = Array.from({ length: last }, (_, i) => ({ row: i + 1, done: i + 1 < last, linked: false }));
+    const offered = A.undoChoices(then, 200, RIP_CHOICES, 0, last).includes(21);
+    assert.deepEqual([/If not: tap \+ .* from round 21, /.test(text), offered], [last <= 61, last <= 61], `last ${last}`);
+  }
+});
+
+await test("S2U 2 the view knows a partway place left only in a sitting's details, for that piece and round; one still linked, and an older sitting without one, say nothing new", () => {
+  const detail = (part_id, in_progress_row) => ({ session_id: `x${part_id}${in_progress_row}`, part_id, from_row: 1, to_row: 1, from_quarter: 0, to_quarter: 0, in_progress_row, adjust_minutes: 0 });
+  const view = (extra) => buildCraftView({ ...project([mitten1(HAND(20)), mitten2()]), ...extra });
+  const kept = (v) => v.row_states.filter((s) => s.kept_partway).map((s) => s.row);
+  assert.deepEqual(kept(view({ sitting_details: [detail("m1", 30), detail("m2", 29), detail("m1", null), detail(null, 28)] })), [30]);
+  assert.deepEqual(kept(view({})), []);
+  const linked = view({ sitting_details: [detail("m1", 30)], session_items: [{ session_id: "xm130", checklist_item_id: "m1-Hand:20", in_progress: true }] });
+  assert.deepEqual([kept(linked), linked.row_states.find((s) => s.row === 30).in_progress], [[], true]);
+});
+
+await test("S2U 3 Undo rounds… and Ripped back use the piece's real place: on an open measured section with a later round already ticked they offer, name and send this section's rounds; listed sections and the scarf give what they gave", () => {
+  const sheet = (v, props = {}) => words(html(Sheets.UndoRowsSheet, { open: true, onClose() {}, view: v, part: v.active_part, send, ...props }));
+  for (const top of [0, 1]) {
+    const v = buildCraftView(project([mitten1(HAND(20), top), mitten2()])), part = v.active_part;
+    assert.equal(part.current_row, 31, "the Hand is rounds 11 to 30, the next has no saved round");
+    const undo = sheet(v, { initialTo: 29 }), rip = sheet(v, { initialMode: "rip", initialTo: 29 });
+    assert.doesNotMatch(undo + rip, /Top decreases/, `${top} ticked in Top decreases`);
+    assert.match(undo, /Unticks Hand rounds 19–20\. (Hand · )?[Rr]ound 19 next\./);
+    assert.match(rip, /Unticks Hand rounds 19–20\. .*(Hand · )?[Rr]ound 19 next\./);
+    const plan = A.frogPlan(v.row_states, part.total_rows, part.id, v.rip_sittings, 29, part.current_row), body = A.frogBody(part, plan, { note: "", key: "k", exclude: [] });
+    assert.deepEqual([body.expected_row, body.from_row, body.to_row, plan.ripped], [31, 29, 30, [29, 30]]);
+    const back = A.fixCountPlan(v.row_states, part.total_rows, 29, part.current_row);
+    assert.deepEqual([back.untick, back.next], [[29, 30], 29]);
+  }
+  const scarf = piece("s", "Moss scarf", [{ name: "Border", rows: range(8, () => "knit across"), ticked: 8 }, { name: "Seed stitch", rows: range(40, () => "knit"), ticked: 27 }], { word: "row", stitches: 29 });
+  for (const v of [buildCraftView(project([scarf])), buildCraftView(hat(5)), buildCraftView(hat(0))]) {
+    const p = v.active_part, rows = v.row_states;
+    assert.deepEqual(A.undoChoices(rows, p.total_rows, RIP_CHOICES, 0, p.current_row), A.undoChoices(rows, p.total_rows, RIP_CHOICES));
+    for (const row of A.undoChoices(rows, p.total_rows)) {
+      assert.deepEqual(A.fixCountPlan(rows, p.total_rows, row, p.current_row), A.fixCountPlan(rows, p.total_rows, row));
+      assert.deepEqual(A.frogPlan(rows, p.total_rows, p.id, v.rip_sittings, row, p.current_row), A.frogPlan(rows, p.total_rows, p.id, v.rip_sittings, row));
+    }
+  }
+  // Every call in the sheet passes the place (the sheet as opened, and the live piece after "Changed since").
+  const code = src("src/components/craft/CraftSheets.tsx");
+  for (const call of code.match(/\b(undoChoices|fixCountPlan|frogPlan)\([^\n]*?part\.total_rows[^\n]*/gi)) assert.match(call, /(part|livePart)\.current_row\)/);
+});
+
 console.log(`\nCraft slice 2 app: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

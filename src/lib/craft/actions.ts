@@ -17,6 +17,8 @@ export const UNDO_TOAST_MS = 8500;
 export const VIEW_REFRESH_MS = 30_000;
 /** The "Undo rows…" sheet lists at most this many ticked rows. */
 export const UNDO_CHOICES = 12;
+/** How many of the latest ticked rows "Ripped back" offers. */
+export const RIP_CHOICES = 40;
 /** FR5 (Sol 2): one Done or "Mark all done" ticks at most this many checks per call (074's craft_check and the route). */
 export const CRAFT_CHECK_IDS_MAX = 500;
 /** FR5: check ids in calls of at most CRAFT_CHECK_IDS_MAX ("Mark all done" with more sends several, in order). */
@@ -40,6 +42,8 @@ export interface RowState {
   today: boolean; since_timer?: boolean; units?: number | null; type?: string | null;
   /** S3: worked on in a saved sitting but not finished there. */
   in_progress?: boolean;
+  /** Slice 2: a saved sitting's details still name it as left partway though its link is gone (Ripped back, or edited out). */
+  kept_partway?: boolean;
   /** S3: when it was ticked (null while unticked). */
   done_at?: string | null;
   /** S3 FR3: the row item's text ("Rnd 29 · knit (US 7)"); absent = a bare "Row N" label. */
@@ -169,19 +173,19 @@ export function namedRowText(word: RowWord, row: number, names?: RowNames | null
 /**
  * Fix count to `to` (the row to be on): ticks the unticked rows from the current row up to
  * `to`, or unticks the rows from `to` up to the current row; nothing outside. Same as
- * 073's craft_rows fix/undo.
+ * 073's craft_rows fix/undo. `current` = the piece's real place (its current_row): in an open measured section it has
+ * no saved row, so the rows alone would give a later section's next one.
  */
-export function fixCountPlan(rows: RowState[], total: number, to: number) {
-  const current = currentRowOf(rows, total);
+export function fixCountPlan(rows: RowState[], total: number, to: number, current = currentRowOf(rows, total)) {
   const tick = to > current ? rows.filter((s) => s.row >= current && s.row < to && !s.done).map((s) => s.row).sort((a, b) => a - b) : [];
   const untick = to < current ? rows.filter((s) => s.row >= to && s.row < current && s.done).map((s) => s.row).sort((a, b) => a - b) : [];
   const after = rows.map((s) => ({ ...s, done: tick.includes(s.row) ? true : untick.includes(s.row) ? false : s.done }));
-  return { current, to, tick, untick, next: currentRowOf(after, total), linked: untick.filter((row) => rows.find((s) => s.row === row)?.linked) };
+  const next = untick.length ? untick[0] : tick.length ? currentRowOf(after, total) : current;
+  return { current, to, tick, untick, next, linked: untick.filter((row) => rows.find((s) => s.row === row)?.linked) };
 }
 
-/** Ticked rows just below the current row, newest (highest) first: the "Undo rows…" choices. */
-export function undoChoices(rows: RowState[], total: number, limit = UNDO_CHOICES, floor = 0): number[] {
-  const current = currentRowOf(rows, total);
+/** Ticked rows just below the current row (the piece's real place, as above), newest (highest) first: the "Undo rows…" choices. */
+export function undoChoices(rows: RowState[], total: number, limit = UNDO_CHOICES, floor = 0, current = currentRowOf(rows, total)): number[] {
   // 084 fix round 1: `floor` = the last number of the newest reached measured section below the place (the view's
   // undo_floor). Its rounds are never offered: Undo rows… and Ripped back stop at its end (its Undo Mark reached first).
   return rows.filter((s) => s.done && s.row < current && s.row > floor).map((s) => s.row).sort((a, b) => b - a).slice(0, limit);
@@ -556,10 +560,9 @@ export function frogReason(word: RowWord, from: number, to: number, names?: RowN
  * What "Ripped back to row N" does, as 074's craft_frog decides it: rows N to current − 1 unticked;
  * every link to them and to the current row (worked partway, ripped out with them) removed from its
  * sitting; sittings left with nothing are all ripped (left out of speed); the rest are partly ripped
- * (left out only when ticked in the sheet); sittings already left out keep their reason.
+ * (left out only when ticked in the sheet); sittings already left out keep their reason. `current` = the piece's real place.
  */
-export function frogPlan(rows: RowState[], total: number, partId: string, sittings: RipSittingFacts[], from: number) {
-  const current = currentRowOf(rows, total);
+export function frogPlan(rows: RowState[], total: number, partId: string, sittings: RipSittingFacts[], from: number, current = currentRowOf(rows, total)) {
   const to = current - 1;
   const ripped = rows.filter((s) => s.row >= from && s.row <= to).map((s) => s.row).sort((a, b) => a - b);
   const hit = (link: RipSittingFacts["links"][number]) => link.part_id === partId && link.row !== null && link.row >= from && link.row <= current;

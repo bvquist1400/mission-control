@@ -253,26 +253,26 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
   const { view, part } = snap;
   const word = part.row_word as RowWord;
   const [mode, setMode] = useState<"undo" | "rip">(initialMode);
-  const choices = undoChoices(view.row_states, part.total_rows, undefined, view.undo_floor ?? 0);
+  const choices = undoChoices(view.row_states, part.total_rows, undefined, view.undo_floor ?? 0, part.current_row);
   const [to, setTo] = useState<number | null>(initialTo !== undefined && choices.includes(initialTo) ? initialTo : choices[0] ?? null);
-  const ripChoices = undoChoices(view.row_states, part.total_rows, RIP_CHOICES, view.undo_floor ?? 0);
+  const ripChoices = undoChoices(view.row_states, part.total_rows, RIP_CHOICES, view.undo_floor ?? 0, part.current_row);
   const [ripFrom, setRipFrom] = useState<number | null>(initialTo !== undefined && ripChoices.includes(initialTo) ? initialTo : ripChoices[0] ?? null);
   const [exclude, setExclude] = useState<string[]>([]);
   const [note, setNote] = useState("");
   const [key, setKey] = useState(newIdempotencyKey);
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const names: RowNames = view.row_numbers;
-  const plan = to === null ? null : fixCountPlan(view.row_states, part.total_rows, to);
+  const plan = to === null ? null : fixCountPlan(view.row_states, part.total_rows, to, part.current_row);
   const ripMin = ripChoices.length ? Math.min(...ripChoices) : null;
   const ripMax = ripChoices.length ? Math.max(...ripChoices) : null;
-  const frog = ripFrom === null ? null : frogPlan(view.row_states, part.total_rows, part.id, view.rip_sittings, ripFrom);
+  const frog = ripFrom === null ? null : frogPlan(view.row_states, part.total_rows, part.id, view.rip_sittings, ripFrom, part.current_row);
   const leftOut = frog ? frog.all.length + frog.partly.filter((s) => exclude.includes(s.id)).length : 0;
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (retake()) {
-      const next = undoChoices(live.row_states, livePart.total_rows, undefined, live.undo_floor ?? 0);
+      const next = undoChoices(live.row_states, livePart.total_rows, undefined, live.undo_floor ?? 0, livePart.current_row);
       setTo(to !== null && next.includes(to) ? to : next[0] ?? null);
-      const nextRip = undoChoices(live.row_states, livePart.total_rows, RIP_CHOICES, live.undo_floor ?? 0);
+      const nextRip = undoChoices(live.row_states, livePart.total_rows, RIP_CHOICES, live.undo_floor ?? 0, livePart.current_row);
       setRipFrom(ripFrom !== null && nextRip.includes(ripFrom) ? ripFrom : nextRip[0] ?? null);
       setExclude([]); setKey(newIdempotencyKey());
       setState({ busy: false, error: null });
@@ -325,7 +325,7 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
                       <label data-on={to === row ? "true" : undefined}>
                         <input type="radio" name="craft-undo" value={row} checked={to === row} onChange={() => setTo(row)} />
                         <span>{namedPlaceShort(word, row, names)}</span>
-                        <small>unticks {namedRowsShort(word, fixCountPlan(view.row_states, part.total_rows, row).untick, names)}</small>
+                        <small>unticks {namedRowsShort(word, fixCountPlan(view.row_states, part.total_rows, row, part.current_row).untick, names)}</small>
                       </label>
                     </Fragment>
                   );
