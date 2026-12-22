@@ -8,6 +8,7 @@
 // Part C: the right pane's tabs, Pace's Add back, Log sitting on measured sections and the task panel (S2C, on 14b8630 each fails).
 // Before the reviews: Not yet on a step due before this round counts nothing (S2N, on 9257e1f each fails).
 // Fix round 1: taps a settle can't drop, minutes before a pause, switching projects, plain fabric only, one instruction for both panes, a due step before Match (S2R, on f73ddff each fails).
+// Small round 2: finished projects under Finished, Mark reached's refusal in words that work (S2T, on 00c780b each fails).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -840,6 +841,70 @@ await test("S2R 8 a step due before round 1 comes before Match: its words and Do
   const matched = mitten2(HAND(0, { match: "m1-Hand" }));
   assert.deepEqual([cue([step("a", THUMB, 100, false)], matched).button, cue([step("a", THUMB, 100, true)], matched).button], ["Done", "Undo match"]);
   assert.deepEqual([cue([step("a", THUMB, 100, false)], null).button, cue([step("a", THUMB, 100, true)], null)], ["Done", { ...MATCH, text: "5 more rounds after this one.", button: null }], "no other mitten to match");
+});
+
+// ── Small round 2: finished projects in the list, and Mark reached's refusal ─────
+await test("S2T 1 finished = stage Done or Cancelled, or every piece finished; On Hold, no pieces, an open measured section and one finished piece of two stay with the rest", () => {
+  const one = (id, stage, pieces, active) => { const p = project(pieces.length ? pieces : [hatPiece(id, 0)], active ? { active } : {}); return { craft_projects: [{ project_id: id, craft: "knit", active_part_id: active ?? null }], projects: [{ id, name: id, ...(stage ? { stage } : {}) }], parts: pieces.length ? p.parts.map((x) => ({ ...x, project_id: id })) : [], items: p.items, segments: p.segments }; };
+  const hatPiece = (id, ticked) => piece(`${id}-p`, "Hat", [{ name: "Body", rows: range(4, () => "knit"), ticked }]), second = (id) => piece(`${id}-q`, "Pompom", [{ name: "Top", rows: range(2, () => "knit") }], { sort: 1 });
+  const finished = (...args) => { const [option] = buildCraftProjectList(one("x", ...args)); return [option.finished ?? null, option.place]; };
+  assert.deepEqual(finished("Done", [hatPiece("x", 1)]), ["Finished", "Round 2 of 4"], "whatever its count says");
+  assert.deepEqual(finished("Cancelled", [hatPiece("x", 1)])[0], "Cancelled");
+  assert.deepEqual(finished("Cancelled", [hatPiece("x", 4)])[0], "Cancelled");
+  for (const stage of ["On Hold", "Planned", "Ready", "In Progress", "Blocked", "Review", "Proposed", null]) assert.equal(finished(stage, [hatPiece("x", 1)])[0], null, String(stage));
+  assert.deepEqual(finished("Planned", [hatPiece("x", 4)]), ["Finished", "Finished"], "every piece finished");
+  const [two] = buildCraftProjectList(one("x", "Planned", [hatPiece("x", 4), second("x")], "x-p"));
+  assert.equal(two.finished, undefined, "the active piece is finished, the other isn't");
+  assert.equal(finished("Planned", [piece("x-p", "Cowl", [{ name: "Body", measured: { text: "cowl 8 in", estimate: 5 }, done: 9 }])])[0], null, "past the estimate, still open");
+  assert.equal(finished("Planned", [])[0], null, "no pieces yet");
+  assert.equal(finished("Done", [])[0], "Finished");
+});
+
+await test("S2T 2 Your projects: Finished is one closed row under the list, with its number, a real button; the shown project is always in the main list, once; Cancelled and Finished are the second lines; links stay links", () => {
+  const p = (id, finished = null, place = "Round 5 of 24") => ({ id, name: `Project ${id}`, craft: "knit", progress: "round 5 of 24", section: "Body", place, ...(finished ? { finished } : {}) });
+  const show = (projects, currentId = "a", change = STILL) => html(Chrome.ProjectsDialog, { projects, currentId, currentName: `Project ${currentId}`, change, unsaved: "No answer.", onClose() {} });
+  const split = (markup) => { const at = markup.indexOf('<div class="ck-lines ck-over">'); return at < 0 ? [markup, null] : [markup.slice(0, at), markup.slice(at)]; };
+  const names = (markup) => [...markup.matchAll(/Project (\w+)<small>([^<]*)/g)].map((m) => [m[1], m[2]]);
+  const [main, over] = split(show([p("a"), p("b", "Finished"), p("c"), p("d", "Cancelled")]));
+  assert.deepEqual(names(main), [["a", "Body · Round 5 of 24"], ["c", "Body · Round 5 of 24"]], "today's order and look");
+  assert.deepEqual(names(over), [["b", "Finished"], ["d", "Cancelled"]], "never a round");
+  const row = over.match(/<button type="button" class="ck-line" aria-expanded="false" aria-controls="([^"]+)">([\s\S]*?)<\/button><div id="([^"]+)" hidden="">/);
+  assert.ok(row, over.slice(0, 500));
+  assert.deepEqual([row[1] === row[3], words(row[2])], [true, "Finished 2 projects"]);
+  assert.match(over, /<a class="ck-line" href="\/craft\/b"|<a[^>]*href="\/craft\/b"[^>]*class="ck-line"/);
+  assert.match(words(split(show([p("a"), p("b", "Finished")]))[1]), /^Finished 1 project /);
+  assert.equal(split(show([p("a"), p("c")]))[1], null, "none finished: no row");
+  const [shown, rest] = split(show([p("a"), p("b", "Finished"), p("c", "Finished")], "b"));
+  assert.deepEqual([names(shown).map(([id]) => id), names(rest).map(([id]) => id)], [["a", "b"], ["c"]]);
+  assert.match(shown, /aria-current="page"[\s\S]*?Project b/);
+  const [only, others] = split(show([p("a", "Finished"), p("b", "Finished")], "a"));
+  assert.deepEqual([names(only).map(([id]) => id), names(others).map(([id]) => id)], [["a"], ["b"]], "every project finished: the shown one stays in the list");
+  assert.equal(split(show([p("a", "Finished")]))[1], null, "the only one is on the screen");
+  const failed = show([p("a"), p("b", "Finished")], "a", { ...STILL, failed: "b" });
+  assert.match(words(failed), /No answer\. ?Retry ?Open Project b anyway/);
+  const chrome = src("src/components/craft/CraftChrome.tsx");
+  assert.match(chrome, /const \[open, setOpen\] = useState\(false\)/, "closed each time the dialog opens");
+  assert.match(src("src/components/craft/CraftScreen.tsx"), /\{sheet === "projects" && <ProjectsDialog/, "a new dialog each time");
+});
+
+const M = await import("../src/lib/craft/measured.ts");
+await test("S2T 3 Mark reached refused for a round in a saved sitting: the brief's words for one counted round; several, a gap, none counted, one left partway, rows, and a piece that moved each say what is true", () => {
+  const says = ({ current = 21, held = [[21, "linked"]], n = (row) => row, word = "round", from = 1, part = "p", message } = {}) => {
+    const last = Math.max(current, ...held.map(([row]) => row));
+    const row_states = Array.from({ length: last }, (_, i) => i + 1).map((row) => ({ row, done: row < current, linked: held.some(([r, how]) => r === row && how === "linked"), in_progress: held.some(([r, how]) => r === row && how === "partway") }));
+    return M.inSittingText({ active_part: { id: "p", current_row: current }, row_numbers: Object.fromEntries(row_states.map((s) => [s.row, { n: n(s.row) }])), row_states, segments: [{ id: "s", from_row: from, to_row: 100 }] }, { part_id: part, segment_id: "s", message }, word);
+  };
+  assert.equal(says(), "Not marked: round 21 was counted in a saved sitting, then taken off. If you knitted it, tap Next, then Mark reached. If not: Ripped back in the ⋯ menu, Rip back, tap + once, then Mark reached. Nothing was changed.");
+  assert.match(says({ current: 48, held: [[48, "linked"]], from: 28, n: (row) => row - 27 }), /^Not marked: round 21 was counted/, "the section's own number");
+  assert.match(says({ word: "row" }), /^Not marked: row 21 was counted/);
+  assert.equal(says({ held: [[21, "linked"], [22, "linked"]] }), "Not marked: rounds 21–22 were counted in a saved sitting, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. If not: tap + once, then Ripped back in the ⋯ menu from round 21, Rip back, then Mark reached. Nothing was changed.");
+  assert.match(says({ current: 19, held: [[21, "linked"]] }), /^Not marked: round 21 was counted .* tap Next 3 times, .* If not: tap \+ 2 times, then Ripped back in the ⋯ menu from round 19, Rip back/);
+  assert.equal(says({ current: 1, held: [[1, "linked"]] }), "Not marked: round 1 was counted in a saved sitting, then taken off. If you knitted it, tap Next, then Mark reached. Nothing was changed.", "none counted: Ripped back would take a round of the section before");
+  assert.equal(says({ held: [[21, "partway"]] }), "Not marked: round 21 isn't finished but is in a saved sitting. When you've knitted it, tap Next, then Mark reached. Nothing was changed.", "never counted, so it doesn't say so");
+  assert.match(says({ held: [[21, "partway"], [22, "linked"]] }), /^Not marked: rounds 21–22 aren't finished but are in a saved sitting\. When you've knitted them, tap Next 2 times/);
+  assert.equal(says({ part: "other", message: "Not marked: Hand Round 21 isn't ticked but is in a saved sitting. Use Fix count" }), "Not marked: round 21 isn't ticked but is in a saved sitting. Tap Next until it is counted, then Mark reached. Nothing was changed.");
+  assert.match(says({ part: "other" }), /^Not marked: a round isn't ticked/);
+  for (const reason of ["already_reached", "not_measured", "check_changed", "knitted_since"]) assert.doesNotMatch(M.counterRefusalText({ reason }, "round", "reached"), /Ripped back/);
 });
 
 console.log(`\nCraft slice 2 app: ${passed} passed, ${failed} failed`);

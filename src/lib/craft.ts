@@ -707,10 +707,12 @@ export function bandCheckFor(taskId: string, countItems: NonNullable<CraftInput[
 /** One entry per craft project for the title switcher: "row 61", "round 1", "done", or null with no parts. */
 export interface CraftProjectOption { id: string; name: string; craft: string; progress: string | null;
   /** Slice 2, the Projects dialog: the section it is in ("Hand") and its place there ("Round 3 of 6", "20 repeats completed", "Finished"). */
-  section?: string | null; place?: string | null }
+  section?: string | null; place?: string | null;
+  /** Why it is under Finished in the Projects dialog: its stage is Cancelled or Done, or every piece is finished. */
+  finished?: "Finished" | "Cancelled" }
 export interface CraftProjectListInput {
   craft_projects: Pick<Row<"craft_projects">, "project_id" | "craft" | "active_part_id">[];
-  projects: { id: string; name: string }[];
+  projects: { id: string; name: string; stage?: string | null }[];
   parts: (CraftPart & { project_id: string })[];
   /** 083: every craft row (a row's number counts the section's rows, ticked ones too). */
   items: ProgressItem[];
@@ -721,10 +723,11 @@ export interface CraftProjectListInput {
 const repeatsPlace = (measure: { repeats: number; repeat_rows: number; row_in_repeat: number }, word: string) =>
   `${measure.repeats} ${measure.repeats === 1 ? "repeat" : "repeats"} completed${measure.repeat_rows > 1 && measure.row_in_repeat > 1 ? ` · ${word === "round" ? "Round" : "Row"} ${measure.row_in_repeat} of ${measure.repeat_rows}` : ""}`;
 export function buildCraftProjectList(input: CraftProjectListInput): CraftProjectOption[] {
-  const names = new Map(input.projects.map((project) => [project.id, project.name]));
+  const projects = new Map(input.projects.map((project) => [project.id, project]));
   return input.craft_projects.flatMap((craft) => {
-    const name = names.get(craft.project_id);
-    if (name === undefined) return [];
+    const project = projects.get(craft.project_id);
+    if (!project) return [];
+    const { name, stage } = project;
     const parts = sortedProgress(input.parts.filter((part) => part.project_id === craft.project_id), input.items, input.segments ?? []);
     const active = pickActivePart(parts, craft.active_part_id);
     // 084 (rule 8b): a piece on an open measured section reads its repeats, never "done" or "of".
@@ -733,7 +736,9 @@ export function buildCraftProjectList(input: CraftProjectListInput): CraftProjec
     const at = active && !active.finished ? active : null;
     const place = at?.measure ? repeatsPlace(at.measure, at.row_word) : at?.section ? `${at.row_word === "round" ? "Round" : "Row"} ${at.section.n} of ${at.section.of}`
       : at ? `${at.row_word === "round" ? "Round" : "Row"} ${at.current_row}` : parts.length ? "Finished" : null;
-    return [{ id: craft.project_id, name, craft: craft.craft, progress, section: at ? at.section?.name || at.name : null, place }];
+    // Every piece, not just the active one ("done" above); a piece on an open measured section is never finished.
+    const finished = stage === "Cancelled" ? "Cancelled" as const : stage === "Done" || (parts.length > 0 && parts.every((part) => part.finished)) ? "Finished" as const : null;
+    return [{ id: craft.project_id, name, craft: craft.craft, progress, section: at ? at.section?.name || at.name : null, place, ...(finished ? { finished } : {}) }];
   }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 /**

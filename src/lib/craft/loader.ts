@@ -35,7 +35,7 @@ export async function loadCraftProjects(client: SupabaseClient<Database>, userId
   const projectIds = chunks(crafts.map((craft) => craft.project_id));
   const [projects, parts] = await Promise.all([
     Promise.all(projectIds.map((ids) => pagedSelect<CraftProjectListInput["projects"][number]>((from, to) => client.from("projects")
-      .select("id, name").eq("user_id", userId).in("id", ids).order("id").range(from, to)))).then((pages) => pages.flat()),
+      .select("id, name, stage").eq("user_id", userId).in("id", ids).order("id").range(from, to)))).then((pages) => pages.flat()),
     Promise.all(projectIds.map((ids) => pagedSelect<CraftProjectListInput["parts"][number]>((from, to) => client.from("craft_parts")
       .select("id, project_id, name, sort_order, total_rows, row_word, quarters, quarter, quarter_row, ridges, stitch_count, row_numbering")
       .eq("user_id", userId).in("project_id", ids).order("id").range(from, to)))).then((pages) => pages.flat()),

@@ -125,6 +125,9 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-dialog .ck-line small { display: block; margin-top: 2px; color: var(--clay-soft); font-size: 14px; font-weight: 400; }
 .ck-dialog .ck-line > .ck-i:last-child { margin-left: auto; }
 .ck-dialog .ck-line[aria-busy="true"] { color: var(--clay-accent); cursor: progress; }
+.ck-over { border-top: 1px solid var(--clay-rule); }
+.ck-over [aria-expanded="false"] { border-bottom: 0; }
+.ck-over [aria-expanded="true"] > .ck-i:last-child { transform: rotate(180deg); }
 .ck-unsaved { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 12px 0; padding: 4px 12px 8px; border-radius: 12px; background: var(--clay-active); outline: 1px solid var(--clay-accent); outline-offset: -1px; }
 .ck-dialog .ck-unsaved p { flex: 1 1 100%; margin: 6px 0 2px; color: var(--clay-accent); }
 .ck-dialog .ck-unsaved button { min-height: 44px; }

@@ -7,7 +7,7 @@
  *   row there yet), so a piece with an open measured section is never finished (rule 8b).
  * - The words are Clay's (rule 11): "Repeats completed", "Row 2 of 2", "Next decrease on round 32 (in 5)", "Mark reached".
  */
-import type { RowWord } from "@/lib/craft/actions";
+import { runsText, type RowWord } from "@/lib/craft/actions";
 
 /** craft_position (084): the piece's place. `virtual` = an open measured section's next free number (no row yet). */
 export interface CraftPosition {
@@ -177,6 +177,38 @@ export function counterRefusalText(reply: { reason?: string; message?: string; c
     case "reached": return reply.message ?? `This section was marked reached. Use Undo Mark reached… in the ⋯ menu first. Nothing was changed.`;
     default: return reply?.message ?? `${undo}. Nothing was changed.`;
   }
+}
+
+/** What the refusal below reads: the view that came back with it. */
+type RefusedView = {
+  active_part: { id: string; current_row: number } | null; row_numbers: Record<number, { n: number }>;
+  row_states: { row: number; done: boolean; linked: boolean; in_progress?: boolean }[]; segments: { id: string; from_row: number; to_row: number }[];
+};
+/**
+ * Mark reached refused with `in_sitting` (084: a round of the section isn't ticked but is in a saved sitting), in words
+ * that work from this screen. Each way out was run on the real database:
+ *  - Next until those rounds are counted, then Mark reached: always.
+ *  - Ripped back only for a counted round, not one left partway in Log sitting (074 keeps its place in the sitting's
+ *    details). It takes out the rounds before the current one and the current one's link, so with several taken off the
+ *    count goes back to just before the last one first. With none counted there is no round of this section to rip.
+ */
+export function inSittingText(view: RefusedView, reply: { part_id?: string; segment_id?: string; message?: string }, word: RowWord): string {
+  const same = view.active_part?.id === reply.part_id, segment = same ? view.segments.find((entry) => entry.id === reply.segment_id) : undefined;
+  const held = segment ? view.row_states.filter((state) => state.row >= segment.from_row && state.row <= segment.to_row && !state.done && (state.linked || state.in_progress)).sort((a, b) => a.row - b.row) : [];
+  const n = (row: number) => view.row_numbers[row]?.n;
+  if (!segment || !held.length || held.some((state) => n(state.row) === undefined)) {
+    const said = /(?:Round|Row) (\d+) isn't ticked/.exec(reply.message ?? "")?.[1];
+    return `Not marked: ${said ? `${word} ${said}` : `a ${word}`} isn't ticked but is in a saved sitting. Tap Next until it is counted, then Mark reached. Nothing was changed.`;
+  }
+  const from = view.active_part!.current_row, last = held[held.length - 1].row, taken = last - from + 1, many = held.length > 1;
+  const which = many ? `${word}s ${runsText(held.map((state) => n(state.row)))}` : `${word} ${n(last)}`;
+  const next = taken > 1 ? `tap Next ${taken} times` : "tap Next";
+  if (!held.every((state) => state.linked)) {
+    return `Not marked: ${which} ${many ? "aren't" : "isn't"} finished but ${many ? "are" : "is"} in a saved sitting. When you've knitted ${many ? "them" : "it"}, ${next}, then Mark reached. Nothing was changed.`;
+  }
+  const back = taken > 1 ? `tap + ${taken === 2 ? "once" : `${taken - 1} times`}, then Ripped back in the ⋯ menu from ${word} ${n(from)}, Rip back, then Mark reached.`
+    : from > segment.from_row ? "Ripped back in the ⋯ menu, Rip back, tap + once, then Mark reached." : null;
+  return `Not marked: ${which} ${many ? "were" : "was"} counted in a saved sitting, then taken off. If you knitted ${taken > 1 ? "that far" : "it"}, ${next}, then Mark reached.${back ? ` If not: ${back}` : ""} Nothing was changed.`;
 }
 
 /** 083's craft_reach_measure in TypeScript: is this step a measuring step ("Check: hand 3 in above the thumb gap?")? */

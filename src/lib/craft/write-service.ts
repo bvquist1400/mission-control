@@ -9,7 +9,7 @@ import type { Database, Json } from "@/types/supabase.generated";
 import { loadCraftView } from "@/lib/craft/loader";
 import { CRAFT_CHECK_IDS_MAX, CRAFT_MAX_ROWS, LOWERING_RETIRED_TEXT, addRowsRefusal, raiseWhereText, setTotalRefusalText, type RowWord } from "@/lib/craft/actions";
 import { reachRefusalText, undoRefusalText, type ReachPlan } from "@/lib/craft/counter";
-import { counterRefusalText } from "@/lib/craft/measured";
+import { counterRefusalText, inSittingText } from "@/lib/craft/measured";
 import { queueTaskStatusTransition } from "@/lib/task-status-transitions";
 
 type Client = SupabaseClient<Database>;
@@ -701,7 +701,8 @@ export async function writeReached(client: Client, userId: string, projectId: st
     if (result.status === "needs_confirm") return { result };
     const fresh = await view(client, userId, projectId);
     if (result.status === "ok") return { result, view: fresh };
-    throw new CraftWriteError(409, counterRefusalText(result as never, wordOf(fresh, partId), "reached"), String(result.reason ?? "refused"), { result, view: fresh });
+    const word = wordOf(fresh, partId);
+    throw new CraftWriteError(409, result.reason === "in_sitting" ? inSittingText(fresh, result as never, word) : counterRefusalText(result as never, word, "reached"), String(result.reason ?? "refused"), { result, view: fresh });
   }
   if (body.action === "undo") {
     onlyKeys(body, ["action", "change_id"]);
