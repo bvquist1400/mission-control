@@ -554,7 +554,7 @@ if (!onlyPace) {
   test("E2 wiring: the screen reads the estimate after a saved row or sitting (a key), never on a timer; the Today box, then Pace, in the Pace view", () => {
     const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
     const pace = readFileSync(new URL("../src/components/craft/CraftPace.tsx", import.meta.url), "utf8");
-    assert.match(screen, /const estimate = useCraftPace\(projectId, paceKey\);/);
+    assert.match(screen, /const \{ estimate, behind \} = useCraftPace\(projectId, paceKey\);/);
     assert.match(screen, /paceKey = \[view\.today\.date, part\?\.id \?\? "", `w\$\{writes\}`, \.\.\.view\.parts\.map\(\(entry\) => `\$\{entry\.id\}:\$\{entry\.done_rows\}:\$\{entry\.row_count\}:\$\{entry\.total_rows\}`\)/);
     // E3 (Baseline f98e79da) adds onAddRows to the Today box and the Pace section; E4 passes the reload key.
     assert.match(screen, /<CraftPaceView view=\{view\} estimate=\{estimate\} projectId=\{projectId\} reload=\{paceKey\} onOpenPace=\{\(\) => setSheet\("pace"\)\} onAddRows=\{addRows\}/);
@@ -988,6 +988,52 @@ etest("R2 at least: open_part_ids makes the Left fact, the parts line, the front
   const dated = craft({ target: null, done, sessions });
   assert.match(est(dated).front.line, /^Finish about (Dec|Jan) \d+$/);
   assert.match(est({ ...dated, open_part_ids: ["p1"] }).front.line, /^Finish at least (Dec|Jan) \d+$/);
+});
+
+// ── The counter's line for today (Craft time §3): words from the estimate, nothing counted again ──
+const dayModule = onlyPace ? null : await import("../src/lib/craft/today-line.ts").catch(() => ({ todayLine: () => assert.fail("no today-line.ts") }));
+const D = "2026-11-22";
+const scarfDay = (over = {}, extra = {}) => est({ ...craft({ today: D, target: "2026-12-18", parts: [{ id: "p1", name: "Scarf", rows: 385, stitches: () => 30, planSec: 9.95, ...over.part }], ...over }), ...extra });
+const dayTime = (e) => { const m = e.minutes_to_go_today, r = m % 60; return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${r ? ` ${String(r).padStart(2, "0")} min` : ""}`; };
+const dayOf = (estimate, today = D) => dayModule.todayLine(estimate, today);
+
+etest("CT T1 today's line: what is left first, then the time; partly done, one left, reached, and more than the target; the bar is the estimate's", () => {
+  const none = scarfDay(), n = none.today_target.rows;
+  assert.ok(n > 3);
+  assert.deepEqual(dayOf(none), { text: `${n} rows to go today, about ${dayTime(none)}`, bar: 0 });
+  const some = scarfDay({ done: ticks("p1", 1, 3, D) });
+  assert.deepEqual(dayOf(some), { text: `${n - 3} rows to go today, about ${dayTime(some)}`, bar: some.front.bar });
+  assert.match(dayOf(scarfDay({ done: ticks("p1", 1, n - 1, D) })).text, /^1 row to go today, about \d+ min$/);
+  assert.deepEqual(dayOf(scarfDay({ done: ticks("p1", 1, n, D) })), { text: "Done for today", bar: 1 });
+  assert.deepEqual(dayOf(scarfDay({ done: ticks("p1", 1, n + 9, D) })), { text: "Done for today", bar: 1 });
+  for (const e of [none, some]) assert.equal(dayOf(e).text.match(/today/gi).length, 1);
+});
+
+etest("CT T2 today's line with no daily target: due today and past due are the estimate's own words with no bar; no due date, no rows, not read yet or yesterday's = no line", () => {
+  const due = scarfDay({ target: D }), past = scarfDay({ target: "2026-11-20" });
+  assert.deepEqual(dayOf(due), { text: "385 rows left, due today", bar: null });
+  assert.deepEqual(dayOf(past), { text: "385 rows left, 2 days past", bar: null });
+  assert.deepEqual([dayOf(due).text, dayOf(past).text], [due.front.line, past.front.line]);
+  assert.equal(dayOf(scarfDay({ target: null })), null);
+  assert.equal(dayOf(est(craft({ today: D, parts: [] }))), null);
+  assert.equal(dayOf(null), null);
+  assert.equal(dayOf(scarfDay(), "2026-11-23"), null, "after midnight, until it is read again");
+});
+
+etest("CT T3 today's line: a measured section still open says 'At least', in rounds; rows with no stitch counts have no time; long times in hours", () => {
+  const open = scarfDay({ part: { word: "round" } }, { open_part_ids: ["p1"], until_measures: ["Scarf: at least 1 more round, until it measures"] });
+  const line = dayOf({ ...open, until_measures: ["Scarf: at least 1 more round, until it measures"] });
+  assert.match(line.text, /^At least \d+ rounds to go today, about \d+ h \d\d min$/);
+  assert.equal(dayOf(scarfDay({ target: D }, { open_part_ids: ["p1"] })).text, "At least 385 rows left, due today");
+  assert.match(dayOf(scarfDay({ part: { stitches: () => null, planSec: 0 }, finishingMinutes: 0 })).text, /^\d+ rows to go today$/);
+  assert.match(dayOf(scarfDay({ target: "2026-11-24" })).text, /^\d+ rows to go today, about \d+ h( \d\d min)?$/);
+});
+
+etest("CT T4 today's line: every row ticked with finishing left says the finishing, never done; past due too; with nothing left it says so", () => {
+  const all = ticks("p1", 1, 385, D);
+  assert.deepEqual(dayOf(scarfDay({ done: all })), { text: "Every row is ticked; about 83 min of finishing left.", bar: null });
+  assert.equal(dayOf(scarfDay({ done: all, target: "2026-11-20" })).text, "Every row is ticked; about 83 min of finishing left, 2 days past.");
+  assert.deepEqual(dayOf(scarfDay({ done: all, finishingMinutes: 0 })), { text: "Every row is ticked.", bar: null });
 });
 
 console.log(`\n${passed} passed${failures.length ? `, ${failures.length} failed` : ""}`);

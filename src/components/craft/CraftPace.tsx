@@ -20,8 +20,12 @@ import { finishFactWithShared, type SharedTime } from "@/lib/craft/shared";
 
 export type PaceTab = "this" | "all";
 
-/** The project's estimate, re-read whenever `reload` changes (rows ticked, a sitting saved, another part). */
-export function useCraftPace(projectId: string, reload: string): CraftEstimate | null {
+/**
+ * The project's estimate, re-read whenever `reload` changes (rows ticked, a sitting saved, another part). A read that a newer
+ * one has replaced is dropped. `behind`: the read for what is on the screen now failed, so the estimate kept is an older one.
+ */
+export function useCraftPace(projectId: string, reload: string): { estimate: CraftEstimate | null; behind: boolean } {
+  const [failed, setFailed] = useState<string | null>(null);
   const [state, setState] = useState<{ key: string; estimate: CraftEstimate | null } | null>(null);
   useEffect(() => {
     let live = true;
@@ -32,12 +36,13 @@ export function useCraftPace(projectId: string, reload: string): CraftEstimate |
         if (!live) return;
         const entry = json?.projects?.find((project) => project.project_id === projectId);
         // A failed read keeps the last estimate (the screen never depends on it).
-        if (entry?.estimate) setState({ key, estimate: entry.estimate });
+        if (entry?.estimate) setState({ key, estimate: entry.estimate }); else setFailed(key);
       })
-      .catch(() => { /* the next saved row or sitting tries again */ });
+      .catch(() => { if (live) setFailed(key); /* the next saved row or sitting tries again */ });
     return () => { live = false; };
   }, [projectId, reload]);
-  return state?.estimate ?? null;
+  const now = `${projectId}|${reload}`;
+  return { estimate: state?.estimate ?? null, behind: failed === now && state?.key !== now };
 }
 
 /**

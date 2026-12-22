@@ -367,19 +367,19 @@ try {
     assert.ok(cutMinutes >= 200, `${cutMinutes} cut`);
     let v = await getView(m.projectId);
     assert.deepEqual(v.recent_sittings.find((x) => x.id === id).cut, { state: "offer", minutes: cutMinutes, change_id: null });
-    assert.equal(cutLine(v), `Ended by the timer Add back ${time}`);
+    assert.equal(cutLine(v), `Ended by the timer Add back ${time} Adjust time`);
     const rowsBefore = shown(m.projectId), sessions = sessionsOf(m.projectId);
     const added = await saved(m.projectId, "add-back", { action: "add", session_id: id });
     v = added.view;
     assert.equal(minutes(), was + cutMinutes);
-    assert.equal(cutLine(v), `Ended by the timer ${time} added back Undo`);
+    assert.equal(cutLine(v), `Ended by the timer ${time} added back Undo Adjust time`);
     assert.equal(v.recent_sittings.find((x) => x.id === id).cut.change_id, added.result.change_id, "the line's Undo is the toast's");
     // The same tap again (a retry): refused as already added, nothing added twice.
     const again = await post(m.projectId, "add-back", { action: "add", session_id: id });
     assert.deepEqual([again.status, again.body.reason, minutes()], [409, "already_added", was + cutMinutes]);
     v = (await saved(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id })).view;
     assert.equal(minutes(), was);
-    assert.equal(cutLine(v), `Ended by the timer Add back ${time}`, "offered again");
+    assert.equal(cutLine(v), `Ended by the timer Add back ${time} Adjust time`, "offered again");
     assert.deepEqual([shown(m.projectId), sessionsOf(m.projectId)], [rowsBefore, sessions], "no round and no other sitting changed");
   });
 
@@ -388,13 +388,13 @@ try {
     const set = (n) => psql(`UPDATE work_sessions SET minutes = ${n} WHERE id='${id}';`);
     const first = minutes();
     set(1441 - cutMinutes);
-    assert.match(cutLine(await getView(m.projectId)), /can't be added back: the sitting would be over 24 hours$/);
+    assert.match(cutLine(await getView(m.projectId)), /can't be added back: the sitting would be over 24 hours Adjust time$/);
     const refused = await post(m.projectId, "add-back", { action: "add", session_id: id });
     assert.deepEqual([refused.status, refused.body.reason, refused.body.error], [409, "too_long", "With those minutes the sitting would be over 24 hours. Nothing was changed."]);
     set(first);
     const added = await saved(m.projectId, "add-back", { action: "add", session_id: id });
     set(minutes() + 5);
-    assert.match(cutLine(await getView(m.projectId)), /added back$/);
+    assert.match(cutLine(await getView(m.projectId)), /added back Adjust time$/);
     const undo = await post(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id });
     assert.deepEqual([undo.status, undo.body.reason, undo.body.error], [409, "changed_since", "That sitting was changed since, so this can't be undone. Nothing was changed."]);
   });
@@ -842,6 +842,30 @@ try {
     await patch(three.id, Adj.sittingAdjustBody(t3.sitting, 15)); const right = await speedOf(three.m.projectId);
     console.log("    speed:", JSON.stringify({ before, adjusted, logged, lateStart, right }));
     assert.deepEqual([before.speed, adjusted.speed, logged.speed, lateStart.speed, right.speed].map((x) => x.match(/[\d.]+/)[0]), ["3.0", "4.0", "3.0", "2.3", "3.0"]);
+    clearTimer();
+  });
+
+  await test("CT db 7 today's line follows Next, the minus, a pause, Adjust time, Undo and Mark reached: always the estimate's own number; a fixed section goes down by one a round; an open one says 'At least'", async () => {
+    const { todayLine } = await import("../src/lib/craft/today-line.ts");
+    const read = async (m) => { const v = await getView(m.projectId), res = await paceRoute.GET(req(a, "GET", `/api/craft/pace?project_id=${m.projectId}`)), { estimate } = (await res.json()).projects[0], line = todayLine(estimate, v.today.date); return { v, line, estimate, n: Number(line?.text.match(/(\d+) rounds? to go today/)?.[1] ?? NaN) }; };
+    const dueIn = (m, days) => psql(`UPDATE projects SET target_date = (now() AT TIME ZONE 'America/New_York')::date + ${days} WHERE id='${m.projectId}';`);
+    clearTimer();
+    const p = seedPiece(a.id, { name: "Fake Day Hat", stitches: 60, sections: [{ name: "Body", word: "round", rows: rows(60, (k) => `Rnd ${k} · knit`), ticked: 0 }] }), hat = { projectId: p.projectId, m1: p.part };
+    psql(`UPDATE task_checklist_items SET unit_count = 60 WHERE craft_part_id='${p.part}';`);
+    const none = await read(hat); assert.deepEqual([none.line, none.v.project.target_date], [null, null], "no due date");
+    dueIn(hat, 5); const start = await read(hat); assert.equal(start.n, 10, "60 rounds, 6 days with today"); assert.ok(start.v.project.target_date); assert.equal(start.line.bar, 0);
+    await quietly(hat, "start"); await press.next(hat, 3); const three = await read(hat); assert.deepEqual([three.n, three.line.bar], [7, 0.3]);
+    await correct(a, hat.m1, 2); assert.equal((await read(hat)).n, 8, "the minus");
+    await undoLast(hat.projectId, await getView(hat.projectId)); assert.equal((await read(hat)).n, 7, "Undo last change");
+    beganAgo(30); const sitting = (await quietly(hat, "pause")).result.saved; const paused = await read(hat); assert.equal(paused.n, paused.estimate.rows_to_go_today);
+    await patch(sitting.session_id, { minutes: 45, expected_minutes: sitting.minutes }); const longer = await read(hat);
+    assert.equal(longer.n, longer.estimate.rows_to_go_today); assert.ok(longer.estimate.minutes_to_go_today > paused.estimate.minutes_to_go_today, "more time for the same rounds: more minutes to go");
+    await press.next(hat, 9); assert.deepEqual((await read(hat)).line, { text: "Done for today", bar: 1 });
+    // The mittens: the Hand is open until Mark reached, so the day is a floor; then Mitten 2's Hand still is.
+    const m = await mittensAt20(); dueIn(m, 2); await press.next(m, 1); const open = await read(m);
+    assert.match(open.line.text, /^At least \d+ rounds to go today/); assert.equal(open.n, open.estimate.rows_to_go_today);
+    assert.equal(await reachedAt(m, "Mark reached"), 21); const after = await read(m);
+    assert.match(after.line.text, /^At least /); assert.deepEqual([after.n, after.line.bar], [after.estimate.rows_to_go_today, after.estimate.front.bar]);
     clearTimer();
   });
 

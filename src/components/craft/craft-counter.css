@@ -80,6 +80,14 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 /* ── Left: the cue, the buttons, the footnote ── */
 /* Next is always in reach: with long words on a short screen the count scrolls and the foot stays. */
 .ck-foot { position: sticky; bottom: 0; z-index: 1; flex-shrink: 0; padding: 0 var(--ck-pad) 16px; background: var(--clay-base); }
+/* Today: a thin line above the cue, in the leaf colour the finished sections have, so it isn't the section's own bar. The tap area reaches 44 px, up and a little down. */
+/* Its room never changes, so nothing jumps when it is read: words too long for one line grow up into the empty part. */
+.ck-day { display: flex; align-items: flex-end; height: 24px; margin-bottom: 8px; }
+.ck-left .ck-day button { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; min-height: 24px; color: var(--clay-soft); font-size: 13px; font-weight: 500; line-height: 1.25; text-align: left; font-variant-numeric: tabular-nums; }
+.ck-day button::after { content: ""; position: absolute; inset: -14px 0 -6px; }
+.ck-day span { min-width: 0; overflow-wrap: anywhere; }
+.ck-day i { flex: 1 1 40px; min-width: 40px; height: 3px; overflow: hidden; border-radius: 3px; background: var(--clay-rule); }
+.ck-day i b { display: block; height: 100%; border-radius: 3px; background: var(--clay-leaf); }
 .ck-cue { display: flex; align-items: center; gap: 14px; min-height: 82px; padding: 17px 19px; border-radius: 14px; background: var(--clay-active); color: var(--clay-accent); font-size: 15px; }
 .ck-cue p { flex: 1; min-width: 0; }
 .ck-cue b { display: block; font-size: 16px; font-weight: 650; text-wrap: pretty; overflow-wrap: anywhere; }
@@ -320,6 +328,29 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 @media (min-width: 600px) and (min-height: 661px) and (max-height: 960px) {
   .ck-counter:has(.ck-instruction[data-long="very"]) .ck-number strong { font-size: 11.5vh; }
   .ck-instruction[data-long="very"] { font-size: clamp(20px, 1.65vw, 24px); }
+}
+/* With today's line, the same screens find its room in the gaps (and a long instruction a little more in the number): nothing leaves. */
+@media (min-width: 600px) and (min-height: 661px) and (max-height: 820px) {
+  .ck-left:has(.ck-day) .ck-counter { padding-block: 4px; }
+  .ck-left:has(.ck-day) .ck-foot { padding-bottom: 4px; }
+  .ck-left:has(.ck-day) .ck-actions { margin-top: 10px; }
+  .ck-left:has(.ck-day) .ck-footnote { margin-top: 4px; }
+  .ck-day { height: 20px; margin-bottom: 5px; }
+  .ck-left .ck-day button { min-height: 20px; }
+  .ck-left:has(.ck-day) .ck-counter:has(.ck-instruction[data-long]) .ck-number { margin-block: 2px 4px; }
+  .ck-left:has(.ck-day) .ck-counter:has(.ck-instruction[data-long]) .ck-number strong { font-size: 12.5vh; }
+  .ck-left:has(.ck-day) .ck-counter:has(.ck-instruction[data-long="very"]) .ck-number strong { font-size: 10.5vh; }
+}
+@media (min-width: 600px) and (max-width: 850px) and (min-height: 661px) and (max-height: 820px) {
+  .ck-left:has(.ck-day) .ck-top { padding-block: 4px; }
+  .ck-left:has(.ck-day) .ck-cue { padding-block: 6px; }
+}
+/* No sun beside the pill there: its line stays about as narrow as the pill, so the name keeps its room. */
+@media (min-width: 600px) and (max-width: 850px), (max-width: 370px) {
+  .ck-today { gap: 4px; padding-left: 0; font-size: 12px; }
+  .ck-today > span::after { margin-left: 4px; }
+  .ck-left .ck-today button, .ck-left .ck-day button { font-size: 12px; }
+  .ck-day i { min-width: 24px; }
 }
 @media (min-width: 600px) and (max-height: 660px) {
   .ck-top { padding-block: 8px; }

@@ -23,7 +23,8 @@ export type CraftSession = Pick<Row<"work_sessions">, "id" | "session_date" | "c
 /** S3 (074): one rip-back, as the history list shows it. */
 export type CraftFrog = Pick<Row<"craft_frogs">, "id" | "part_id" | "from_row" | "to_row" | "note" | "session_ids" | "created_at">;
 export interface CraftInput {
-  project: { id: string; name: string };
+  /** `target_date`: the due date, so the counter keeps a place for today's line before the estimate is read. */
+  project: { id: string; name: string; target_date?: string | null };
   /** `row_gauge` (084): the project's rows per inch, typed in Yarn & tools; null or absent = not set. */
   craft_project: Pick<Row<"craft_projects">, "craft" | "gear" | "active_part_id"> & Partial<Pick<Row<"craft_projects">, "row_gauge">>;
   parts: CraftPart[];

@@ -28,6 +28,7 @@ import { undoKey, type LastChange, type UndoRequest } from "@/lib/craft/last-cha
 import { createQuietTimer, type QuietOutcome } from "@/lib/craft/quiet-timer";
 import { savedElsewhereText, switchUnsavedText, takeNote, type QuietSaved } from "@/lib/craft/project-switch";
 import { adjustOutcome, adjustTargetOf, adjustedMinutes, sittingAdjustBody, timerAdjustBody, type AdjustOutcome, type AdjustReply, type AdjustTarget } from "@/lib/craft/adjust-time";
+import { todayLine } from "@/lib/craft/today-line";
 import { useProjectSwitch } from "@/components/craft/useProjectSwitch";
 import "./craft.css";
 import "./craft-clay.css";
@@ -336,7 +337,11 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   // or another part on the screen), never on the 30-second refresh alone.
   const paceKey = [view.today.date, part?.id ?? "", `w${writes}`, ...view.parts.map((entry) => `${entry.id}:${entry.done_rows}:${entry.row_count}:${entry.total_rows}`),
     ...view.recent_sittings.map((sitting) => `${sitting.id}:${sitting.minutes}:${sitting.rows.length}:${sitting.in_progress_rows.length}:${sitting.excluded_from_stats}`)].join("|");
-  const estimate = useCraftPace(projectId, paceKey);
+  const { estimate, behind } = useCraftPace(projectId, paceKey);
+  // Today's line on the counter. Its place is kept from the first paint when there is a due date and something to count; after a
+  // read that failed it is empty, never an older number.
+  const dayLine = behind ? null : todayLine(estimate, view.today.date);
+  const dayPlace = dayLine !== null || Boolean(view.project.target_date && view.parts.some((entry) => entry.row_count > 0));
   const noRowSittings = estimate?.sittings_without_rows ?? [];
   const addRows = part && noRowSittings.length > 0 ? () => setSheet("add-rows") : undefined;
   const ravelryLink = linkForPart(view.ravelry, part?.id ?? null);
@@ -576,9 +581,9 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
           onUndoAddBack={(sitting) => { if (sitting.cut?.change_id) undoAddBack(`add-back-${sitting.id}`, sitting.cut.change_id, minutesText(sitting.cut.minutes)); }} />
       ) : (
         <div className="ck-panes">
-          <CraftCounter model={model} view={view} offset={offset} carry={carrySeconds} busy={busy} offline={offline} hidden={reading} notice={notice}
+          <CraftCounter model={model} view={view} offset={offset} carry={carrySeconds} busy={busy} offline={offline} hidden={reading} notice={notice} day={dayLine} dayPlace={dayPlace}
             onDismiss={() => { hush(); setUnsent(null); }} onRetry={retry} awake={screenOn} ravelry={ravelryOpen} notes={rowNotes} undoFinish={Boolean(finishing || reachedUndo || hasRows)} patternRef={patternButton}
-            on={{ projects: () => setSheet("projects"), parts: () => setSheet("parts"), timer: () => { void toggleTimer(); }, elsewhere: () => { void pauseElsewhere(); }, adjust: openAdjust, awake: toggleAwake, cue, next: nextRow, undo: undoFinish, count: setCount,
+            on={{ projects: () => setSheet("projects"), parts: () => setSheet("parts"), timer: () => { void toggleTimer(); }, elsewhere: () => { void pauseElsewhere(); }, adjust: openAdjust, pace: () => showMode("pace"), awake: toggleAwake, cue, next: nextRow, undo: undoFinish, count: setCount,
               note: () => setSheet("note"), pattern: () => showTab("pattern"), ravelry: openRavelry }} />
           <CraftDetails view={view} busy={busy} hidden={!reading} tab={tab} ravelryLink={ravelryLink} ravelryOpen={ravelryOpen} lastSend={lastSend} offline={offline} send={send} closeRef={closeButton} paneRef={patternPane}
             on={{ close: () => setReading(false), tab: showTab, checks: (label, ids) => { void markChecks(label, ids); }, addNote: () => setSheet("note"),

@@ -1070,9 +1070,9 @@ await test("CT 5 the timer's line: an adjust waits its turn, isn't sent while a 
   await paused; assert.equal(d.sent.length, 1, "and is never lost");
 });
 
-await test("CT 6 on the screen: 'Today · Adjust' under the pill, the pill as before; Adjust time… in ⋯; the sheet's four buttons with names, Save off until something changes; rounds with no time are named only while adding", () => {
+await test("CT 6 on the screen: 'Time today · Adjust' under the pill, the pill as before; Adjust time… in ⋯; the sheet's four buttons with names, Save off until something changes; rounds with no time are named only while adding", () => {
   const view = buildCraftView(project([mitten1(HAND(20)), mitten2()])), page = render(view);
-  assert.match(page, /<div class="ck-today"><span>Today<\/span><button type="button" aria-label="Adjust time">Adjust<\/button><\/div>/);
+  assert.match(page, /<div class="ck-today"><span>Time today<\/span><button type="button" aria-label="Adjust time">Adjust<\/button><\/div>/);
   assert.match(page, /class="ck-clock"[^>]*aria-label="Start timer"/);
   const sheet = (target, rows = []) => html(AdjustTimeSheet, { target, serverNow: "2026-12-22T15:23:00Z", offset: 0, rows, today: "2026-12-22", word: "round", onSave: async () => ({ state: "saved" }), onClose() {} });
   const s = sheet(stored());
@@ -1095,6 +1095,23 @@ await test("CT 7 Undo last change…: an Add back whose sitting was adjusted sin
   const back = change("c2", "add_back", "2026-12-19T17:30:00Z", { session_id: "s1", minutes_after: 280, cut_minutes: 220 }), reach = change("c1", "mark_reached", "2026-12-19T17:00:00Z", { count: 20 });
   const last = (changes, minutes) => buildCraftView(project([mitten1(HAND(20, { reached: true }))], { recent_changes: changes, sessions: [{ id: "s1", session_date: "2026-12-19", created_at: NOW, minutes, note: null, exclude_from_stats: false }] })).last_change?.kind ?? null;
   assert.deepEqual([last([back, reach], 280), last([back, reach], 285), last([reach], 285)], ["add_back", null, "mark_reached"]);
+});
+
+await test("CT 8 today's line on the counter: its room is kept from the first paint when there is a due date, and nothing when there isn't; a button that opens Pace with one sentence, never announced; a failed read empties it", async () => {
+  const { CraftCounter } = await import("../src/components/craft/CraftCounter.tsx");
+  const dated = (target_date) => { const input = project([mitten1(HAND(20)), mitten2()]); return buildCraftView({ ...input, project: { ...input.project, target_date } }); };
+  assert.match(render(dated("2026-12-25")), /<div class="ck-foot"><div class="ck-day"><\/div><div class="ck-cue"/, "being read: the room, no words");
+  for (const none of [null, undefined]) assert.doesNotMatch(render(dated(none)), /ck-day/);
+  const view = dated("2026-12-25"), noop = () => {}, on = new Proxy({}, { get: () => noop });
+  const draw = (day) => html(CraftCounter, { model: V.counterModel(view), view, offset: 0, carry: 0, busy: null, offline: false, hidden: false, notice: null, day, dayPlace: true, onDismiss: noop, onRetry: null, awake: false, ravelry: false, notes: [], undoFinish: false, on }).match(/<div class="ck-day">[\s\S]*?<\/div>/)[0];
+  assert.equal(draw({ text: "7 rounds to go today, about 35 min", bar: 0.36 }), '<div class="ck-day"><button type="button" aria-label="7 rounds to go today, about 35 min. Open Pace"><span>7 rounds to go today, about 35 min</span><i aria-hidden="true"><b style="width:36%"></b></i></button></div>');
+  assert.doesNotMatch(draw({ text: "8 rounds left, 3 days past", bar: null }), /<i /);
+  assert.doesNotMatch(draw({ text: "Done for today", bar: 1 }), /aria-live|role=/);
+  const screen = src("src/components/craft/CraftScreen.tsx"), css = src("src/components/craft/craft-counter.css");
+  assert.match(screen, /const dayLine = behind \? null : todayLine\(estimate, view\.today\.date\);/);
+  assert.match(screen, /pace: \(\) => showMode\("pace"\)/);
+  assert.match(css, /\.ck-day i b \{[^}]*background: var\(--clay-leaf\)/);
+  assert.match(css, /\.ck-day button::after \{ content: ""; position: absolute; inset: -14px 0 -6px; \}/, "24 + 20 = 44 px");
 });
 
 console.log(`\nCraft slice 2 app: ${passed} passed, ${failed} failed`);

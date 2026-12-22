@@ -8,6 +8,7 @@ import { useEffect, useState, type Ref } from "react";
 import { Icon, Sprig } from "@/components/craft/CraftChrome";
 import { dayClockSeconds, dayClockText, lastTapText, VERY_LONG_INSTRUCTION, type CounterModel, type CueAction } from "@/lib/craft/counter-view";
 import { timerElapsedAt } from "@/lib/craft/actions";
+import type { TodayLine } from "@/lib/craft/today-line";
 import type { CraftView } from "@/lib/craft";
 
 /** The server's time now (its own clock on the first paint, then this device's plus the offset), once a second. */
@@ -36,15 +37,17 @@ export interface Notice { id: number; text: string; tone?: "fail"; button?: { la
 
 export interface CounterProps {
   model: CounterModel; view: CraftView; offset: number; carry: number; busy: string | null; offline: boolean; hidden: boolean;
+  /** This project's day; `dayPlace` keeps its room while it is being read, so nothing jumps. */
+  day: TodayLine | null; dayPlace: boolean;
   notice: Notice | null; onDismiss: () => void;
   /** A tap that never got an answer: the same one-time key again. */
   onRetry: (() => void) | null;
   awake: boolean; ravelry: boolean; notes: { id: string; text: string }[]; undoFinish: boolean;
-  on: { projects: () => void; parts: () => void; timer: () => void; elsewhere: () => void; adjust: () => void; awake: () => void; cue: (does: CueAction) => void; next: () => void; undo: () => void; count: (to: number) => void; note: () => void; pattern: () => void; ravelry: () => void };
+  on: { projects: () => void; parts: () => void; timer: () => void; elsewhere: () => void; adjust: () => void; pace: () => void; awake: () => void; cue: (does: CueAction) => void; next: () => void; undo: () => void; count: (to: number) => void; note: () => void; pattern: () => void; ravelry: () => void };
   patternRef?: Ref<HTMLButtonElement>;
 }
 
-export function CraftCounter({ model, view, offset, carry, busy, offline, hidden, notice, onDismiss, onRetry, awake, ravelry, notes, undoFinish, on, patternRef }: CounterProps) {
+export function CraftCounter({ model, view, offset, carry, busy, offline, hidden, notice, day, dayPlace, onDismiss, onRetry, awake, ravelry, notes, undoFinish, on, patternRef }: CounterProps) {
   const part = view.active_part;
   const section = part && !part.finished ? part.section?.name ?? "" : "";
   const running = Boolean(view.timer?.running);
@@ -64,7 +67,7 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
           <button type="button" className="ck-ico ck-awake" onClick={on.awake} aria-pressed={awake} aria-label="Keep screen awake" title="Keep screen awake"><Icon name="star" /></button>
         </div>
           {/* What the pill's number is, and the way to change it. */}
-          <div className="ck-today"><span>Today</span><button type="button" onClick={on.adjust} disabled={!part && !view.recent_sittings.length} aria-label="Adjust time">Adjust</button></div>
+          <div className="ck-today"><span>Time today</span><button type="button" onClick={on.adjust} disabled={!part && !view.recent_sittings.length} aria-label="Adjust time">Adjust</button></div>
         </div>
       </div>
 
@@ -82,6 +85,10 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
       </div>
 
       <div className="ck-foot">
+        {/* Never announced by itself: Next already says the count. */}
+        {dayPlace && <div className="ck-day">{day && <button type="button" onClick={on.pace} aria-label={`${day.text.replace(/\.$/, "")}. Open Pace`}>
+          <span>{day.text}</span>{day.bar !== null && <i aria-hidden="true"><b style={{ width: `${Math.round(day.bar * 100)}%` }} /></i>}
+        </button>}</div>}
         <div className="ck-cue" data-kind={cue.kind} role="group" aria-label={cue.kind === "measure" ? "Measuring step" : "What's next"}>
           {cue.icon && <Icon name={cue.icon} />}
           <p><b>{cue.title}</b>{cue.text && <span>{cue.text}</span>}</p>

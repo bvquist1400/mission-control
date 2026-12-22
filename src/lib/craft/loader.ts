@@ -83,7 +83,7 @@ export async function loadCraftView(client: SupabaseClient<Database>, userId: st
 async function loadOneCraftView(client: SupabaseClient<Database>, userId: string, projectId: string | undefined, now: Date) {
   const id = projectId ?? await lastProject(client, userId);
   const [projectResult, craftResult] = await Promise.all([
-    client.from("projects").select("id, name").eq("user_id", userId).eq("id", id).single(),
+    client.from("projects").select("id, name, target_date").eq("user_id", userId).eq("id", id).single(),
     client.from("craft_projects").select("*").eq("user_id", userId).eq("project_id", id).single(),
   ]);
   if (projectResult.error) throw projectResult.error;
