@@ -234,7 +234,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     const start = () => { if (!interval) interval = setInterval(() => { void refresh(); }, VIEW_REFRESH_MS); };
     const stop = () => { if (interval) { clearInterval(interval); interval = null; } };
     const onVisibility = () => { if (document.visibilityState === "visible") { void settle(); start(); setLooks((n) => n + 1); } else stop(); };
-    const onOnline = () => { void settle(); };
+    const onOnline = () => { void settle(); setLooks((n) => n + 1); };
     const onOffline = () => setOffline(true);
     if (document.visibilityState === "visible") start();
     document.addEventListener("visibilitychange", onVisibility);

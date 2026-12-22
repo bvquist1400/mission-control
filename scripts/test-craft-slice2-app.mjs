@@ -1284,6 +1284,7 @@ await test("C3 ui 4 Log sitting, Parts and Not done yet are in Clay's frame; Pac
   const screen = src("src/components/craft/CraftScreen.tsx"); assert.doesNotMatch(screen + src("src/components/craft/CraftPacePage.tsx"), /PaceSheet|All projects<|This project</);
   // Pace is read again after every write on the counter (the key has the count and the sittings), another project's, a look and the connection.
   assert.match(screen, /useAllPace\(inPace, `\$\{paceKey\}\|\$\{looks\}\|\$\{offline \? "offline" : ""\}`\)/);
+  assert.match(screen, /const onOnline = \(\) => \{ void settle\(\); setLooks\(\(n\) => n \+ 1\); \};/, "and once the connection is back, even if no write noticed it was gone");
   for (const part of ["entry.done_rows", "entry.total_rows", "sitting.minutes", "sitting.rows.length", "w${writes}"]) assert.ok(screen.match(/const paceKey = \[[\s\S]*?\.join\("\|"\)/)[0].includes(part), part);
 });
 
