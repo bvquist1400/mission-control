@@ -1245,5 +1245,47 @@ await test("LW 1 a start, pause, settle or switch whose 200 lost its words is no
   assert.match(src("src/components/tasks/panel/TaskCraft.tsx"), /return readQuietReply\(/, "the task panel's Resume too");
 });
 
+// ── Slice 3 (Pace), the screen's side ───────────────────────────────────────
+const Br = await soft("../src/lib/craft/break-time.ts"), BreakUi = await soft("../src/components/craft/CraftBreakTime.tsx"), Act = await import("../src/lib/craft/actions.ts");
+await test("C3 ui 1 break time: 30, 45, 60, 90 or only when I pause, the craft's default named, one set elsewhere kept in the list; the longer line only when three times the usual round is longer", () => {
+  const draw = (props) => html(BreakUi.BreakTime, { projectId: "p", craft: "knitting", minutes: null, partId: null, row: null, locked: false, onSet() {}, ...props });
+  const knit = draw(), checked = (page) => words(page.match(/<label><input[^>]*checked=""[^>]*\/>([\s\S]*?)<\/label>/)[1]);
+  assert.deepEqual([...knit.matchAll(/<label>[\s\S]*?<span>([^<]*)/g)].map((m) => m[1]), ["30 minutes", "45 minutes", "60 minutes", "90 minutes", "Only when I pause"]);
+  assert.equal(checked(knit), "45 minutes The default for knitting"); assert.equal(checked(draw({ craft: "crochet" })), "60 minutes The default for crochet"); assert.equal(checked(draw({ minutes: 0 })), "Only when I pause");
+  assert.match(draw({ minutes: 0 }), /The timer runs until you pause it\./); assert.match(knit, /The wait counts in your day, not in your speed\./);
+  assert.equal(checked(draw({ minutes: 75 })), "75 minutes"); assert.match(draw({ locked: true }), /<fieldset class="pg-break" disabled="">/);
+  assert.deepEqual([[126, 45], [45, 45], [30, 45], [126, 0]].map(([now, set]) => Br.longerText({ minutes_now: now }, set)), ["Slow rounds get longer: here it waits 2 h 06 min, three times your usual round.", null, null, null]);
+});
+
+await test("C3 ui 2 Delete asks first and says the rounds stay ticked; the button is off while a write is on its way or offline", () => {
+  const sitting = { date: "2026-12-18", minutes: 25, note: null, rows: [{ row: 3, row_word: "round", part_name: "Hat" }, { row: 4, row_word: "round", part_name: "Hat" }], in_progress_rows: [] };
+  const ask = (s) => words(html(PacePage.DeleteSitting, { sitting: s, onClose() {}, onDelete() {} }));
+  assert.match(ask(sitting), /Delete this sitting\?.*25 min.*Hat: round 3 · Hat: round 4.*Its time comes off your day and your speed\. Its rounds stay ticked, so your count doesn't change\. This can't be undone\..*Keep it.*Delete sitting/);
+  assert.doesNotMatch(ask({ ...sitting, rows: [] }), /stay ticked/);
+  assert.match(cutLine(cutView(60, 220), { locked: true }), /disabled="" aria-label="Delete: /);
+  const screen = src("src/components/craft/CraftScreen.tsx"); assert.match(screen, /fetch\(`\/api\/work-sessions\/\$\{sitting\.id\}`, \{ method: "DELETE" \}\)/);
+  assert.match(screen, /status !== 200 && status !== 404/, "already gone is gone");
+});
+
+await test("C3 ui 3 a piece's name is said once; a listed 'Hand' beside a measured one says its rounds; the wake icon is a screen, not the theme's sun", () => {
+  assert.deepEqual([["Mitten 2", "Mitten 2"], ["Mitten 2", "Mitten 2 rounds 9–10"], ["Mitten 2", "Cuff"], ["Mitten", "Mitten 2"], ["Hat", "Hatband"]].map((x) => Act.withPiece(...x)), ["Mitten 2", "Mitten 2 rounds 9–10", "Mitten 2 · Cuff", "Mitten 2", "Hat · Hatband"]);
+  // The Pattern list: three listed rounds of the Hand (in no section of their own), then the measured Hand.
+  const input = project([piece("m1", "Mitten 1", [{ name: "Start", rows: range(3, () => "knit"), ticked: 3 }, HAND(5), { name: "Top decreases", rows: TOP }])]);
+  input.segments = input.segments.filter((segment) => segment.name !== "Start"); input.task_titles.push({ id: "m1-Start", title: "Hand" });
+  assert.deepEqual(PV.patternModel(buildCraftView(input)).sections.map((section) => section.name), ["Hand · Rounds 1–3", "Hand", "Top decreases"]);
+  const chrome = src("src/components/craft/CraftChrome.tsx"); assert.match(chrome, /awake: "M3 4h18v12H3z/);
+  for (const file of ["CraftCounter", "CraftScreen"]) assert.doesNotMatch(src(`src/components/craft/${file}.tsx`).match(/.*[Kk]eep screen awake.*/)[0], /"sun"/, file);
+});
+
+await test("C3 ui 4 Log sitting, Parts and Not done yet are in Clay's frame; Pace has one copy: no sheet and no tabs", () => {
+  const view = buildCraftView(project([mitten1(HAND(20)), mitten2()]));
+  assert.match(html(Sheets.LogSittingSheet, { open: true, onClose() {}, view, part: view.active_part, send, onSaved() {} }), /class="craft-sheet craft-sheet-clay"/);
+  assert.equal((src("src/components/craft/CraftSheets.tsx").match(/<ClaySheet /g) ?? []).length, 3);
+  const screen = src("src/components/craft/CraftScreen.tsx"); assert.doesNotMatch(screen + src("src/components/craft/CraftPacePage.tsx"), /PaceSheet|All projects<|This project</);
+  // Pace is read again after every write on the counter (the key has the count and the sittings), another project's, a look and the connection.
+  assert.match(screen, /useAllPace\(inPace, `\$\{paceKey\}\|\$\{looks\}\|\$\{offline \? "offline" : ""\}`\)/);
+  for (const part of ["entry.done_rows", "entry.total_rows", "sitting.minutes", "sitting.rows.length", "w${writes}"]) assert.ok(screen.match(/const paceKey = \[[\s\S]*?\.join\("\|"\)/)[0].includes(part), part);
+});
+
 console.log(`\nCraft slice 2 app: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

@@ -1334,5 +1334,63 @@ await test("E3 wiring: '2 sittings have time but no rows…' and its Add rows…
   assert.doesNotMatch(screen + sheets, /Claude|Anthropic|inch/i);
 });
 
+// ── Slice 3: the Pace page ─────────────────────────────────────────────────
+const TL = await import("../src/lib/craft/today-line.ts"), DAY = "2026-11-22";
+const page3 = (entries, places = new Map()) => pageModel.buildPacePage(entries.map((e) => ({ error: null, ...e })), share(entries.filter((e) => e.estimate)), places);
+const statsOf = (gift) => Object.fromEntries(gift.stats.map((stat) => [stat.key, [stat.value, stat.small]]));
+/** pace-service's words on an open measured section, on top of the estimate. */
+const openHand = (estimate) => ({ ...estimate, until_measures: ["Hand: at least 1 more round, until it measures"] });
+
+await test("C3 page 1 three gifts side by side, soonest first: every number is the estimate's or the shared time's, and a card's line is the counter's own; the target is the cards' needs added up", () => {
+  const a = est(scarfInput()), b = est(hoodToday()), c = est(craft({ target: "2026-12-05", parts: [{ id: "p1", name: "Hat", rows: 60, stitches: () => 60, planSec: 5, word: "round" }], finishingMinutes: 0, done: ticks("p1", 1, 5, DAY), sessions: [session({ id: "c1", minutes: 25, item_ids: rowIds("p1", 1, 5) })] }));
+  const m = page3([entry("a", "Scarf", a), entry("b", "Hood", b), entry("c", "Hat", c)], new Map([["c", { section: "Body", piece: null }], ["b", { section: "Left", piece: "Scarf 1" }]]));
+  assert.deepEqual(m.gifts.map((g) => [g.name, g.section]), [["Hat", "Body"], ["Scarf", null], ["Hood", "Scarf 1 · Left"]]);
+  for (const [gift, e] of [[m.gifts[0], c], [m.gifts[1], a], [m.gifts[2], b]]) {
+    assert.equal(gift.line, TL.todayLine(e, DAY)?.text ?? null, `${gift.name}: the counter's line`);
+    assert.equal(gift.today, `${e.sitting_days.find((d) => d.date === DAY).minutes} of ${Math.max(1, Math.round(e.today_need_minutes))} min today`);
+    assert.equal(statsOf(gift).left[0], actions.minutesText(Math.max(1, e.work_left_minutes)));
+    assert.match(statsOf(gift).need[1], new RegExp(`^${e.rows_needed_per_day} (row|round)s a day from now$`));
+    assert.ok(gift.bar > 0 && gift.bar <= 1);
+  }
+  const needs = [a, b, c].reduce((n, e) => n + Math.max(1, Math.round(e.today_need_minutes)), 0);
+  assert.equal(m.target.minutes, needs); assert.equal(m.target.text, actions.minutesText(needs));
+  assert.equal(m.minutes_today, m.today.shares.reduce((n, x) => n + x.minutes, 0));
+  assert.deepEqual(m.today.shares.map((x) => [x.name, x.tone]), [["Hat", 0], ["Scarf", 1], ["Hood", 2]], "its card's colour");
+  // The unit the app already uses, how many sittings it rests on, and whose it is once there are two.
+  assert.ok(m.speeds.length >= 2); for (const speed of m.speeds) { assert.match(speed.value, /^\d+\.\d s a stitch$/); assert.match(speed.basis, /^from \d+ sittings?( on the swatch)?$/); assert.ok(speed.project); }
+  assert.deepEqual([...new Set(page3([entry("c", "Hat", c)]).speeds.map((x) => x.project))], [null], "one project: no name needed");
+});
+
+await test("C3 page 2 one past due, one with no speed yet, one with rows and no minutes: each says what it knows and nothing it doesn't", () => {
+  const past = est(scarfInput({ target: "2026-11-20" })), g = page3([entry("p", "Late", past)]).gifts[0], stats = statsOf(g);
+  assert.deepEqual([stats.need, stats.gift], [["No days left", null], ["Nov 20", "2 days past"]]); assert.equal(g.line, TL.todayLine(past, DAY).text);
+  const none = page3([entry("n", "New", est(craft({ parts: [{ id: "p1", name: "New", rows: 40, stitches: () => null, planSec: 0 }], finishingMinutes: 0, sessions: [] })))]), n = none.gifts[0];
+  assert.deepEqual([statsOf(n).left, statsOf(n).forecast, n.today, n.bar, none.speeds, none.target, none.today.left], [["40 rows", null], ["No date yet", null], "0 min today", null, [], null, null]);
+  assert.match(statsOf(n).need[0], /^\d+ rows$/); assert.doesNotMatch(JSON.stringify(n), /on track|\bdone\b/i);
+  assert.match(pageOf([entry("n", "New", est(craft({ parts: [{ id: "p1", name: "New", rows: 40, stitches: () => null, planSec: 0 }], sessions: [] })))]), /No speed yet\. It comes from sittings with finished rounds that have a stitch count\./);
+});
+
+await test("C3 page 3 a measured section still open: left, needed, forecast and today are floors, never 'done' for the piece", () => {
+  const e = openHand(est(hoodToday())), m = page3([entry("h", "Mittens", e)]), g = m.gifts[0], stats = statsOf(g);
+  for (const key of ["left", "need"]) assert.match(stats[key][0], /^At least /, key);
+  assert.match(stats.forecast[0], /^(At least |No date yet|Over a month late)/); assert.match(g.today, /^\d+ of at least \d+ min today$/); assert.match(m.target.text, /^at least /);
+  assert.ok(g.line === TL.DONE_TODAY || g.line.startsWith("At least ")); assert.deepEqual(g.until, ["Hand: at least 1 more round, until it measures"]);
+  assert.doesNotMatch(JSON.stringify(stats), /done|on track/i);
+});
+
+await test("C3 page 4 a project that couldn't be read is named, never left out in silence; no date and On Hold are named below; Done isn't shown", () => {
+  const e = est(scarfInput()), m = page3([entry("a", "Scarf", e), { ...entry("x", "Broken", null), error: "read" }]);
+  assert.equal(m.unread, "Couldn't be read just now, so not counted here: Broken."); assert.equal(page3([entry("a", "Scarf", e)]).unread, null);
+  const html = pageOf([entry("a", "Scarf", e), entry("b", "Socks", est(scarfInput({ target: null }))), entry("c", "Resting", e, "On Hold"), entry("d", "Finished", e, "Done")]);
+  assert.equal(cards(html).length, 1); assert.match(html, /<p class="pg-left-out">Not shared: [^<]*Socks \(no due date\)[^<]*Resting[^<]*<\/p>/); assert.doesNotMatch(html.match(/<p class="pg-left-out">[^<]*/)[0], /Finished/);
+});
+
+await test("C3 page 5 more time on one gift doesn't make up for another in 'left today'; every need met says the minutes are done", () => {
+  const e = est(scarfInput()), spent = (x, minutes, need) => ({ ...x, today_need_minutes: need, sitting_days: [{ ...x.sitting_days[0], date: DAY, minutes }] });
+  const left = (a, b) => page3([entry("a", "A", spent(e, ...a)), entry("b", "B", spent(e, ...b))]).today.left;
+  assert.equal(left([90, 30], [10, 40]), "30 min left today to stay on pace"); assert.equal(left([30, 30], [55, 40]), "Today's minutes are done");
+  const m = page3([entry("a", "A", spent(e, 90, 30)), entry("b", "B", spent(e, 10, 40))]); assert.deepEqual([m.today.scale, m.minutes_today, m.target.minutes, m.gifts[0].bar], [100, 100, 70, 1]);
+});
+
 console.log(`\n${passed} passed${failures.length ? `, ${failures.length} failed` : ""}`);
 if (failures.length) process.exit(1);

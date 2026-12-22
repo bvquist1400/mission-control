@@ -38,7 +38,7 @@ const { NextRequest } = await import("next/server.js");
 const { writeInternalAuthContext } = await import("../src/lib/supabase/internal-auth.ts");
 const soft = async (path) => { try { return await import(path); } catch (e) { console.error(`(not loaded: ${path}: ${e.message.split("\n")[0]})`); return {}; } };
 const ROUTES = {};
-for (const name of ["row", "total", "reached", "match", "switch-back", "raise-undo", "add-back", "quiet-timer", "row-gauge", "sittings", "check", "frog", "timer"]) ROUTES[name] = await import(`../src/app/api/craft/[projectId]/${name}/route.ts`);
+for (const name of ["row", "total", "reached", "match", "switch-back", "raise-undo", "add-back", "quiet-timer", "row-gauge", "sittings", "check", "frog", "timer", "break"]) ROUTES[name] = await import(`../src/app/api/craft/[projectId]/${name}/route.ts`);
 const detailRoute = await import("../src/app/api/craft/[projectId]/route.ts");
 const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
 const taskCraftRoute = await soft("../src/app/api/tasks/[id]/craft/route.ts"), PV = await soft("../src/lib/craft/pattern-view.ts"), A = await import("../src/lib/craft/actions.ts");
@@ -957,6 +957,53 @@ UPDATE task_checklist_items SET completed_at = now() - interval '${ago} minutes'
     await quietly(other, "start"); await press.next(other, 1); beganAgo(4); await quietly(other, "pause");
     assert.equal(await roundSpeed(other), "18.0", "20 + 30 + 4 minutes over 3 rounds"); assert.equal(await todayOf(other), start + 34);
     clearTimer();
+  });
+
+  const { todayLine: lineOf } = await import("../src/lib/craft/today-line.ts");
+  const dueDays = (projectId, days) => psql(`UPDATE projects SET target_date = (now() AT TIME ZONE 'America/New_York')::date + ${days} WHERE id='${projectId}';`);
+  /** The page as the screen builds it, one gift's card on it, and the counter's own read of that project. */
+  const pageAt = async (projectId) => {
+    const read = async (query) => (await paceRoute.GET(req(a, "GET", `/api/craft/pace${query}`))).json();
+    const v = await getView(projectId), all = await read(""), own = (await read(`?project_id=${projectId}`)).projects[0].estimate;
+    const page = PP.buildPacePage(all.projects, all.shared, new Map((v.projects ?? []).map((p) => [p.id, p]))), gift = page.gifts.find((g) => g.project_id === projectId);
+    assert.equal(gift?.line ?? null, lineOf(own, v.today.date)?.text ?? null, "the card and the counter say the same");
+    return { v, page, gift, own, toGo: own.rows_to_go_today, spent: Number(gift?.today.match(/^\d+/)?.[0]) };
+  };
+
+  await test("C3 db 3 Pace after each write: Next, −, +, Undo, a pause, Adjust time, a delete: the card, the counter's line and the header all have the new numbers; soonest gift first; another project's card stays as it was", async () => {
+    const hat = await paceHat(), other = await paceHat(); dueDays(hat.projectId, 5); dueDays(other.projectId, 9); psql(`UPDATE projects SET name = 'Fake Other Hat' WHERE id='${other.projectId}';`);
+    const start = await pageAt(hat.projectId), still = start.page.gifts.find((g) => g.project_id === other.projectId);
+    const at = start.page.gifts.map((g) => g.project_id); assert.ok(at.indexOf(hat.projectId) < at.indexOf(other.projectId)); assert.equal(start.gift.section, "Body");
+    const after = async (what, togo, spent = start.spent) => { const now = await pageAt(hat.projectId); assert.deepEqual([now.toGo, now.spent, now.page.minutes_today - start.page.minutes_today], [start.toGo + togo, spent, spent - start.spent], what); return now; };
+    await quietly(hat, "start"); await press.next(hat, 3); await after("Next", -3);
+    await correct(a, hat.m1, 4); await after("−", -2); await press.plus(hat, 2); await after("+", -4);
+    await undoLast(hat.projectId, await getView(hat.projectId)); await after("Undo last change", -3);
+    beganAgo(30); const sitting = (await quietly(hat, "pause")).result.saved; const paused = await after("a pause", -3, start.spent + 30);
+    const target = paused.v.recent_sittings.find((x) => x.id === sitting.session_id); assert.equal((await patch(target.id, Adj.sittingAdjustBody(target, 5))).status, 200); await after("Adjust time", -3, start.spent + 35);
+    // Delete: the time goes from the day and the speed, the rounds stay ticked; again is a 404 the screen reads as gone.
+    const del = async () => (await sessionRoute.DELETE(req(a, "DELETE", `/api/work-sessions/${target.id}`), { params: Promise.resolve({ id: target.id }) })).status;
+    const fast = await roundSpeed(hat); assert.notEqual(fast, "10.0"); assert.equal(await del(), 200); const gone = await after("Delete", -3);
+    assert.deepEqual([gone.v.active_part.done_rows, gone.v.recent_sittings.some((x) => x.id === target.id), await roundSpeed(hat), await del()], [5, false, "10.0", 404]);
+    const last = gone.page.gifts.find((g) => g.project_id === other.projectId); assert.deepEqual({ ...last, shared: "" }, { ...still, shared: "" });
+    clearTimer(); psql(`UPDATE projects SET target_date = NULL WHERE id IN ('${hat.projectId}','${other.projectId}');`);
+  });
+
+  await test("C3 db 4 the break time read and set from Pace: the craft's default, a slow round's longer time, only when I pause; another person's project and a wrong piece say not found", async () => {
+    const m = await paceHat(), get = async (query, who = a) => { const res = await ROUTES.break.GET(req(who, "GET", `/api/craft/${m.projectId}/break?${query}`), ctx(m.projectId)); return [res.status, (await res.json()).minutes_now ?? null]; }, mine = `part_id=${m.m1}&row=3`;
+    assert.deepEqual(await get(mine), [200, 45]); assert.equal((await getView(m.projectId)).break_minutes, null, "none set: the default");
+    const set = async (minutes) => { await saved(m.projectId, "break", { minutes }); return [(await getView(m.projectId)).break_minutes, (await get(mine))[1]]; };
+    assert.deepEqual(await set(90), [90, 90]); assert.deepEqual(await set(0), [0, 0]); const [kept, now] = await set(30); assert.ok(kept === 30 && now >= 30 && now <= 32, `${kept} ${now}: 10 minutes a round, so three are just about it`);
+    // 2 rounds in 20 minutes; now 2 more in 90: a round takes about 27 minutes, so three of them outlast the 30 set.
+    await quietly(m, "start"); await press.next(m, 2); beganAgo(90); await quietly(m, "pause"); const [, slow] = await get(`part_id=${m.m1}&row=5`); assert.ok(slow >= 60, `${slow}`);
+    assert.deepEqual([await get(`part_id=${randomUUID()}&row=3`), await get("part_id=x&row=3"), await get(`part_id=${m.m1}&row=0`)], [[404, null], [400, null], [400, null]]);
+    assert.deepEqual(await get(mine, await user("craft-slice2-app-c")), [404, null]); clearTimer();
+  });
+
+  await test("C3 db 5 ten taps on an open measured section past its estimate: the card and the counter's line agree on every tap, stay a floor, and never say done for the piece", async () => {
+    const m = await mittensAt20(); clearTimer(); await press.next(m, 7); dueDays(m.projectId, 2); const seen = [];
+    for (let tap = 0; tap <= 10; tap++) { const now = await pageAt(m.projectId); assert.ok(now.gift.line === "Done for today" || now.gift.line.startsWith("At least "), now.gift.line); assert.match(now.gift.until[0], /at least 1 more/); assert.match(now.gift.stats[0].value, /^At least /); seen.push(now.toGo); if (tap < 10) await press.next(m, 1); }
+    console.log(`    ten taps, rounds to go today: ${seen.join(", ")}`); seen.forEach((n, i) => assert.ok(i === 0 || n <= seen[i - 1], seen.join()));
+    psql(`UPDATE projects SET target_date = NULL WHERE id='${m.projectId}';`);
   });
 
 } finally {
