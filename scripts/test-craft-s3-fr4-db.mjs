@@ -2,7 +2,7 @@
 // Craft S3 FR4 on a disposable LOCAL stack (CRAFT_TEST_*), the FR3 review follow-ups in 074's craft_set_total and the
 // view: where raised rows go (p_how after_row / after_steps), the take-back of rows a raise added (p_how take_back,
 // Fable R13 end to end: the wrong raise, the take-back, the right raise), its refusals, the renumber edges in SQL
-// (case, a leading range, later numbers) against the TS mirror, passed checks as earlier steps (Row done with Not yet),
+// (case, a leading range, later numbers) against the TS mirror, passed checks as earlier steps (Count … anyway),
 // the step after the last row, an Undo below a ticked check, the ticked cuff check after the repair (Fable R14) and the
 // payload. Fake data shaped like the mittens and the scarf only. Destructive only to this local stack.
 import assert from "node:assert/strict";
@@ -237,11 +237,11 @@ try {
     assert.equal(before, "1=Rnd 1 · rib/rib/true | 2=Rnd 2 (est.) · rib/rib/false | 3=Rnd 3 (est.) · rib/rib/false | 4=Rnd 4–6 · knit/st/false | 5=Round 5: knit, as Rnd 4/st/false | 6=rnd 6 · knit/st/false | 7=RND 7 · knit/st/false | 8=Rnd  8 - k2tog (see Rnd 3)/st/false | 9=K to end (Rnd 9)/st/false");
   });
 
-  await test("FR4 2 passed checks don't nag: Fix count past the gusset check leaves it an earlier step (not a card); Row done with Not yet at a current-row check ticks the row and leaves the check unticked, now an earlier step; Mark all done ticks them all", async () => {
+  await test("FR4 2 passed checks don't nag: Fix count past the gusset check leaves it an earlier step (not a card); Count … anyway at a current-row check ticks the row and leaves the check unticked, now an earlier step; Mark all done ticks them all", async () => {
     const g = seedMitten(a.id, { castOnDone: true, cuffDone: 31, gussetDone: 16, active: "gusset" });
     let v = await getView(a, g.projectId);
     assert.deepEqual(v.due_checks.map((c) => c.text), [GUSSET_CHECK]);
-    // Not yet = Row done alone (the server never blocks Row done).
+    // Count … anyway = Row done alone (the server never blocks Row done).
     const row = await post(rowRoute, a, g.projectId, "row", { part_id: g.gusset, mode: "done", expected_row: 17 });
     assert.equal(row.status, 200);
     v = row.body.view;

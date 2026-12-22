@@ -196,12 +196,12 @@ await test("FR4 2 the screen: one quiet line (collapsed), its list with Done on 
   const src = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
   assert.match(src, /onClick=\{\(\) => onDone\("check-earlier", checks\.map\(\(check\) => check\.id\)\)\}>Mark all done/);
 });
-await test("FR4 2 \"Not yet\" lets Brent carry on: Row done ticks the row and the check stays, listed with the earlier steps (source + the sheet's words)", () => {
+await test("FR4 2 \"Count … anyway\" lets Brent carry on (slice 2: Not yet counts nothing): Row done ticks the row and the check stays, listed with the earlier steps (source + the sheet's words)", () => {
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(src, /onNotYet=\{\(\) => \{ close\(\); nextRowNow\(\); \}\}/);
+  assert.match(src, /onNotYet=\{checkFirst\.notYet\} onAnyway=\{checkFirst\.anyway\}/);
   const g = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 31, gussetDone: 16, active: "gusset" }));
-  const html = renderToStaticMarkup(createElement(CheckFirstSheet, { checks: g.due_checks, onClose: () => {}, onYes: async () => null, onNotYet: () => {} }));
-  assert.match(html, /Yes ticks the step, then round 17\. Not yet ticks round 17 only; the step stays on the list of earlier steps not ticked\./);
+  const html = renderToStaticMarkup(createElement(CheckFirstSheet, { view: g, onClose: () => {}, onYes: async () => null, onNotYet: () => {}, onAnyway: () => {} }));
+  assert.match(html, /Yes ticks the step, then round 17\.[\s\S]*Not yet counts nothing\.[\s\S]*>Count round 17 anyway<\/button><small>The step moves to your earlier steps\.<\/small>/);
   // After that Row done (round 17 ticked, the check not), the check is an earlier step and Row done no longer asks.
   const after = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 31, gussetDone: 17, active: "gusset" }));
   assert.deepEqual([after.active_part.current_row, ids(after.due_checks), ids(after.earlier_checks)], [18, [], ["check-gus"]]);

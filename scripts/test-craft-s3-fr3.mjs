@@ -165,15 +165,16 @@ await test("Screen: a check before the current round is the cue (\"Before this r
   assert.match(at16, /<li class="craft-next-check">Before Round 17: Check: 48 sts, 13 between BOR and marker<\/li>/);
   assert.doesNotMatch(html + at16, /Claude|Anthropic|OpenAI|ChatGPT/);
 });
-await test("Row done with a check showing asks first: \"Not done yet\" lists the check; Yes ticks it then the row; Not yet keeps both (source + sheet)", () => {
+await test("Row done with a check showing asks first: \"Not done yet\" lists the check; Yes ticks it then the row; Not yet counts nothing (source + sheet)", () => {
   const src = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
   assert.match(src, /if \(view\.due_checks\.length\) \{ setSheet\("check-first"\); return; \}/);
-  assert.match(src, /const reply = await send\("check", \{ item_ids: view\.due_checks\.map\(\(entry\) => entry\.id\) \}\);\n    if \(!reply\.ok\) return reply\.error;\n    setSheet\(null\);\n    nextRowNow\(\);/);
+  // Slice 2, Not yet: the sheet's buttons are checkFirstActions (test-craft-slice2-app S2N 1 presses them); the screen only wires them.
+  assert.match(src, /checkFirstActions\(\{ checkIds: view\.due_checks\.map\(\(entry\) => entry\.id\), close: \(\) => setSheet\(null\), next: nextRowNow,\n    tickChecks: async \(ids\) => \{ const reply = await send\("check", \{ item_ids: ids \}\);/);
   const view = C.buildCraftView(mittenOneNow());
-  const html = renderToStaticMarkup(createElement(CheckFirstSheet, { checks: view.due_checks, onClose: () => {}, onYes: async () => null }));
+  const html = renderToStaticMarkup(createElement(CheckFirstSheet, { view, onClose: () => {}, onYes: async () => null }));
   assert.match(html, /aria-label="Not done yet"[\s\S]*<small>Before Round 1 \(Thumb gusset\):<\/small><p>Check: cuff 4 in/);
-  // FR4: Not yet ticks the row only; the check stays, as an earlier step.
-  assert.match(html, /Done it\?[\s\S]*Yes ticks the step, then round 1\. Not yet ticks round 1 only; the step stays on the list of earlier steps not ticked\.[\s\S]*>Not yet<\/button>[\s\S]*>Yes, done<\/button>/);
+  // Slice 2: Not yet counts nothing; counting the round without the step is its own, quieter button.
+  assert.match(html, /Done it\?[\s\S]*Yes ticks the step, then round 1\.[\s\S]*Not yet counts nothing\.[\s\S]*>Not yet<\/button>[\s\S]*>Yes, done<\/button>[\s\S]*>Count round 1 anyway<\/button>/);
 });
 await test("Parts sheet: each part has Work on this part (unfinished, not on the screen) and Change total… (finished parts too)", () => {
   const view = C.buildCraftView(mittenOneNow());

@@ -430,7 +430,7 @@ export function buildCraftView(input: CraftInput) {
   const checks = placeChecks(parts, input.items, (input.plain_items ?? []).filter((item) => !measureSteps.has(item.id)), input.segments)
     .map((check) => ({ ...check, n: numbersOf.get(check.part_id)?.get(check.row)?.n ?? check.row }));
   // FR4 (Fable 3): only a check at the current row is a card that Row done asks about; older ones passed unticked (Fix
-  // count, "Not yet") are the quiet "N earlier steps not ticked" list; a step after the project's last row shows once
+  // count, "Count … anyway") are the quiet "N earlier steps not ticked" list; a step after the project's last row shows once
   // that row is ticked ("After the last round").
   const onScreen = (check: CraftCheck) => active_part !== null && check.part_id === active_part.id && !check.after_last;
   const due_checks = active_part && !active_part.finished ? checks.filter((check) => onScreen(check) && check.row === active_part.current_row) : [];

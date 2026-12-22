@@ -38,11 +38,12 @@ const { NextRequest } = await import("next/server.js");
 const { writeInternalAuthContext } = await import("../src/lib/supabase/internal-auth.ts");
 const soft = async (path) => { try { return await import(path); } catch (e) { console.error(`(not loaded: ${path}: ${e.message.split("\n")[0]})`); return {}; } };
 const ROUTES = {};
-for (const name of ["row", "total", "reached", "match", "switch-back", "raise-undo", "add-back", "quiet-timer", "row-gauge", "sittings"]) ROUTES[name] = await import(`../src/app/api/craft/[projectId]/${name}/route.ts`);
+for (const name of ["row", "total", "reached", "match", "switch-back", "raise-undo", "add-back", "quiet-timer", "row-gauge", "sittings", "check"]) ROUTES[name] = await import(`../src/app/api/craft/[projectId]/${name}/route.ts`);
 const detailRoute = await import("../src/app/api/craft/[projectId]/route.ts");
 const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
 const taskCraftRoute = await soft("../src/app/api/tasks/[id]/craft/route.ts"), PV = await soft("../src/lib/craft/pattern-view.ts"), A = await import("../src/lib/craft/actions.ts");
 const { CraftPaceView } = await soft("../src/components/craft/CraftDetails.tsx");
+const First = await soft("../src/lib/craft/check-first.ts");
 const V = await soft("../src/lib/craft/counter-view.ts"), Q = await soft("../src/lib/craft/quiet-timer.ts"), L = await soft("../src/lib/craft/last-change.ts");
 
 const ctx = (projectId) => ({ params: Promise.resolve({ projectId }) });
@@ -440,6 +441,41 @@ try {
     assert.deepEqual(await ask(plain), { resume: null, measure_step_ids: [] });
     const b = await user("craft-slice2-app-b");
     assert.deepEqual(await ask(hand, b), { resume: null, measure_step_ids: [] }, "another person's task");
+  });
+
+  await test("S2N db 1 a made-up cuff like Brent's, on round 18 with the 2.5 in step due: Not yet changes nothing in the database; 'Count round 18 anyway' counts one round and leaves the step an earlier one; Yes ticks the step, then the round", async () => {
+    const STEP = "Check: cuff 2.5 in from cast-on? Then switch to US 7";
+    const seed = () => {
+      const p = seedPiece(a.id, { name: "Fake Mitten 2", stitches: 40, sections: [{ name: "Cuff", word: "round", ticked: 17, rows: [...rows(17, (n) => `Rnd ${n}${n > 14 ? " (est.)" : ""} · k1, p1 rib`), "Rnd 18 · knit (US 7)", "Rnd 19 · knit (US 7)"] }] });
+      const step = randomUUID(), at = `(SELECT sort_order FROM task_checklist_items WHERE id='${p.items["Cuff:17"]}')`;
+      psql(`UPDATE task_checklist_items SET sort_order = sort_order + 10 WHERE id IN ('${p.items["Cuff:18"]}','${p.items["Cuff:19"]}'); INSERT INTO task_checklist_items (id, user_id, task_id, text, is_done, sort_order) VALUES ('${step}','${a.id}','${p.tasks.Cuff}','${STEP}',false,${at} + 1);`);
+      age(p.projectId);
+      return { ...p, step };
+    };
+    const ticks = (p) => psql(`SELECT (SELECT count(*) FROM task_checklist_items WHERE task_id='${p.tasks.Cuff}' AND craft_row IS NOT NULL AND is_done) || '|' || (SELECT is_done FROM task_checklist_items WHERE id='${p.step}');`);
+    const all = (p) => psql(`SELECT md5((SELECT string_agg(to_jsonb(i)::text, ',' ORDER BY i.id) FROM task_checklist_items i WHERE i.task_id='${p.tasks.Cuff}') || (SELECT to_jsonb(c)::text FROM craft_projects c WHERE c.project_id='${p.projectId}')) || '|' || (SELECT count(*) FROM craft_counter_changes WHERE project_id='${p.projectId}') || '|' || (SELECT count(*) FROM work_sessions WHERE project_id='${p.projectId}');`);
+    /** Presses one of the sheet's buttons; what goes to the routes is what the screen sends. */
+    const press = async (p, button) => {
+      const view = await getView(p.projectId), sent = [], calls = [];
+      assert.deepEqual([shows(view).number, view.due_checks.map((check) => check.id), shows(view).cue.kind], ["18", [p.step], "check"]);
+      const actions = First.checkFirstActions({ checkIds: view.due_checks.map((check) => check.id), close: () => {},
+        next: () => { const body = tapNext(view); sent.push(["row", body.mode, body.position.done, Boolean(body.client_key)]); calls.push(saved(p.projectId, "row", body)); },
+        tickChecks: async (ids) => { sent.push(["check", ids]); await saved(p.projectId, "check", { item_ids: ids }); return { ok: true }; } });
+      await actions[button]();
+      await Promise.all(calls);
+      return { sent, view: await getView(p.projectId) };
+    };
+    const p = seed(), was = all(p);
+    assert.match(First.checkFirstWords(await getView(p.projectId)).notYet, /Keep going with k1, p1 rib until it's done; the extra rounds aren't counted\.$/);
+    const no = await press(p, "notYet");
+    assert.deepEqual([no.sent, all(p), ticks(p)], [[], was, "17|false"]);
+    assert.deepEqual([shows(no.view).number, shows(no.view).cue.text, no.view.earlier_checks], ["18", STEP, []], "still round 18, the step still due");
+    const on = await press(p, "anyway");
+    assert.deepEqual([on.sent, ticks(p)], [[["row", "next", 17, true]], "18|false"]);
+    assert.deepEqual([shows(on.view).number, on.view.due_checks, on.view.earlier_checks.map((check) => check.id)], ["19", [], [p.step]]);
+    const q = seed(), yes = await press(q, "yes");
+    assert.deepEqual([yes.sent, ticks(q)], [[["check", [q.step]], ["row", "next", 17, true]], "18|true"]);
+    assert.deepEqual([shows(yes.view).number, yes.view.due_checks, yes.view.earlier_checks], ["19", [], []]);
   });
 } finally {
   clearTimer();

@@ -6,6 +6,7 @@
 // for sending again, Undo last change, the ⋯ menu's order, Projects, Match and offline. The new modules load softly, so
 // on 532c4a9 (Part A only) each Part B test fails on its own. The routes and the database are test-craft-slice2-app-db.mjs.
 // Part C: the right pane's tabs, Pace's Add back, Log sitting on measured sections and the task panel (S2C, on 14b8630 each fails).
+// Before the reviews: Not yet on a step due before this round counts nothing (S2N, on 9257e1f each fails).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -605,6 +606,68 @@ await test("S2C 10 the task panel: 'Winter mittens · Hand · Repeats completed 
   assert.match(list({ status: "loading" })[1], /type="checkbox"[^>]*disabled=""/, "while it loads the box can't be tapped");
   assert.deepEqual([list({ status: "loading" })[2], list({ status: "failed" })[1]].map((li) => /disabled=""/.test(li)), [false, false]);
   assert.match(src("src/components/tasks/panel/TaskPanelBody.tsx"), /<TaskCraftLine state=\{craft\} \/>/);
+});
+
+// ── Not yet (Brent, 12/21) ───────────────────────────────────────────────────
+const First = await soft("../src/lib/craft/check-first.ts");
+/** Mitten 2's cuff as it was: 17 rib rounds, the step, then 2 plain rounds; standing on round 18. */
+const CUFF_STEP = "Check: cuff 2.5 in from cast-on? Then switch to US 7";
+const cuff = ({ rib = range(17, (n) => (n > 14 ? "(est.) k1, p1 rib" : "k1, p1 rib")), steps = [CUFF_STEP], ticked = rib.length, word = "round", name = "Mitten 2", after = ["knit (US 7)", "knit (US 7)"], craft = "knit" } = {}) => {
+  const input = project([piece("m2", name, [{ name: "Cuff", rows: [...rib, ...after], ticked }], { word })], { craft });
+  input.plain_items = steps.map((text, i) => ({ id: `step-${i + 1}`, task_id: "m2-Cuff", text, is_done: false, sort_order: rib.length + 0.5 + i / 10 }));
+  return input;
+};
+const sheet = (input) => { const view = buildCraftView(input); assert.ok(view.due_checks.length, "a step is due"); return html(Sheets.CheckFirstSheet, { view, checks: view.due_checks /* 9257e1f's prop, so it fails there on its words */, onClose() {}, onYes: async () => null, onNotYet() {}, onAnyway() {} }); };
+
+await test("S2N 1 Not yet sends nothing and leaves the count and the step; 'Count … anyway' sends one Next and never the step; Yes sends the step, then the round, and stops if the step isn't saved", async () => {
+  const s = src("src/components/craft/CraftScreen.tsx"), sheets = src("src/components/craft/CraftSheets.tsx");
+  assert.doesNotMatch(s, /onNotYet=\{[^}]*nextRowNow/, "Not yet never sends a Next");
+  assert.match(s, /onClose=\{close\} onYes=\{checkFirst\.yes\} onNotYet=\{checkFirst\.notYet\} onAnyway=\{checkFirst\.anyway\}/);
+  assert.match(sheets, /onClick=\{onNotYet\}[^>]*>Not yet<\/Button>/);
+  assert.match(sheets, /onClick=\{onAnyway\}[^>]*>\{words\.anyway\}<\/Button>/);
+  const press = async (button, reply = { ok: true }) => {
+    const log = [];
+    const actions = First.checkFirstActions({ checkIds: ["step-1"], close: () => log.push("close"), next: () => log.push("next"), tickChecks: async (ids) => { log.push(["check", ids]); return reply; } });
+    return [await actions[button](), log];
+  };
+  assert.deepEqual((await press("notYet"))[1], ["close"]);
+  assert.deepEqual((await press("anyway"))[1], ["close", "next"]);
+  assert.deepEqual(await press("yes"), [null, [["check", ["step-1"]], "close", "next"]]);
+  assert.deepEqual(await press("yes", { ok: false, error: "Offline" }), ["Offline", [["check", ["step-1"]]]], "the sheet stays open with the reason");
+  // With nothing sent, the same view stands: round 18, the step still the cue.
+  const c = read(cuff());
+  assert.deepEqual([c.number, c.cue.kind, c.cue.text, c.cue.button], ["18", "check", CUFF_STEP, "Done"]);
+});
+
+await test("S2N 2 the words on Brent's cuff: keep going with k1, p1 rib, the extra rounds aren't counted, and 'Count round 18 anyway' set apart from Yes and Not yet", () => {
+  const out = sheet(cuff()), t = words(out);
+  assert.match(t, /Yes ticks the step, then round 18\. Not yet counts nothing\. Keep going with k1, p1 rib until it's done; the extra rounds aren't counted\./);
+  assert.match(out, />Not yet<\/button><button type="submit"[^>]*>Yes, done<\/button><\/div><div class="craft-anyway"><button type="button"[^>]*>Count round 18 anyway<\/button><small>The step moves to your earlier steps\.<\/small>/);
+  assert.doesNotMatch(t, /Not yet ticks/);
+  const two = words(sheet(cuff({ steps: [CUFF_STEP, "Check: rib 2 in wide"] })));
+  assert.match(two, /Done them\? Yes ticks the steps, then round 18\. Not yet counts nothing\. Keep going with k1, p1 rib until they're done; the extra rounds aren't counted\./);
+  assert.match(two, /The steps move to your earlier steps\./);
+});
+
+await test("S2N 3 the general line when no stitch plainly carries on: no earlier round in the section, rows that take turns, a shaping round, a step that isn't a length; rows and crochet read as rows, with the section's own number", () => {
+  const GENERAL = (word) => new RegExp(`Not yet counts nothing\\. Extra ${word}s you work first aren't counted\\.`);
+  // The step comes before the section's first round: the brim's rib is another section's.
+  const first = hat(0); first.plain_items = [{ id: "s", task_id: "h-Body", text: "Check: brim 2 in from cast-on?", is_done: false, sort_order: 0.5 }];
+  const brim = words(sheet(first));
+  assert.match(brim, GENERAL("round"));
+  assert.match(brim, /Yes ticks the step, then round 1\..*Count round 1 anyway/, "the Body's round 1, not the piece's round 9");
+  // Flat: right and wrong side take turns.
+  const flat = (rib) => words(sheet(cuff({ rib, word: "row", name: "Scarf", after: ["knit"], steps: ["Check: 4 in from cast-on?"] })));
+  const turns = flat(range(6, (n) => (n % 2 ? "knit" : "purl")));
+  assert.match(turns, GENERAL("row"));
+  assert.match(turns, /then row 7\..*Count row 7 anyway/);
+  assert.match(flat(range(6, () => "Knit every stitch")), /Keep going with knit every stitch until it's done; the extra rows aren't counted\./);
+  assert.match(flat(["knit"]), GENERAL("row"), "one row alone can't say what the other side does");
+  assert.match(words(sheet(cuff({ rib: range(4, () => "sc in each st across"), word: "row", name: "Blanket", craft: "crochet", after: ["sc in each st across"], steps: ["Check: 2 in tall?"] }))), /Keep going with sc in each st across until it's done; the extra rows aren't counted\. .*Count row 5 anyway/);
+  // Never told to go on decreasing, or to knit on past a stitch count.
+  assert.match(words(sheet(cuff({ rib: range(4, () => "k1, ssk, knit to last 3, k2tog, k1") }))), GENERAL("round"));
+  assert.match(words(sheet(cuff({ steps: ["Check: 48 sts, 13 between BOR and marker"] }))), GENERAL("round"));
+  assert.match(words(sheet(cuff({ steps: ["Check: gauge 20 sts = 4 in?"] }))), GENERAL("round"));
 });
 
 console.log(`\nCraft slice 2 app: ${passed} passed, ${failed} failed`);

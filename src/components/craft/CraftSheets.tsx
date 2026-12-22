@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Input, Select } from "@/components/ui/Field";
 import type { CraftCounterChange, CraftView } from "@/lib/craft";
+import { checkFirstWords } from "@/lib/craft/check-first";
 import type { CraftEstimate } from "@/lib/craft/estimate";
 import { RIP_CHOICES, checkBeforeText, earlierStepsText, partRowsOf, trailingStepsOf } from "@/lib/craft";
 import {
@@ -807,14 +808,14 @@ export function PartsList({ view, busy, onPick, onChangeTotal, estimate }: { vie
   );
 }
 
-// ── Row done with a check showing (FR3) ─────────────────────────────────────
+// ── Next with a step due (FR3) ──────────────────────────────────────────────
 /**
- * Row done while a check at the current row shows (FR3, FR4): Yes ticks the check(s), then the row; Not yet ticks
- * only the row (Brent can carry on) and the check stays, listed under "earlier steps not ticked"; × closes with
- * nothing saved.
+ * Next while a step due before this round shows. Yes ticks the step(s), then the round. Not yet counts nothing, like ×
+ * and Escape (Brent, 12/21). "Count round 18 anyway" counts the round and leaves the step with the earlier steps.
  */
-export function CheckFirstSheet({ checks, onClose, onYes, onNotYet }: { checks: CraftView["due_checks"]; onClose: () => void; onYes: () => Promise<string | null>; onNotYet: () => void }) {
+export function CheckFirstSheet({ view, onClose, onYes, onNotYet, onAnyway }: { view: CraftView; onClose: () => void; onYes: () => Promise<string | null>; onNotYet: () => void; onAnyway: () => void }) {
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
+  const checks = view.due_checks;
   if (!checks.length) return null;
   async function yes(event: FormEvent) {
     event.preventDefault();
@@ -822,17 +823,21 @@ export function CheckFirstSheet({ checks, onClose, onYes, onNotYet }: { checks: 
     const error = await onYes();
     setState({ busy: false, error });
   }
-  const rowWord = checks[0].row_word, row = checks[0].row;
+  const words = checkFirstWords(view);
   return (
     <Sheet open title="Not done yet" onClose={onClose}>
       <form onSubmit={yes}>
         <ul className="craft-check-list">{checks.map((check) => <li key={check.id}><small>{checkBeforeText(check)}</small><p>{check.text}</p></li>)}</ul>
-        <p className="craft-check-q">Done {checks.length === 1 ? "it" : "them"}?</p>
-        <p className="craft-sheet-sub">Yes ticks {checks.length === 1 ? "the step" : "the steps"}, then {rowWord} {row}. Not yet ticks {rowWord} {row} only; {checks.length === 1 ? "the step stays" : "the steps stay"} on the list of earlier steps not ticked.</p>
+        <p className="craft-check-q">{words.question}</p>
+        <p className="craft-sheet-sub">{words.yes}</p>
+        <p className="craft-sheet-sub">{words.notYet}</p>
         <ErrorLine text={state.error} />
-        <div className="craft-sheet-actions">
-          <Button type="button" variant="secondary" size="lg" onClick={onNotYet} disabled={state.busy}>Not yet</Button>
-          <Button type="submit" variant="primary" size="lg" disabled={state.busy} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : `Yes, done`}</Button>
+        <div className="craft-sheet-foot">
+          <div className="craft-sheet-actions">
+            <Button type="button" variant="secondary" size="lg" onClick={onNotYet} disabled={state.busy}>Not yet</Button>
+            <Button type="submit" variant="primary" size="lg" disabled={state.busy} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : `Yes, done`}</Button>
+          </div>
+          <div className="craft-anyway"><Button type="button" variant="ghost" size="sm" onClick={onAnyway} disabled={state.busy}>{words.anyway}</Button><small>{words.after}</small></div>
         </div>
       </form>
     </Sheet>
