@@ -12,7 +12,7 @@ import type { TaskCraft } from "@/lib/craft/loader";
 import { newIdempotencyKey } from "@/lib/craft/actions";
 import { isMeasureStepText } from "@/lib/craft/measured";
 import { switchUnsavedText, type SwitchReply } from "@/lib/craft/project-switch";
-import { createQuietTimer } from "@/lib/craft/quiet-timer";
+import { createQuietTimer, readQuietReply } from "@/lib/craft/quiet-timer";
 
 export type TaskCraftState = { status: "loading" } | { status: "failed" } | { status: "ready"; craft: TaskCraft };
 
@@ -53,7 +53,7 @@ async function postSwitch(body: object, to: string | null): Promise<SwitchReply>
   try {
     const res = await fetch(`/api/craft/${to}/quiet-timer`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const json = await res.json().catch(() => null) as Record<string, unknown> | null;
-    return { ok: res.ok, status: res.status, reason: (json?.reason as string | undefined) ?? null, body: json };
+    return readQuietReply({ ok: res.ok, status: res.status, reason: (json?.reason as string | undefined) ?? null, body: json });
   } catch { return { ok: false, status: null, body: null }; }
 }
 

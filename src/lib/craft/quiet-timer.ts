@@ -19,13 +19,20 @@
  */
 export type QuietAction = "start" | "pause" | "settle" | "switch";
 export interface QuietBody { action: QuietAction; client_key: string; part_id?: string; expected_version?: number }
-export interface QuietReply { ok: boolean; status: number | null; reason?: string | null; /** It was a yes, but its words were lost: the screen didn't get the timer from it. */ unread?: boolean }
+export interface QuietReply { ok: boolean; status: number | null; reason?: string | null; /** It was a yes, but its words were lost on the way (readQuietReply). */ lost?: boolean }
 /** What came of a call, and which call it was (a settle can send an unanswered tap again). `superseded`: nothing was sent, because a tap was made since, or is still going. */
 export type QuietOutcome<R extends QuietReply> = { state: "answered" | "unanswered"; action: QuietAction; reply: R } | { state: "superseded"; action: QuietAction; reply: null };
 
 /** No answer (the connection dropped), the server failing, or "the timer was busy": the same call may be sent again. */
 export const quietUnanswered = (reply: QuietReply): boolean =>
   !reply.ok && (reply.status === null || reply.status >= 500 || (reply.status === 409 && reply.reason === "busy"));
+
+/**
+ * Every yes brings the screen's fresh view. A 200 without it (its words were lost) is no answer: the screen can't tell what
+ * was saved, so the call stays unanswered and Retry sends it again with its own key, which saves nothing twice.
+ */
+export const readQuietReply = <R extends QuietReply & { body?: Record<string, unknown> | null }>(reply: R): R =>
+  (reply.ok && !reply.body?.view ? { ...reply, ok: false, status: null, lost: true } : reply);
 
 /** One call: `to` is the project it is sent to when that isn't the screen's own (a switch, or a pause of the timer running elsewhere). */
 interface QuietCall { call: number; body: QuietBody; to: string | null }
@@ -45,8 +52,7 @@ export function createQuietTimer<R extends QuietReply>(post: (body: QuietBody, t
     const reply = await post(body, to);
     const open = quietUnanswered(reply);
     if (call === latest) unanswered = open ? sent : null;
-    // Only an answer that brought the timer puts the version on the screen right again.
-    if (!open && !reply.unread) adjustOpen = false;
+    if (!open) adjustOpen = false;
     return { state: open ? "unanswered" : "answered", action: body.action, reply };
   }
   function queue(sent: QuietCall): Promise<QuietOutcome<R>> {

@@ -1158,14 +1158,14 @@ await test("CT 10 (P2-2) a 200 whose body breaks is no answer: the sheet offers 
   assert.equal(read("sitting", { ok: false, status: 409, body: null, error: "x" }).status, null);
   assert.equal(read("sitting", { ok: false, status: 404, body: { error: "x" }, error: "x" }).status, 404);
   // The settle after it said yes but brought no timer: the version on the screen is still behind. One that did puts it right.
-  for (const [unread, want] of [[true, null], [false, 3]]) {
-    const s = fakeTimer([{ ok: true, status: 200, unread }, { ok: true, status: 200 }]);
+  for (const [body, want] of [[null, null], [{ view: {} }, 3]]) {
+    const s = fakeTimer([Q.readQuietReply({ ok: true, status: 200, body }), { ok: true, status: 200 }]);
     await s.quiet.adjust(async () => ({ ok: false, status: null })); await s.quiet.settle("m1"); await s.quiet.pause("m1", 3);
-    assert.equal(s.sent.at(-1).expected_version ?? null, want, `unread ${unread}`);
+    assert.equal(s.sent.at(-1).expected_version ?? null, want, `body ${JSON.stringify(body)}`);
   }
   const screen = src("src/components/craft/CraftScreen.tsx");
   assert.match(screen, /readAdjustReply\("timer", await send\("timer",/); assert.match(screen, /readAdjustReply\("sitting", await patchSitting\(/);
-  assert.match(screen, /unread: reply\.ok && !reply\.body\?\.view/);
+  assert.match(screen, /return readQuietReply\(\{ \.\.\.reply,/);
 });
 
 /** The two hooks behind today's line, run without React: one component, its state, effects and a clock of its own. */
@@ -1222,6 +1222,27 @@ await test("CT 11 (P2-3) today's line is the current number, the last one for 1.
   for (const [count, more] of [[19, {}], [20, { reached: -1 }], [20, { totals: "a:70" }]]) { const line = await done(); line.at("k1", count, more); assert.equal(line.text, null, JSON.stringify([count, more])); }
   const paused = await done(); paused.at("k1", 20); assert.equal(paused.text, "Done for today", "a pause takes nothing off");
   assert.deepEqual(TL.dayMark?.([{ id: "a", done_rows: 3, total_rows: 9, reached_sections: 1 }, { id: "b", done_rows: 4, total_rows: 5, reached_sections: 0 }]), { done: 7, reached: 1, totals: "a:9|b:5" });
+});
+
+await test("LW 1 a start, pause, settle or switch whose 200 lost its words is no answer: it stays open, Retry sends the same key and body, a load sends the tap and not a settle; a switch stays and says so", async () => {
+  const lost = async () => { const res = new Response(new ReadableStream({ pull(c) { c.error(new Error("dropped")); } }), { status: 200 }); return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) }; };
+  const read = async (reply) => (Q.readQuietReply ? Q.readQuietReply(await reply) : reply), whole = { ok: true, status: 200, body: { result: { status: "ok", saved: { minutes: 18, ended_by: "pause", project_id: "p" } }, view: {} } };
+  for (const tap of ["start", "pause"]) {
+    const t = fakeTimer([await read(lost()), await read(lost()), whole]);
+    const out = await (tap === "pause" ? t.quiet.pause("m1", 7) : t.quiet.start("m1"));
+    assert.deepEqual([out.state, out.reply.lost, t.quiet.waiting()], ["unanswered", true, tap]);
+    const load = await t.quiet.settle("m1"); assert.deepEqual([load.state, load.action], ["unanswered", tap], "coming back to the page sends the tap again");
+    const again = await t.quiet.retry(); assert.deepEqual([again.state, again.reply.body.result.saved.minutes], ["answered", 18]);
+    assert.equal(new Set(t.sent.map((x) => JSON.stringify(x))).size, 1, "one key, one body"); assert.equal(t.sent.length, 3); assert.equal(t.quiet.retry(), null);
+  }
+  // A switch: the list stays with Retry or Open it anyway; the same project again sends the same call.
+  const s = fakeTimer([await read(lost()), whole]), chooser = Sw.createProjectSwitch(s.quiet);
+  assert.equal((await chooser.choose("hat")).does, "failed"); assert.equal((await chooser.choose("hat")).saved.minutes, 18); assert.equal(new Set(s.sent.map((x) => x.client_key)).size, 1);
+  // Only a yes without the view: a refusal stays a refusal, a whole answer stays one.
+  for (const [reply, ok, status] of [[whole, true, 200], [{ ok: true, status: 200, body: { result: {} } }, false, null], [{ ok: false, status: 409, body: null }, false, 409]]) { const r = Q.readQuietReply(reply); assert.deepEqual([r.ok, r.status], [ok, status]); }
+  const screen = src("src/components/craft/CraftScreen.tsx");
+  assert.match(screen, /"No answer, so the timer may not be saved yet\."/);
+  assert.match(src("src/components/tasks/panel/TaskCraft.tsx"), /return readQuietReply\(/, "the task panel's Resume too");
 });
 
 console.log(`\nCraft slice 2 app: ${passed} passed, ${failed} failed`);

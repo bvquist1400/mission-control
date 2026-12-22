@@ -27,7 +27,7 @@ import { reachedRepeatsText, type CraftPosition } from "@/lib/craft/measured";
 import { checkFirstActions } from "@/lib/craft/check-first";
 import { arrivalText, carryAfter, counterModel, dayClockSeconds, noticeMs, type CueAction } from "@/lib/craft/counter-view";
 import { undoKey, type LastChange, type UndoRequest } from "@/lib/craft/last-change";
-import { createQuietTimer, type QuietOutcome } from "@/lib/craft/quiet-timer";
+import { createQuietTimer, readQuietReply, type QuietOutcome } from "@/lib/craft/quiet-timer";
 import { savedElsewhereText, switchUnsavedText, takeNote, type QuietSaved } from "@/lib/craft/project-switch";
 import { adjustOutcome, adjustTargetOf, adjustedMinutes, readAdjustReply, sittingAdjustBody, timerAdjustBody, type AdjustOutcome, type AdjustReply, type AdjustSitting, type AdjustTarget } from "@/lib/craft/adjust-time";
 import { breakLabel, craftBreak } from "@/lib/craft/break-time";
@@ -49,6 +49,7 @@ interface Attempt { /** The project it is for: this screen's, or the one whose d
 /** What the last quiet pause or start rounded off the clock, for as long as today's saved minutes stay what they were. */
 interface Carry { date: string; minutes: number; seconds: number }
 
+type TimerReply = SendReply & { reason: string | null; lost: boolean };
 /** While the connection is down the screen asks again this often. */
 const OFFLINE_RETRY_MS = 5000;
 
@@ -99,17 +100,19 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   // Pace is read again when the page comes back into view, or by Try again.
   const [looks, setLooks] = useState(0);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** The message showing is "No answer" to a tap on the timer. */
+  const unsure = useRef(false);
   const projectId = view.project.id;
 
   // ── Messages: one at a time, in the footnote's place ───────────────────────
   const say = useCallback((text: string, extra: Omit<Notice, "id" | "text"> = {}) => {
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
-    const id = Date.now() + Math.random();
+    const id = Date.now() + Math.random(); unsure.current = false;
     setNotice({ id, text, ...extra });
     if (!extra.sticky) noticeTimer.current = setTimeout(() => setNotice((now) => (now?.id === id ? null : now)), noticeMs(text, Boolean(extra.button || extra.href)));
   }, []);
   const fail = useCallback((text: string, retry: (() => void) | null = null) => say(text, { tone: "fail", sticky: true, ...(retry ? { button: { label: "Retry", onClick: retry } } : {}) }), [say]);
-  const hush = useCallback(() => { if (noticeTimer.current) clearTimeout(noticeTimer.current); setNotice(null); }, []);
+  const hush = useCallback(() => { if (noticeTimer.current) clearTimeout(noticeTimer.current); unsure.current = false; setNotice(null); }, []);
   useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current); }, []);
 
   // ── Reading and writing ────────────────────────────────────────────────────
@@ -172,11 +175,14 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   // ── The quiet timer ────────────────────────────────────────────────────────
   const quiet = useMemo(() => createQuietTimer(async (body, to) => {
     const reply = await sendTo(to ?? projectId, "quiet-timer", { ...body });
-    return { ...reply, reason: (reply.body?.reason as string | undefined) ?? null, unread: reply.ok && !reply.body?.view };
+    return readQuietReply({ ...reply, reason: (reply.body?.reason as string | undefined) ?? null, lost: false as boolean });
   }, newIdempotencyKey), [projectId, sendTo]);
+  const tapAgain = useRef<(out: QuietOutcome<TimerReply>, other: string | null, shown: number | null) => void>(() => {});
   /** What a timer call did, in a few words (nothing when it simply runs or saved as expected). */
-  const timerSaid = useCallback((out: QuietOutcome<SendReply & { reason: string | null }>, other: string | null, shown: number | null) => {
+  const timerSaid = useCallback((out: QuietOutcome<TimerReply>, other: string | null, shown: number | null) => {
     if (out.state !== "answered") return;
+    // "No answer" has its answer now, whichever way the tap went again.
+    if (unsure.current) hush();
     if (!out.reply.ok) { fail(out.reply.error ?? "The timer wasn't saved. Try again."); return; }
     const result = out.reply.body?.result as { status?: string; saved?: QuietSaved | null; today_minutes?: number } | undefined;
     const reply = out.reply.body?.view as Screen | undefined;
@@ -193,7 +199,22 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     if (saved && out.action === "pause") say(`${minutesText(saved.minutes)} saved`, adjust);
     if (saved && shown !== null && fresh) { setCarry({ date: fresh.today.date, minutes: today, seconds: carryAfter(shown, today) }); return; }
     if (out.action === "pause" && result?.status === "ok" && !saved) { setCarry(null); say("Under a minute, so nothing was saved."); }
-  }, [fail, say, projectId, refresh]);
+  }, [fail, say, hush, projectId, refresh]);
+  /** A tap on the timer that got no answer while the connection is up: says so, with the same tap again. (Offline, the screen sends it by itself.) */
+  const tapSaid = useCallback((out: QuietOutcome<TimerReply>, other: string | null, shown: number | null) => {
+    timerSaid(out, other, shown);
+    if (out.state !== "unanswered" || (out.reply.status === null && !out.reply.lost)) return;
+    const again = async () => {
+      const turn = quiet.retry();
+      if (!turn) return;
+      setBusy("timer"); hush();
+      const next = await turn;
+      setBusy(null); tapAgain.current(next, other, shown);
+    };
+    fail(out.reply.lost ? "No answer, so the timer may not be saved yet." : out.reply.error ?? "The timer wasn't saved.", () => { void again(); });
+    unsure.current = true;
+  }, [timerSaid, quiet, hush, fail]);
+  useEffect(() => { tapAgain.current = tapSaid; }, [tapSaid]);
   // Settle on load and when the page is visible again (a GET never writes); every 30 s while visible, read only.
   useEffect(() => {
     let live = true;
@@ -246,8 +267,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     setBusy("timer"); hush();
     const out = await (running && timer ? quiet.pause(part?.id ?? null, timer.version) : quiet.start(part?.id ?? null));
     setBusy(null);
-    timerSaid(out, other, shown);
-    if (out.state === "unanswered" && out.reply.status !== null) fail(out.reply.error ?? "The timer wasn't saved.", () => { void quiet.retry()?.then((again) => timerSaid(again, other, shown)); });
+    tapSaid(out, other, shown);
   }
 
   // ── Adjust time ────────────────────────────────────────────────────────────
@@ -279,7 +299,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     // The pill waits for the answer, so no pause goes out with the version this changes.
     if (target.kind === "timer") setBusy("timer");
     const reply = target.kind === "sitting" ? readAdjustReply("sitting", await patchSitting(target.sitting.id, sittingAdjustBody(target.sitting, delta)))
-      : await quiet.adjust(async () => { const sent = readAdjustReply("timer", await send("timer", timerAdjustBody(target.timer, delta))); return { ...sent, reason: (sent.body?.reason as string | undefined) ?? null, unread: false }; });
+      : await quiet.adjust(async () => { const sent = readAdjustReply("timer", await send("timer", timerAdjustBody(target.timer, delta))); return { ...sent, reason: (sent.body?.reason as string | undefined) ?? null, lost: false }; });
     if (target.kind === "timer") setBusy(null);
     if (!reply) return { state: "refused", closed: false, text: "The timer is still saving your last tap. Nothing was changed. Try again in a moment." };
     const out = adjustOutcome(target, delta, reply, again);
@@ -296,8 +316,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     setBusy("other-timer"); hush();
     const out = await quiet.pause(null, elsewhere.version, elsewhere.project_id);
     setBusy(null);
-    timerSaid(out, name, null);
-    if (out.state === "unanswered" && out.reply.status !== null) fail(out.reply.error ?? "The timer wasn't saved.", () => { void quiet.retry()?.then((again) => timerSaid(again, name, null)); });
+    tapSaid(out, name, null);
   }
   const runningName = running ? view.project.name : elsewhere?.project_name ?? null;
   const change = useProjectSwitch(quiet, { needsAnswer: runningName !== null, onStayed: (saved) => { say(savedElsewhereText(saved)); void refresh(); } });

@@ -902,6 +902,20 @@ try {
     clearTimer();
   });
 
+  await test("LW db 1 a start, pause or switch that lost its words and is sent again: the same sitting comes back, saved once, and the running timer stays as it was; a second tap with a new key saves nothing more either", async () => {
+    const m = await mittensAt20(); clearTimer(); const n = () => Number(psql(`SELECT count(*) FROM work_sessions WHERE project_id='${m.projectId}';`)), base = n(), again = async (id, body) => { await saved(id, "quiet-timer", body); return saved(id, "quiet-timer", body); };
+    const timer = () => psql(`SELECT project_id || '|' || sitting_started_at || '|' || version FROM craft_timers WHERE user_id='${a.id}';`);
+    const start = { action: "start", part_id: m.m1, client_key: tapKey() }; await saved(m.projectId, "quiet-timer", start); const ran = timer();
+    assert.ok((await saved(m.projectId, "quiet-timer", start)).view.timer.running); await quietly(m, "start"); assert.equal(timer(), ran, "Start again, by Retry or by a new tap: the same timer");
+    await press.next(m, 1); beganAgo(18); const v = await getView(m.projectId);
+    const pause = { action: "pause", part_id: m.m1, client_key: tapKey(), expected_version: v.timer.version }, first = (await saved(m.projectId, "quiet-timer", pause)).result.saved, second = await saved(m.projectId, "quiet-timer", pause);
+    assert.deepEqual([second.result.saved.session_id, second.result.saved.minutes, second.view.timer, n() - base], [first.session_id, first.minutes, null, 1]);
+    assert.deepEqual([(await quietly(m, "pause", { expected_version: v.timer.version })).result.saved ?? null, n() - base], [null, 1], "or tapped again while the pill still says running");
+    await quietly(m, "start"); await press.next(m, 1); beganAgo(12); const both = await again(hatId, { action: "switch", client_key: tapKey() });
+    assert.deepEqual([both.result.saved.minutes, both.result.saved.project_id === m.projectId, n() - base], [12, true, 2]);
+    clearTimer();
+  });
+
   // ── Slice 3 (Pace) ─────────────────────────────────────────────────────────
   /** A hat of 60 even rounds, its first two knitted in 20 minutes. */
   const paceHat = async () => {
