@@ -38,13 +38,14 @@ const { NextRequest } = await import("next/server.js");
 const { writeInternalAuthContext } = await import("../src/lib/supabase/internal-auth.ts");
 const soft = async (path) => { try { return await import(path); } catch (e) { console.error(`(not loaded: ${path}: ${e.message.split("\n")[0]})`); return {}; } };
 const ROUTES = {};
-for (const name of ["row", "total", "reached", "match", "switch-back", "raise-undo", "add-back", "quiet-timer", "row-gauge", "sittings", "check", "frog"]) ROUTES[name] = await import(`../src/app/api/craft/[projectId]/${name}/route.ts`);
+for (const name of ["row", "total", "reached", "match", "switch-back", "raise-undo", "add-back", "quiet-timer", "row-gauge", "sittings", "check", "frog", "timer"]) ROUTES[name] = await import(`../src/app/api/craft/[projectId]/${name}/route.ts`);
 const detailRoute = await import("../src/app/api/craft/[projectId]/route.ts");
 const { CraftScreen } = await import("../src/components/craft/CraftScreen.tsx");
 const taskCraftRoute = await soft("../src/app/api/tasks/[id]/craft/route.ts"), PV = await soft("../src/lib/craft/pattern-view.ts"), A = await import("../src/lib/craft/actions.ts");
 const { CraftPaceView } = await soft("../src/components/craft/CraftDetails.tsx");
 const First = await soft("../src/lib/craft/check-first.ts");
 const Sheets = await import("../src/components/craft/CraftSheets.tsx");
+const Adj = await soft("../src/lib/craft/adjust-time.ts"), sessionRoute = await import("../src/app/api/work-sessions/[id]/route.ts"), paceRoute = await import("../src/app/api/craft/pace/route.ts");
 const V = await soft("../src/lib/craft/counter-view.ts"), Q = await soft("../src/lib/craft/quiet-timer.ts"), L = await soft("../src/lib/craft/last-change.ts");
 
 const ctx = (projectId) => ({ params: Promise.resolve({ projectId }) });
@@ -690,6 +691,157 @@ try {
       assert.match(await refused(m), new RegExp(`tap Next ${n} times, .* If not: tap \\+ ${n === 2 ? "once" : "2 times"}, then Ripped back in the ⋯ menu from round 21,`));
       await press.plus(m, n - 1); await press.rip(m, 21); assert.equal(await reachedAt(m, `plain ${n}: +, rip`), 20);
     }
+    clearTimer();
+  });
+
+  // ── Craft time: Adjust time ──
+  const patch = async (id, body, who = a) => { const res = await sessionRoute.PATCH(req(who, "PATCH", `/api/work-sessions/${id}`, body), { params: Promise.resolve({ id }) }); return { ok: res.status === 200, status: res.status, body: await res.json(), error: null }; };
+  const quietly = (m, action, more = {}) => saved(m.projectId, "quiet-timer", { action, part_id: m.m1, client_key: tapKey(), ...more });
+  /** One Save of the sheet on the running sitting, as the screen sends it. */
+  const adjustTimer = async (m, view, delta) => { const r = await post(m.projectId, "timer", Adj.timerAdjustBody(view.timer, delta)); return { ok: r.status === 200, error: null, ...r }; };
+  const sat = (id) => { const [minutes, date, start, end, out, reason] = psql(`SELECT concat_ws('|', minutes, session_date, coalesce(extract(epoch FROM started_at)::text, '-'), coalesce(extract(epoch FROM ended_at)::text, '-'), exclude_from_stats, coalesce(exclude_reason, '-')) FROM work_sessions WHERE id='${id}';`).split("|"); return { minutes: Number(minutes), date, start: start === "-" ? null : Number(start), end: end === "-" ? null : Number(end), out, reason }; };
+  const everythingElse = (id) => psql(`SELECT md5(concat_ws('|', (SELECT (to_jsonb(w) - 'minutes' - 'started_at' - 'updated_at')::text FROM work_sessions w WHERE id='${id}'), (SELECT string_agg(to_jsonb(x)::text, ',' ORDER BY x.checklist_item_id) FROM work_session_items x WHERE session_id='${id}'), (SELECT to_jsonb(d)::text FROM craft_sitting_details d WHERE session_id='${id}')));`);
+  const shot = (v) => ({ kind: "sitting", sitting: v.recent_sittings[0] });
+  const speedOf = async (projectId) => { const res = await paceRoute.GET(req(a, "GET", `/api/craft/pace?project_id=${projectId}`)); const { estimate } = (await res.json()).projects.find((p) => p.project_id === projectId); return Object.fromEntries(estimate.sheet.facts.map((f) => [f.key, f.strong])); };
+
+  await test("CT db 2 the running sitting: add and take off, then pause; the start moves for added time only; the version, a new sitting with the same version and a lost answer are all told apart", async () => {
+    const m = await mittensAt20(); clearTimer();
+    await quietly(m, "start"); await press.next(m, 2); beganAgo(18);
+    let v = await getView(m.projectId); const first = v.timer;
+    assert.deepEqual(Adj.adjustTargetOf(v), { kind: "timer", timer: v.timer });
+    const add = await adjustTimer(m, v, 5);
+    assert.deepEqual([add.status, add.body.view.timer.version, Math.round(add.body.view.timer.elapsed_seconds / 60)], [200, first.version + 1, 23]);
+    // The same Save again after no answer: its own change is recognised, nothing is added twice.
+    const again = await adjustTimer(m, v, 5);
+    assert.deepEqual([again.status, Adj.adjustOutcome({ kind: "timer", timer: first }, 5, again, true).state, Math.round((await getView(m.projectId)).timer.elapsed_seconds / 60)], [409, "saved", 23]);
+    // Another screen's sheet, still at 18: refused, with the time as it is.
+    const other = Adj.adjustOutcome({ kind: "timer", timer: first }, 1, await adjustTimer(m, v, 1), false);
+    assert.deepEqual([other.state, Adj.adjustedMinutes(other.target, 0, Date.now())], ["changed", 23]);
+    v = await getView(m.projectId);
+    const less = await adjustTimer(m, v, -1); assert.equal(Math.round(less.body.view.timer.elapsed_seconds / 60), 22);
+    // A pause with the version the first sheet had is refused; with the one on the screen it saves.
+    assert.equal((await post(m.projectId, "quiet-timer", { action: "pause", part_id: m.m1, client_key: tapKey(), expected_version: first.version })).body.reason, "stale");
+    const out = await quietly(m, "pause", { expected_version: less.body.view.timer.version }), s = sat(out.result.saved.session_id);
+    assert.deepEqual([out.result.saved.minutes, out.result.saved.rows, out.view.today.minutes, Math.round((s.end - s.start) / 60)], [22, 2, 22, 22]);
+    assert.equal(Number(psql(`SELECT adjust_minutes FROM craft_sitting_details WHERE session_id='${out.result.saved.session_id}';`)), 4);
+    // A new sitting starts again at version 1: the old sheet's Save must not reach it.
+    clearTimer(); await quietly(m, "start"); beganAgo(10); const old = await getView(m.projectId); await quietly(m, "pause"); await quietly(m, "start");
+    psql(`UPDATE craft_timers SET version = ${old.timer.version} WHERE user_id='${a.id}';`);
+    const wrong = await adjustTimer(m, old, 5);
+    assert.deepEqual([wrong.status, wrong.body.reason, Adj.adjustOutcome({ kind: "timer", timer: old.timer }, 5, wrong, true).state], [409, "stale", "changed"]);
+    assert.equal((await getView(m.projectId)).timer.adjust_seconds, 0);
+    // Paused meanwhile: said, nothing changed.
+    const live = await getView(m.projectId); beganAgo(3); const fresh = await getView(m.projectId); await quietly(m, "pause"); assert.ok(live.timer);
+    const gone = Adj.adjustOutcome({ kind: "timer", timer: fresh.timer }, 5, await adjustTimer(m, fresh, 5), false);
+    assert.deepEqual([gone.state, gone.closed], ["refused", true]);
+    clearTimer();
+  });
+
+  await test("CT db 3 after an adjust: the break's cut, a switch, under a minute, and past midnight come out right", async () => {
+    // The break: 300 min running, last tap 290 min ago, break 60: it ends 230 min ago.
+    const broken = async (delta) => {
+      const m = await mittensAt20(); clearTimer(); await quietly(m, "start"); await press.next(m, 1);
+      psql(`UPDATE craft_projects SET break_minutes = 60 WHERE project_id='${m.projectId}'; SET session_replication_role = replica; UPDATE craft_timers SET sitting_started_at = now() - interval '300 minutes', running_since = now() - interval '300 minutes' WHERE user_id='${a.id}'; UPDATE task_checklist_items SET completed_at = now() - interval '290 minutes' WHERE completed_at > now() - interval '1 hour' AND task_id IN (SELECT id FROM tasks WHERE project_id='${m.projectId}');`);
+      if (delta) assert.equal((await adjustTimer(m, await getView(m.projectId), delta)).status, 200);
+      return (await quietly(m, "settle")).result.saved;
+    };
+    const plain = await broken(0), more = await broken(5), less = await broken(-5);
+    assert.deepEqual([plain, more, less].map((x) => [x.ended_by, x.minutes, x.cut_minutes, x.rows]), [["break", 70, 230, 1], ["break", 75, 230, 1], ["break", 65, 230, 1]]);
+    // A switch to another project saves the adjusted time.
+    const m = await mittensAt20(); clearTimer(); await quietly(m, "start"); await press.next(m, 1); beganAgo(18);
+    await adjustTimer(m, await getView(m.projectId), -5);
+    const moved = (await saved(hatId, "quiet-timer", { action: "switch", client_key: tapKey() })).result.saved;
+    assert.deepEqual([moved.ended_by, moved.minutes, moved.rows], ["switch", 13, 1]);
+    // Under a minute left: with no round nothing is saved; with one it is 1 minute.
+    for (const [taps, want] of [[0, null], [1, 1]]) {
+      const x = await mittensAt20(); clearTimer(); await quietly(x, "start"); await press.next(x, taps);
+      psql(`SET session_replication_role = replica; UPDATE craft_timers SET sitting_started_at = now() - interval '110 seconds', running_since = now() - interval '110 seconds' WHERE user_id='${a.id}';`);
+      const v = await getView(x.projectId);
+      assert.deepEqual([Adj.canAdjust({ kind: "timer", timer: v.timer }, -1, Date.now()), (await adjustTimer(x, v, -1)).status], [false, 200], "the sheet doesn't offer it; the server would take it");
+      assert.equal((await quietly(x, "pause")).result.saved?.minutes ?? null, want);
+    }
+    // Started just after midnight and 10 min added: 074 starts it on the day before, as the sheet says.
+    const y = await mittensAt20(); clearTimer(); await quietly(y, "start"); await press.next(y, 1);
+    psql(`SET session_replication_role = replica; UPDATE craft_timers SET sitting_started_at = ((now() AT TIME ZONE 'America/New_York')::date + interval '5 minutes') AT TIME ZONE 'America/New_York', running_since = now() - interval '18 minutes' WHERE user_id='${a.id}';`);
+    const v = await getView(y.projectId); assert.match(Adj.movedText({ kind: "timer", timer: v.timer }, 10), /at 11:55 PM, so it is saved on that day$/);
+    await adjustTimer(y, v, 10); const night = (await quietly(y, "pause")).result;
+    assert.deepEqual([night.saved.minutes, night.saved.session_date < v.today.date, night.today_minutes], [28, true, 0]);
+    clearTimer();
+  });
+
+  await test("CT db 4 a saved sitting: only its minutes change, and its start when they need the room; the same Save twice counts once; changed since is refused with the sitting as it is; its day, rows and 'left out' stay", async () => {
+    const m = await mittensAt20(); await knit(m, 2);
+    let v = await getView(m.projectId); const id = v.recent_sittings[0].id, was = sat(id), rest = everythingElse(id), count = shown(m.projectId);
+    assert.deepEqual([was.minutes, Adj.adjustTargetOf(v).sitting.id], [12, id]);
+    const save = async (delta, view = v) => { const body = Adj.sittingAdjustBody(shot(view).sitting, delta); return patch(id, body); };
+    const up = await save(5); assert.equal(up.status, 200);
+    assert.deepEqual([sat(id).minutes, Math.round((was.start - sat(id).start) / 60), sat(id).end], [17, 5, was.end], "5 min earlier, the same end");
+    assert.equal((await save(5)).status, 200, "sent again after no answer"); assert.equal(sat(id).minutes, 17);
+    const late = Adj.adjustOutcome(shot(v), 1, await save(1), false);
+    assert.deepEqual([late.state, late.target.sitting.minutes, sat(id).minutes], ["changed", 17, 17], "the second screen's sheet, opened at 12");
+    v = await getView(m.projectId); assert.equal(v.today.minutes, 17);
+    const start = sat(id).start; await save(-5); assert.deepEqual([sat(id).minutes, sat(id).start, sat(id).end], [12, start, was.end], "a break taken out");
+    v = await getView(m.projectId); await save(5); assert.deepEqual([sat(id).minutes, sat(id).start], [17, start], "the room is there");
+    assert.equal(everythingElse(id), rest); assert.equal(shown(m.projectId), count, "no round changed");
+    // Another field changed since: the minutes still go through. Two Saves at once from the same sheet: one wins.
+    v = await getView(m.projectId); psql(`UPDATE work_sessions SET note = 'fake note' WHERE id='${id}';`); assert.equal((await save(1)).status, 200); assert.equal(sat(id).minutes, 18);
+    v = await getView(m.projectId); const both = await Promise.all([save(5), save(1)]);
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]); assert.equal(sat(id).minutes, both[0].status === 200 ? 23 : 19);
+    // Left out of speed stays left out.
+    psql(`UPDATE work_sessions SET exclude_from_stats = true, exclude_reason = 'ripped back round 21' WHERE id='${id}';`);
+    v = await getView(m.projectId); await save(1); assert.deepEqual([sat(id).out, sat(id).reason], ["t", "ripped back round 21"]);
+    // Limits, unknown fields, another person's sitting, a deleted one; the plain PATCH is as it was.
+    for (const body of [{ minutes: 0, expected_minutes: 5 }, { minutes: 1441, expected_minutes: 5 }, { minutes: 5.5, expected_minutes: 5 }, { expected_minutes: 5 }, { minutes: 6, expected_minutes: 5, note: "x" }]) assert.equal((await patch(id, body)).status, 400, JSON.stringify(body));
+    const b = await user("craft-slice2-app-c"); assert.equal((await patch(id, { minutes: 30, expected_minutes: sat(id).minutes }, b)).status, 404);
+    const far = await patch(id, { minutes: 300 }); assert.deepEqual([far.status, /more than start/.test(far.body.error)], [400, true]);
+    // Across midnight, and with no stored times.
+    const at = (iso) => `${iso}'::timestamptz`, set = (date, from, to, minutes) => psql(`UPDATE work_sessions SET session_date='${date}', started_at=${from ? `'${at(from)}` : "NULL"}, ended_at=${to ? `'${at(to)}` : "NULL"}, minutes=${minutes} WHERE id='${id}';`);
+    set("2026-12-20", "2026-12-20T05:05:00Z", "2026-12-20T05:23:00Z", 18); v = await getView(m.projectId); await save(10);
+    assert.deepEqual([sat(id).minutes, sat(id).date, sat(id).start, sat(id).end], [28, "2026-12-20", null, Date.parse("2026-12-20T05:23:00Z") / 1000]);
+    set("2026-12-19", "2026-12-20T04:50:00Z", "2026-12-20T05:20:00Z", 30); v = await getView(m.projectId); await save(10);
+    assert.deepEqual([sat(id).minutes, sat(id).date, sat(id).start], [40, "2026-12-19", Date.parse("2026-12-20T04:40:00Z") / 1000]);
+    set("2026-12-20", null, null, 45); v = await getView(m.projectId); await save(5); assert.deepEqual([sat(id).minutes, sat(id).date, sat(id).start, sat(id).end], [50, "2026-12-20", null, null], "two days ago, minutes only");
+    psql(`DELETE FROM work_sessions WHERE id='${id}';`); assert.equal((await patch(id, { minutes: 30, expected_minutes: 50 })).status, 404);
+    clearTimer();
+  });
+
+  await test("CT db 5 Add back and an adjust: after one, neither Pace nor Undo last change… offers the Undo the server refuses; at its own minutes again both do; Add back after an adjust adds the cut to the adjusted time", async () => {
+    const { m, id, minutes, cutMinutes } = await breakSitting();
+    const adjust = async (delta) => patch(id, Adj.sittingAdjustBody((await getView(m.projectId)).recent_sittings.find((x) => x.id === id), delta));
+    const first = minutes(); await adjust(-5);
+    const added = await saved(m.projectId, "add-back", { action: "add", session_id: id }); assert.equal(minutes(), first - 5 + cutMinutes);
+    let v = await getView(m.projectId); assert.match(cutLine(v), /added back Undo Adjust time$/); assert.equal(v.last_change.kind, "add_back");
+    await adjust(5); v = await getView(m.projectId);
+    assert.match(cutLine(v), /added back Adjust time$/); assert.notEqual(v.last_change?.kind, "add_back");
+    assert.equal((await post(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id })).body.reason, "changed_since");
+    await adjust(-5); v = await getView(m.projectId); assert.match(cutLine(v), /added back Undo Adjust time$/);
+    await saved(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id }); assert.equal(minutes(), first - 5);
+  });
+
+  await test("CT db 6 the speed when he forgot to start: rounds counted with the timer off are in no sitting, so Adjust makes it look slower and Log sitting… doesn't; the sheet says so; with none counted before Start, Adjust is right", async () => {
+    // Every round really takes 3 minutes. 1–10 in one good sitting; 11–15 with the timer off (15 min); 16–20 timed (15 min).
+    const make = async (off) => {
+      clearTimer();
+      const p = seedPiece(a.id, { name: "Fake Speed Hat", stitches: 60, sections: [{ name: "Body", word: "round", rows: rows(60, (n) => `Rnd ${n} · knit`), ticked: 0 }] }), m = { projectId: p.projectId, m1: p.part };
+      psql(`UPDATE task_checklist_items SET unit_count = 60 WHERE craft_part_id='${p.part}';`);
+      const timed = async (n, minutes) => { await quietly(m, "start"); await press.next(m, n); beganAgo(minutes); return (await quietly(m, "pause")).result.saved; };
+      await timed(10, 30);
+      if (off) { await press.next(m, 5); psql(`SET session_replication_role = replica; UPDATE task_checklist_items SET completed_at = now() - interval '20 minutes' WHERE craft_part_id='${p.part}' AND craft_row BETWEEN 11 AND 15;`); }
+      const s = await timed(off ? 5 : 10, 15); assert.equal(s.rows, off ? 5 : 10);
+      return { m, id: s.session_id };
+    };
+    const one = await make(true), before = await speedOf(one.m.projectId), v = await getView(one.m.projectId), target = Adj.adjustTargetOf(v);
+    assert.equal(Adj.rowsWithoutTime(target, v.row_states, v.today.date), 5);
+    await patch(one.id, Adj.sittingAdjustBody(target.sitting, 15)); const adjusted = await speedOf(one.m.projectId);
+    const two = await make(true);
+    const t = Date.now(); await saved(two.m.projectId, "sittings", { part_id: two.m.m1, use_timer: false, timer_version: null, minutes: 15, started_at: new Date(t - 40 * 60000).toISOString(), ended_at: new Date(t - 25 * 60000).toISOString(), from_row: 10, to_row: 20, to_quarter: 0, expected_row: 21, note: null, idempotency_key: tapKey(), in_progress: false });
+    const logged = await speedOf(two.m.projectId), after = await getView(two.m.projectId);
+    assert.equal(Adj.rowsWithoutTime(Adj.adjustTargetOf(after), after.row_states, after.today.date), 0);
+    const three = await make(false), lateStart = await speedOf(three.m.projectId), v3 = await getView(three.m.projectId), t3 = Adj.adjustTargetOf(v3);
+    assert.equal(Adj.rowsWithoutTime(t3, v3.row_states, v3.today.date), 0);
+    await patch(three.id, Adj.sittingAdjustBody(t3.sitting, 15)); const right = await speedOf(three.m.projectId);
+    console.log("    speed:", JSON.stringify({ before, adjusted, logged, lateStart, right }));
+    assert.deepEqual([before.speed, adjusted.speed, logged.speed, lateStart.speed, right.speed].map((x) => x.match(/[\d.]+/)[0]), ["3.0", "4.0", "3.0", "2.3", "3.0"]);
     clearTimer();
   });
 
