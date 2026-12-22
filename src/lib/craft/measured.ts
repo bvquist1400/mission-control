@@ -191,7 +191,9 @@ type RefusedView = {
  *  - Ripped back only when every round in the way was counted and none was also left partway in Log sitting (074 keeps
  *    that place in the sitting's details, even after the link is gone). It takes out the rounds before the current one and
  *    the current one's link, so with several taken off the count goes back to just before the last one first, and the
- *    sheet must then still offer the first (its newest RIP_CHOICES). With none counted there is no round here to rip.
+ *    sheet must then still offer the first (its newest RIP_CHOICES). With several, nothing from the current round to the
+ *    section's end may be ticked or left partway already: it would be unticked too, or shift the taps. With none counted
+ *    there is no round here to rip.
  */
 export function inSittingText(view: RefusedView, reply: { part_id?: string; segment_id?: string; message?: string }, word: RowWord): string {
   const same = view.active_part?.id === reply.part_id, segment = same ? view.segments.find((entry) => entry.id === reply.segment_id) : undefined;
@@ -203,11 +205,15 @@ export function inSittingText(view: RefusedView, reply: { part_id?: string; segm
   }
   const from = view.active_part!.current_row, last = held[held.length - 1].row, taken = last - from + 1, many = held.length > 1;
   const which = many ? `${word}s ${runsText(held.map((state) => n(state.row)))}` : `${word} ${n(last)}`;
-  const next = taken > 1 ? `tap Next ${taken} times` : "tap Next";
+  const ahead = view.row_states.filter((state) => state.row >= from && state.row <= segment.to_row);
+  // Next goes to the next unticked round, so one ticked on its own in the checklist needs no tap.
+  const taps = ahead.filter((state) => !state.done && state.row <= last).length;
+  const next = taps > 1 ? `tap Next ${taps} times` : "tap Next";
   if (!held.every((state) => state.linked)) {
     return `Not marked: ${which} ${many ? "aren't" : "isn't"} finished but ${many ? "are" : "is"} in a saved sitting. When you've knitted ${many ? "them" : "it"}, ${next}, then Mark reached. Nothing was changed.`;
   }
-  const back = held.some((state) => state.in_progress || state.kept_partway) || taken - 1 > RIP_CHOICES ? null
+  const back = held.some((state) => state.in_progress || state.kept_partway) || taken - 1 > RIP_CHOICES
+    || (taken > 1 && ahead.some((state) => state.done || state.in_progress || state.kept_partway)) ? null
     : taken > 1 ? `tap + ${taken === 2 ? "once" : `${taken - 1} times`}, then Ripped back in the ⋯ menu from ${word} ${n(from)}, Rip back, then Mark reached.`
     : from > segment.from_row ? "Ripped back in the ⋯ menu, Rip back, tap + once, then Mark reached." : null;
   return `Not marked: ${which} ${many ? "were" : "was"} counted in a saved sitting, then taken off. If you knitted ${taken > 1 ? "that far" : "it"}, ${next}, then Mark reached.${back ? ` If not: ${back}` : ""} Nothing was changed.`;

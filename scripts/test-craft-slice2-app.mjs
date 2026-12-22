@@ -965,5 +965,19 @@ await test("S2U 3 Undo rounds… and Ripped back use the piece's real place: on 
   for (const call of code.match(/\b(undoChoices|fixCountPlan|frogPlan)\([^\n]*?part\.total_rows[^\n]*/gi)) assert.match(call, /(part|livePart)\.current_row\)/);
 });
 
+await test("CT 1 (S2 round 4) the several-round recipe only when no round from the current one to the section's end is ticked or left partway; Next's number skips a ticked round; one round and the 40 stay", () => {
+  const says = (flags, current = 21, to = 200) => {
+    const row_states = Array.from({ length: Math.max(...Object.keys(flags).map(Number)) }, (_, i) => ({ row: i + 1, done: i + 1 < current, linked: false, in_progress: false, ...flags[i + 1] }));
+    return M.inSittingText({ active_part: { id: "p", current_row: current }, row_numbers: Object.fromEntries(row_states.map((s) => [s.row, { n: s.row }])), row_states, segments: [{ id: "s", from_row: 1, to_row: to }] }, { part_id: "p", segment_id: "s" }, "round");
+  };
+  const codex = "Not marked: round 23 was counted in a saved sitting, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. Nothing was changed.";
+  assert.equal(says({ 22: { done: true, linked: true, in_progress: true }, 23: { linked: true } }), codex);
+  assert.equal(says({ 22: { done: true, linked: true, kept_partway: true }, 23: { linked: true } }), codex);
+  assert.equal(says({ 21: { linked: true }, 22: { linked: true }, 23: { done: true } }), "Not marked: rounds 21–22 were counted in a saved sitting, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. Nothing was changed.");
+  assert.match(says({ 21: { linked: true }, 22: { linked: true }, 23: { done: true } }, 21, 22), /If not: tap \+ once/, "a ticked round of the next section isn't in this one");
+  for (const n of [2, 3]) assert.match(says(Object.fromEntries(range(n, (i) => [20 + i, { linked: true }]))), new RegExp(`tap Next ${n} times, .* If not: tap \\+ ${n === 2 ? "once" : "2 times"}, then Ripped back in the ⋯ menu from round 21,`));
+  assert.match(says({ 21: { linked: true } }), /tap Next, .* If not: Ripped back in the ⋯ menu, Rip back, tap \+ once/);
+});
+
 console.log(`\nCraft slice 2 app: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

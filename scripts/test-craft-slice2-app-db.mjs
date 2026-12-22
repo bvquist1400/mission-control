@@ -661,6 +661,38 @@ try {
     assert.deepEqual(fixed, A.frogPlan(hv.row_states, hp.total_rows, hp.id, hv.rip_sittings, 4));
     assert.equal((await saved(hat.projectId, "frog", A.frogBody(hp, fixed, { note: "", key: tapKey(), exclude: [] }))).view.active_part.current_row, 4);
   });
+  await test("CT db 1 (S2 round 4) a round ticked on its own after the current one: the refusal gives the Next way only, with the right number of taps, and it gets there; the plain two and three rounds keep the recipe", async () => {
+    const tickAlone = (m, n) => psql(`UPDATE task_checklist_items SET is_done = true, completed_at = now() WHERE craft_part_id='${m.m1}' AND craft_row = ${27 + n};`);
+    const NEXT = (which, them, taps) => `Not marked: ${which} counted in a saved sitting, then taken off. If you knitted ${them}, tap Next${taps}, then Mark reached. Nothing was changed.`;
+    /** Round 22 left partway, then finished through 23 and lowered to 20; with `link` gone only the sitting's details name it. */
+    const codex = async (link) => {
+      const m = await mittensAt20(); await press.next(m, 2); await correct(a, m.m1, 21); age(m.projectId); await leavePartway(m); await press.next(m, 1); await knit(m, 1); await correct(a, m.m1, 20); age(m.projectId);
+      if (!link) psql(`DELETE FROM work_session_items w USING task_checklist_items i WHERE i.id = w.checklist_item_id AND w.in_progress AND i.craft_part_id='${m.m1}' AND i.craft_row = 49;`);
+      tickAlone(m, 22);
+      const at = (await getView(m.projectId)).row_states.find((s) => s.row === 49);
+      assert.deepEqual([at.done, at.in_progress, Boolean(at.kept_partway)], [true, link, !link], "22 is ticked and left partway");
+      return m;
+    };
+    for (const link of [true, false]) {
+      const m = await codex(link);
+      assert.equal(await refused(m), NEXT("round 23 was", "that far", " 2 times"));
+      await press.next(m, 2); assert.equal(await reachedAt(m, `22 ticked alone, ${link ? "link" : "details"}: Next`), 23);
+      // The recipe round 3 gave here goes in a circle: 22's partway place then stands in the way.
+      const circle = await codex(link); await press.plus(circle, 2); await press.rip(circle, 21);
+      assert.match(await refused(circle), /^Not marked: round 22 isn't finished but is in a saved sitting/);
+    }
+    // A ticked round past the last one in the way.
+    const past = async () => { const m = await mittensAt20(); await knit(m, 2); await press.next(m, 1); await correct(a, m.m1, 20); age(m.projectId); tickAlone(m, 23); return m; };
+    const p = await past(); assert.equal(await refused(p), NEXT("rounds 21–22 were", "that far", " 2 times"));
+    await press.next(p, 2); assert.equal(await reachedAt(p, "23 ticked past them: Next"), 23);
+    for (const n of [2, 3]) {
+      const m = await mittensAt20(); await knit(m, n); await correct(a, m.m1, 20); age(m.projectId);
+      assert.match(await refused(m), new RegExp(`tap Next ${n} times, .* If not: tap \\+ ${n === 2 ? "once" : "2 times"}, then Ripped back in the ⋯ menu from round 21,`));
+      await press.plus(m, n - 1); await press.rip(m, 21); assert.equal(await reachedAt(m, `plain ${n}: +, rip`), 20);
+    }
+    clearTimer();
+  });
+
 } finally {
   clearTimer();
   await dropUsers();
