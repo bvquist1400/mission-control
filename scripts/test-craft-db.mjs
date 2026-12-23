@@ -5,6 +5,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
+import { put087Back, take087Off } from "./fixtures/craft/slice4-087.mjs";
 const url = process.env.CRAFT_TEST_SUPABASE_URL, anon = process.env.CRAFT_TEST_ANON_KEY, key = process.env.CRAFT_TEST_SERVICE_ROLE_KEY, container = process.env.CRAFT_TEST_DB_CONTAINER;
 if (!url || !anon || !key || container !== "supabase_db_mc-pace" || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname)) {
     console.error("Set CRAFT_TEST_SUPABASE_URL, CRAFT_TEST_ANON_KEY, CRAFT_TEST_SERVICE_ROLE_KEY and CRAFT_TEST_DB_CONTAINER=supabase_db_mc-pace (disposable local stack only).");
@@ -48,10 +49,6 @@ const has084 = () => psql("SELECT to_regprocedure('craft_count(uuid,uuid,text,te
 const up085 = readFileSync(new URL("../supabase/migrations/085_craft_quiet_timer.sql", import.meta.url), "utf8");
 const down085 = readFileSync(new URL("../supabase/rollbacks/085_craft_quiet_timer.down.sql", import.meta.url), "utf8");
 const has085 = () => psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,uuid,uuid,integer,text)') IS NOT NULL;") === "t";
-// Craft slice 4 (087) adds a function on 084's sections: it comes off before everything else and goes back last.
-const up087 = readFileSync(new URL("../supabase/migrations/087_craft_convert_lines.sql", import.meta.url), "utf8");
-const down087 = readFileSync(new URL("../supabase/rollbacks/087_craft_convert_lines.down.sql", import.meta.url), "utf8");
-const has087 = () => psql("SELECT to_regprocedure('craft_convert_lines(uuid,uuid,jsonb)') IS NOT NULL;") === "t";
 const has075 = () => psql("SELECT to_regprocedure('craft_reset_project(uuid,uuid,jsonb,text)') IS NOT NULL;") === "t";
 const asyncSql = (sql, dbUser = "postgres") => new Promise(resolve => { const child = spawn("docker", ["exec", "-i", container, "psql", "-U", dbUser, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"]); let stdout = "", stderr = ""; child.stdout.on("data", c => stdout += c); child.stderr.on("data", c => stderr += c); child.on("close", code => resolve({ code, stdout, stderr })); child.stdin.end(sql); });
 // Interactive sessions make the reviewed lock order reproducible, without timing luck.
@@ -547,9 +544,8 @@ ROLLBACK;`, target === "auth user" ? "supabase_admin" : "postgres");
         const fingerprint = () => psql(`SELECT md5(coalesce(string_agg(row_to_json(s)::text,',' ORDER BY s.id),'')) FROM work_sessions s; SELECT md5(coalesce(string_agg((to_jsonb(i)-'craft_part_id'-'craft_row')::text,',' ORDER BY i.id),'')) FROM task_checklist_items i; SELECT md5(coalesce(string_agg((id::text||coalesce(actual_minutes::text,'')),',' ORDER BY id),'')) FROM tasks;`);
         const before = fingerprint();
         // 084 comes off before the others are read: it renames 074's craft_rows (the 073 probe below) while applied.
-        const had087 = has087();
-        if (had087) psql(down087);
         const had085 = has085();
+        take087Off(psql);
         if (had085) psql(down085);
         const had084 = has084();
         if (had084) psql(down084);
@@ -579,8 +575,7 @@ ROLLBACK;`, target === "auth user" ? "supabase_admin" : "postgres");
         if (had078) psql(up078);
         if (had083) psql(up083);
         if (had084) psql(up084);
-        if (had085) psql(up085);
-        if (had087) psql(up087);
+        if (had085) psql(up085); put087Back(psql);
     });
 }
 finally {

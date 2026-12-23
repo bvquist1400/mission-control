@@ -7,6 +7,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
+import { put087Back, take087Off } from "./fixtures/craft/slice4-087.mjs";
 
 const url = process.env.CRAFT_TEST_SUPABASE_URL, anon = process.env.CRAFT_TEST_ANON_KEY, key = process.env.CRAFT_TEST_SERVICE_ROLE_KEY, container = process.env.CRAFT_TEST_DB_CONTAINER;
 if (!url || !anon || !key || container !== "supabase_db_mc-pace" || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname)) {
@@ -188,6 +189,7 @@ try {
   // FR1 (F5): the 071 state is captured from a FRESH 071 apply (071 down, 071 up), never from after 072's down.
   await test("072 applies on top of a fresh 071; the 071 rights are captured from that fresh apply", () => {
     had085 = has085();
+    take087Off(psql);
     if (had085) psql(down085);
     had084 = has084();
     if (had084) psql(down084);
@@ -212,7 +214,7 @@ try {
     // as shipped; they come off again only for the two 072 rollback tests at the end.
     if (had083) psql(up083);
     if (had084) psql(up084);
-    if (had085) psql(up085);
+    if (had085) psql(up085); put087Back(psql);
   });
   await test("072 functions: SECURITY INVOKER, EXECUTE for authenticated and service_role only (not anon, not PUBLIC)", () => {
     for (const fn of FUNCTIONS) {
@@ -715,6 +717,7 @@ try {
   await test("072 down returns the schema to 071 (functions and rights), keeps craft rows; 072 re-applies", () => {
     const data = () => psql(`SELECT count(*) FROM craft_parts; SELECT count(*) FROM task_checklist_items WHERE craft_part_id IS NOT NULL;`);
     const kept = data();
+    take087Off(psql);
     if (has085()) psql(down085);
     if (has084()) psql(down084);
     if (has083()) psql(down083);
@@ -763,14 +766,14 @@ try {
     if (had078) psql(up078);
     if (had083) psql(up083);
     if (had084) psql(up084);
-    if (had085) psql(up085);
+    if (had085) psql(up085); put087Back(psql);
     had078 = had083 = had084 = had085 = false;
   });
 } finally {
   if (had078) psql(up078);
   if (had083) psql(up083);
   if (had084) psql(up084);
-  if (had085) psql(up085);
+  if (had085) psql(up085); put087Back(psql);
   for (const id of users.reverse()) {
     const { error } = await admin.auth.admin.deleteUser(id);
     if (error) { failed++; console.error("cleanup failed", error.message); }

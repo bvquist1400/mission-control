@@ -14,6 +14,7 @@ import ts from "typescript";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createClient } from "@supabase/supabase-js";
+import { put087Back, take087Off } from "./fixtures/craft/slice4-087.mjs";
 
 const url = process.env.CRAFT_TEST_SUPABASE_URL, anon = process.env.CRAFT_TEST_ANON_KEY, key = process.env.CRAFT_TEST_SERVICE_ROLE_KEY, container = process.env.CRAFT_TEST_DB_CONTAINER;
 if (!url || !anon || !key || container !== "supabase_db_mc-pace" || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname)) {
@@ -32,11 +33,12 @@ const has085 = () => psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,u
 let off084 = false, off085 = false;
 const psqlFile = (path) => {
   if (!/083_craft_interim/.test(path)) return psqlRaw(path);
+  take087Off(psql);
   if (has085()) { psqlRaw("supabase/rollbacks/085_craft_quiet_timer.down.sql"); off085 = true; }
   if (has084()) { psqlRaw("supabase/rollbacks/084_craft_structure.down.sql"); off084 = true; }
   psqlRaw(path);
   if (off084 && path.startsWith("supabase/migrations/")) { psqlRaw("supabase/migrations/084_craft_structure.sql"); off084 = false; }
-  if (off085 && !off084 && path.startsWith("supabase/migrations/")) { psqlRaw("supabase/migrations/085_craft_quiet_timer.sql"); off085 = false; }
+  if (off085 && !off084 && path.startsWith("supabase/migrations/")) { psqlRaw("supabase/migrations/085_craft_quiet_timer.sql"); put087Back(psql); off085 = false; }
 };
 let passed = 0, failed = 0;
 const only = process.env.CRAFT_INTERIM_ONLY ? new RegExp(process.env.CRAFT_INTERIM_ONLY) : null;
@@ -1152,6 +1154,7 @@ try {
   await test("S8 rollback: craft_set_total stays exactly 083's (never 074's), lowering stays refused, the new functions go, the stored changes and starts are kept; re-apply brings Undo back; rolling back twice is safe", async () => {
     // 083's own rollback proof runs on 083: 084 (whose rollback is proven in test-craft-structure-db.mjs) is off for it.
     const had085 = has085();
+    take087Off(psql);
     if (had085) psqlRaw("supabase/rollbacks/085_craft_quiet_timer.down.sql");
     const had084 = has084();
     if (had084) { psqlRaw("supabase/rollbacks/084_craft_structure.down.sql"); await schemaReloaded(a); }
@@ -1202,7 +1205,7 @@ try {
     assert.equal(u.body.view.active_part.section.name, "Hand");
     } finally {
       if (had084) psqlRaw("supabase/migrations/084_craft_structure.sql");
-      if (had085) psqlRaw("supabase/migrations/085_craft_quiet_timer.sql");
+      if (had085) psqlRaw("supabase/migrations/085_craft_quiet_timer.sql"); put087Back(psql);
       if (had084) await schemaReloaded(a);
     }
   });

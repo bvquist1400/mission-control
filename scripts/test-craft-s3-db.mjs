@@ -7,6 +7,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
+import { put087Back, take087Off } from "./fixtures/craft/slice4-087.mjs";
 
 const url = process.env.CRAFT_TEST_SUPABASE_URL, anon = process.env.CRAFT_TEST_ANON_KEY, key = process.env.CRAFT_TEST_SERVICE_ROLE_KEY, container = process.env.CRAFT_TEST_DB_CONTAINER;
 if (!url || !anon || !key || container !== "supabase_db_mc-pace" || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname)) {
@@ -859,6 +860,7 @@ try {
     const finished = psql("SELECT count(*) FROM work_session_items WHERE NOT in_progress;");
     assert.notEqual(psql("SELECT count(*) FROM work_session_items WHERE in_progress;"), "0", "there are in-progress links to drop");
     const had085 = has085();
+    take087Off(psql);
     if (had085) psql(down085);
     const had084 = has084();
     if (had084) psql(down084);
@@ -886,7 +888,7 @@ try {
     psql(up075);
     if (had083) psql(up083);
     if (had084) psql(up084);
-    if (had085) psql(up085);
+    if (had085) psql(up085); put087Back(psql);
     for (const fn of [...NEW_FUNCTIONS, ...replacedNow()]) assert.equal(psql(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), "t", fn);
   });
 } finally {

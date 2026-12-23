@@ -24,6 +24,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
+import { put087Back, take087Off } from "./fixtures/craft/slice4-087.mjs";
 
 const url = process.env.PACE_TEST_SUPABASE_URL;
 const anonKey = process.env.PACE_TEST_ANON_KEY;
@@ -348,6 +349,7 @@ try {
   craftWasPresent = psql("SELECT to_regclass('public.craft_projects') IS NOT NULL;") === "t";
   if (craftWasPresent) {
     if (psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,uuid,uuid,integer,text)') IS NOT NULL;") === "t") {
+      take087Off(psql);
       psql(CRAFT_085_ROLLBACK);
       craft085WasRemoved = true;
     }
@@ -1274,7 +1276,7 @@ try {
       craft084WasRemoved = false;
     }
     if (craft085WasRemoved) {
-      psql(CRAFT_085_MIGRATION);
+      psql(CRAFT_085_MIGRATION); put087Back(psql);
       craft085WasRemoved = false;
     }
   });

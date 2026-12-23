@@ -2,6 +2,7 @@
 // Craft slice 1 (migration 084) on a disposable LOCAL stack: structure, measurement and safe counting. The draft's
 // "Tests that would prove it" plus the slice 1 prompt's additions, as named tests. Fake data only (no live ids).
 // Each test fails on 8e8e878 (no 084 functions or columns) and passes with 084.
+import { put087Back, take087Off } from "./fixtures/craft/slice4-087.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -674,6 +675,7 @@ UPDATE task_checklist_items SET completed_at = now() - interval '${lastTapAgoMin
     // Real 083 rows: roll 084 back, seed, apply 084 again (the last test, so the reload doesn't race the others).
     // Craft slice 2 (085) sits on 084: off before it, back on after it.
     const had085 = psql("SELECT to_regprocedure('craft_timer_quiet(uuid,text,uuid,uuid,integer,text)') IS NOT NULL;") === "t";
+    take087Off(psql);
     if (had085) psql(readFileSync(new URL("supabase/rollbacks/085_craft_quiet_timer.down.sql", root), "utf8"));
     psql(readFileSync(new URL("supabase/rollbacks/084_craft_structure.down.sql", root), "utf8"));
     let m, stamps;
@@ -686,7 +688,7 @@ UPDATE task_checklist_items SET completed_at = now() - interval '${lastTapAgoMin
       stamps = stampsOf([m.m1, m.m2, m.m3]);
     } finally {
       psql(readFileSync(new URL("supabase/migrations/084_craft_structure.sql", root), "utf8"));
-      if (had085) psql(readFileSync(new URL("supabase/migrations/085_craft_quiet_timer.sql", root), "utf8"));
+      if (had085) psql(readFileSync(new URL("supabase/migrations/085_craft_quiet_timer.sql", root), "utf8")); put087Back(psql);
     }
     assert.equal(psql(`SELECT string_agg(DISTINCT kind || ':' || row_word || ':' || flat || ':' || repeat_rows || ':' || (measure_text IS NULL) || ':' || (reached_at IS NULL), ',') FROM craft_segments WHERE part_id IN ('${m.m1}','${m.m2}');`), "fixed:round:false:1:true:true");
     assert.equal(psql(`SELECT string_agg(DISTINCT kind || ':' || row_word || ':' || flat, ',') FROM craft_segments WHERE part_id = '${m.m3}';`), "fixed:row:true", "a piece in rows gives its sections the word and flat");
