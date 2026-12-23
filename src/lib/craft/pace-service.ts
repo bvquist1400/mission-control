@@ -7,7 +7,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
-import { buildCraftEstimate, type CraftEstimate, type EstimatePart, type EstimateRow } from "@/lib/craft/estimate";
+import { buildCraftEstimate, openFinish, type CraftEstimate, type EstimatePart, type EstimateRow } from "@/lib/craft/estimate";
 import { buildSharedTime, type SharedTime } from "@/lib/craft/shared";
 import { OPEN_ROW_ID_PREFIX, etToday, loadProjectPaceInput } from "@/lib/work-sessions/service";
 import { chunks, pagedSelect } from "@/lib/supabase/batch";
@@ -91,7 +91,5 @@ async function untilItMeasures(client: SupabaseClient<Database>, userId: string,
     if (done >= estimateRows) return `${name}: at least 1 more ${word}, until it measures`;
     return `${name}: about ${n} more ${n === 1 ? word : `${word}s`}, until it measures`;
   });
-  const facts = estimate.sheet.facts.map((fact) => (fact.key === "finish" && fact.strong.startsWith("About ")
-    ? { ...fact, strong: `At least ${fact.strong.slice("About ".length)}`, small: `${fact.small.replace(/^(\d+ days? early)/, "At most $1")} Open until it measures.` } : fact));
-  return { ...estimate, until_measures: lines, sheet: { ...estimate.sheet, facts } };
+  return { ...estimate, until_measures: lines, sheet: { ...estimate.sheet, facts: estimate.sheet.facts.map(openFinish) } };
 }

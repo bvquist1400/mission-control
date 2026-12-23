@@ -10,7 +10,7 @@ import { minutesText } from "@/lib/craft/actions";
 import { isOpen, knitAndDayText, knitOn, monthDay, type CraftEstimate } from "@/lib/craft/estimate";
 import type { CraftPaceEntry } from "@/lib/craft/pace-service";
 import type { SharedProjectLine, SharedTime } from "@/lib/craft/shared";
-import { todayLine } from "@/lib/craft/today-line";
+import { DONE_TODAY, roundGoalMet, todayLine } from "@/lib/craft/today-line";
 
 export interface GiftStat { key: "left" | "need" | "forecast" | "gift"; label: string; value: string; small: string | null }
 export interface GiftCard {
@@ -18,13 +18,13 @@ export interface GiftCard {
   name: string;
   /** Where the knitting is: "Hand", or "Mitten 2 · Hand" on a project of several pieces; "Finishing" once every round is ticked. */
   section: string | null;
-  /** "34 of 48 min today" (of the need set this morning); "12 min today" when there is no such need. With a wait in the day: "20 of 48 min knit today, 1 h 05 min in the day". */
+  /** "34 of 48 min today" (of the need set this morning); "12 min today" when there is no such need. With a wait in the day: "20 of 48 min knit · 65 min total". */
   today: string;
   bar: number | null;
-  /** The counter's own line: "7 rounds to go today, about 35 min". Never a number the counter doesn't show. */
+  /** The counter's own line: "7 rounds to go today, about 35 min". Its "Done for today" reads "Today's round goal met" while the minutes above it are under their need. */
   line: string | null;
   stats: GiftStat[];
-  /** With time shared: "Fits with time shared · finish about Dec 22." */
+  /** With time shared: "Fits with time shared.", "Short: 53 min a day left for it, about 6 rounds." Its date is in the details. */
   shared: string;
   /** "Hand: at least 1 more round, until it measures". */
   until: string[];
@@ -34,15 +34,16 @@ export interface TodayShare { project_id: string; name: string; minutes: number;
 export interface PacePageModel {
   /** Minutes today across every craft project, gift or not. */
   minutes_today: number;
-  /** "20 min knit, 1 h 05 min in the day", when some of it is the wait before the timer stopped; the bars count the knitting. Null when none is. */
-  knit_text: string | null;
-  /** "85 min": the cards' needs added up. Null when no gift has one. */
+  /** Those knitted: less than `minutes_today` when some of it is the wait before the timer stopped. The bars count these. */
+  knit_today: number;
+  /** "85 min": the cards' needs added up, the gift goals. Null when no gift has one. */
   target: { minutes: number; text: string } | null;
   gifts: GiftCard[];
   speeds: StitchSpeed[];
   /** Projects whose pace could not be read: named, never left out in silence. */
   unread: string | null;
-  today: { shares: TodayShare[]; /** The bar's full width in minutes. */ scale: number; left: string | null };
+  /** `shares` split today's knitting by project; `left` is about the gift goals, each on its own: a full bar says nothing about them. */
+  today: { shares: TodayShare[]; left: string | null };
 }
 
 /** How many colours the cards and today's bar go through. */
@@ -61,7 +62,7 @@ function forecastOf(estimate: CraftEstimate, today: string): Pick<GiftStat, "val
   if (far) return { value: "Over a month late", small: null };
   if (!date || !estimate.finish.ready) return { value: "No date yet", small: null };
   const late = estimate.target_date ? daysBetween(estimate.target_date, date) : 0;
-  return { value: `${isOpen(estimate) ? "At least " : ""}${day(date, today)}`, small: late > 0 ? `${late} ${late === 1 ? "day" : "days"} late` : null };
+  return { value: `${isOpen(estimate) ? "At least " : ""}${day(date, today)}`, small: late > 0 ? `${isOpen(estimate) ? "at least " : ""}${late} ${late === 1 ? "day" : "days"} late` : null };
 }
 
 function giftOf(line: SharedProjectLine, estimate: CraftEstimate, section: string | null, today: string): GiftCard {
@@ -76,14 +77,14 @@ function giftOf(line: SharedProjectLine, estimate: CraftEstimate, section: strin
   const own = todayLine(estimate, today);
   return {
     project_id: line.project_id, name: line.name, section: rows === 0 ? "Finishing" : section,
-    today: need !== null && need > 0 ? `${knit} of ${isOpen(estimate) ? "at least " : ""}${whole(need)} min ${knit < all ? `knit today, ${minutesText(all)} in the day` : "today"}`
+    today: need !== null && need > 0 ? `${knit} of ${isOpen(estimate) ? "at least " : ""}${whole(need)} min ${knit < all ? `knit · ${all} min total` : "today"}`
       : knit < all ? knitAndDayText(knit, all) : `${minutesText(all)} today`,
     bar: need !== null && need > 0 ? Math.min(1, knit / whole(need)) : null,
-    line: own?.text ?? null,
+    line: own?.text === DONE_TODAY && need !== null && knit < whole(need) ? roundGoalMet(word, all > 0) : own?.text ?? null,
     stats: [
       { key: "left", label: priced ? "Time left" : "Left", value: `${floor}${left}`, small: priced && rows > 0 ? rounds(rows) : null },
       { key: "need", label: "Daily pace needed", ...daily },
-      { key: "forecast", label: "Forecast", ...forecastOf(estimate, today) },
+      { key: "forecast", label: "At your pace", ...forecastOf(estimate, today) },
       { key: "gift", label: "Gift date", value: day(line.due, today), small: past > 0 ? `${past} ${past === 1 ? "day" : "days"} past` : past === 0 ? "today" : null },
     ],
     // Today's share can be under its need though it fits (it gets more once another gift is done); a short one's line says it.
@@ -122,7 +123,7 @@ export function buildPacePage(entries: readonly CraftPaceEntry[], shared: Shared
   const missing = entries.filter((entry) => entry.error).map((entry) => entry.name ?? places.get(entry.project_id)?.name ?? "a craft project");
   return {
     unread: missing.length ? `Couldn't be read just now, so not counted here: ${missing.join(", ")}.` : null,
-    minutes_today: minutes, knit_text: knit < minutes ? knitAndDayText(knit, minutes) : null, target: target > 0 ? { minutes: target, text: `${floor ? "at least " : ""}${minutesText(target)}` } : null, gifts, speeds,
-    today: { shares, scale: Math.max(knit, target, 1), left: target === 0 ? null : left > 0 ? `${floor ? "At least " : ""}${minutesText(left)} left today to stay on pace` : "Today's minutes are done" },
+    minutes_today: minutes, knit_today: knit, target: target > 0 ? { minutes: target, text: `${floor ? "at least " : ""}${minutesText(target)}` } : null, gifts, speeds,
+    today: { shares, left: target === 0 ? null : left > 0 ? `${floor ? "At least " : ""}${minutesText(left)} left across gift goals` : "Today's minutes are done across gift goals" },
   };
 }

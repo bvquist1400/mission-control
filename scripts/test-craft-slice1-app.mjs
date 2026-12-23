@@ -116,11 +116,11 @@ await test("Open until reached (Pace, shared time): with a measured section stil
   const shared = await import("../src/lib/craft/shared.ts");
   const time = { counted: 2, today: "2026-12-01", projects: [{ project_id: "p", needed: 5, state: "fits", finish: "2026-12-22", due: "2026-12-30" }] };
   const facts = [{ key: "finish", label: "Finish", strong: "At least Fri, Dec 18", small: "Open until it measures." }];
-  const open = shared.finishFactWithShared(facts, time, "p", true)[0];
+  const [open, openShared] = shared.finishFactWithShared(facts, time, "p", true);
   assert.equal(open.strong, "At least Fri, Dec 18 at this project's pace");
-  assert.match(open.small, /At least Tue, Dec 22 with time shared\.$/);
-  const listed = shared.finishFactWithShared([{ ...facts[0], strong: "About Fri, Dec 18", small: "" }], time, "p")[0];
-  assert.match(listed.small, /^About Tue, Dec 22 with time shared\.$/);
+  assert.deepEqual([open.small, openShared.label, openShared.strong], ["Open until it measures.", "With time shared", "At least Tue, Dec 22"]);
+  const listed = shared.finishFactWithShared([{ ...facts[0], strong: "About Fri, Dec 18", small: "" }], time, "p")[1];
+  assert.equal(listed.strong, "About Tue, Dec 22");
   const src = readFileSync(new URL("../src/components/craft/CraftPace.tsx", import.meta.url), "utf8");
   assert.match(src, /open = Boolean\(estimate\.until_measures\?\.length\);[\s\S]*finishFactWithShared\(sheet\.facts, shared, projectId, open\)/);
 });

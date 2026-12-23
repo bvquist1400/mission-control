@@ -8,6 +8,8 @@ import type { CraftEstimate } from "@/lib/craft/estimate";
 export interface TodayLine { text: string; /** 0 to 1: how much of today's target is done. Null = no target, no bar. */ bar: number | null }
 
 export const DONE_TODAY = "Done for today";
+/** The same on a gift's card, beside minutes still under today's need: the rounds are met, the time isn't. */
+export const roundGoalMet = (word: CraftEstimate["row_word"], logged: boolean) => `Today's ${word} goal met${logged ? "" : " · No time logged"}`;
 /** Where the counting is: rounds done on every piece, sections marked reached, and the totals. */
 export interface DayMark { done: number; reached: number; totals: string }
 export const dayMark = (parts: readonly { id: string; done_rows: number; total_rows: number; reached_sections: number }[]): DayMark => ({

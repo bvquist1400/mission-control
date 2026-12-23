@@ -966,7 +966,9 @@ UPDATE task_checklist_items SET completed_at = now() - interval '${ago} minutes'
     const read = async (query) => (await paceRoute.GET(req(a, "GET", `/api/craft/pace${query}`))).json();
     const v = await getView(projectId), all = await read(""), own = (await read(`?project_id=${projectId}`)).projects[0].estimate;
     const page = PP.buildPacePage(all.projects, all.shared, new Map((v.projects ?? []).map((p) => [p.id, p]))), gift = page.gifts.find((g) => g.project_id === projectId);
-    assert.equal(gift?.line ?? null, lineOf(own, v.today.date)?.text ?? null, "the card and the counter say the same");
+    // One case apart: the counter says "Done for today", the card's minutes are under their need.
+    const said = lineOf(own, v.today.date)?.text ?? null, short = said === "Done for today" && gift && gift.bar !== null && gift.bar < 1;
+    if (short) assert.match(gift.line, /^Today's (row|round) goal met( · No time logged)?$/); else assert.equal(gift?.line ?? null, said, "the card and the counter say the same");
     return { v, page, gift, own, toGo: own.rows_to_go_today, spent: Number(gift?.today.match(/^\d+/)?.[0]) };
   };
 
@@ -1003,7 +1005,7 @@ UPDATE task_checklist_items SET completed_at = now() - interval '${ago} minutes'
 
   await test("C3 db 5 ten taps on an open measured section past its estimate: the card and the counter's line agree on every tap, stay a floor, and never say done for the piece", async () => {
     const m = await mittensAt20(); clearTimer(); await press.next(m, 7); dueDays(m.projectId, 2); const seen = [];
-    for (let tap = 0; tap <= 10; tap++) { const now = await pageAt(m.projectId); assert.ok(now.gift.line === "Done for today" || now.gift.line.startsWith("At least "), now.gift.line); assert.match(now.gift.until[0], /at least 1 more/); assert.match(now.gift.stats[0].value, /^At least /); seen.push(now.toGo); if (tap < 10) await press.next(m, 1); }
+    for (let tap = 0; tap <= 10; tap++) { const now = await pageAt(m.projectId); assert.ok(/^(Done for today|Today's round goal met.*|At least .*)$/.test(now.gift.line), now.gift.line); assert.match(now.gift.until[0], /at least 1 more/); assert.match(now.gift.stats[0].value, /^At least /); seen.push(now.toGo); if (tap < 10) await press.next(m, 1); }
     console.log(`    ten taps, rounds to go today: ${seen.join(", ")}`); seen.forEach((n, i) => assert.ok(i === 0 || n <= seen[i - 1], seen.join()));
     psql(`UPDATE projects SET target_date = NULL WHERE id='${m.projectId}';`);
   });
@@ -1048,11 +1050,11 @@ INSERT INTO craft_sitting_details SELECT (jsonb_populate_record(b.d, jsonb_build
     const broke = await make(true), two = await pageAt(broke.projectId), total = broke.sat[3].minutes;
     const said = one.gift.today, saidToo = two.gift.today, rest = ({ gift }) => ({ ...gift, today: "", project_id: "" });
     assert.deepEqual(rest(two), rest(one), "time left, daily pace, forecast, today's bar and line, the shared time"); assert.match(said, /^30 of \d+ min today$/);
-    assert.equal(saidToo, `${said.replace("min today", "min knit today")}, ${A.minutesText(total)} in the day`);
+    assert.equal(saidToo, `${said.replace("min today", "min knit")} · ${total} min total`);
     assert.deepEqual([two.own.chip, two.own.finish, two.own.forecast, two.own.sheet.warn], [one.own.chip, one.own.finish, one.own.forecast, one.own.sheet.warn]); assert.equal(two.own.forecast.cadence_minutes_per_day, 30); assert.equal(one.own.chip.label, "Behind");
     console.log(`    left to the timer, minutes saved: ${broke.sat.map((x) => x.minutes).join(", ")}; the card: ${two.gift.today}; forecast ${two.gift.stats[2].value}`);
     const cut = (await getView(broke.projectId)).recent_sittings.find((x) => x.id === broke.sat[3].id).cut.minutes, added = await saved(broke.projectId, "add-back", { action: "add", session_id: broke.sat[3].id }), back = await pageAt(broke.projectId);
-    assert.equal(back.spent, total + cut); assert.equal(back.page.knit_text, null); assert.equal(back.own.forecast.cadence_minutes_per_day, (90 + total + cut) / 4); assert.equal(back.own.forecast.longest_day_minutes, total + cut); assert.notEqual(back.own.sheet.facts.find((f) => f.key === "speed").strong, one.own.sheet.facts.find((f) => f.key === "speed").strong);
+    assert.equal(back.spent, total + cut); assert.equal(back.page.knit_today, back.page.minutes_today); assert.equal(back.own.forecast.cadence_minutes_per_day, (90 + total + cut) / 4); assert.equal(back.own.forecast.longest_day_minutes, total + cut); assert.notEqual(back.own.sheet.facts.find((f) => f.key === "speed").strong, one.own.sheet.facts.find((f) => f.key === "speed").strong);
     await saved(broke.projectId, "add-back", { action: "undo", change_id: added.result.change_id }); assert.equal((await pageAt(broke.projectId)).spent, 30);
     clearTimer(); psql(`UPDATE projects SET target_date = NULL WHERE id='${broke.projectId}';`);
   });

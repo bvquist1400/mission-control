@@ -146,7 +146,7 @@ export function ProjectPace({ estimate, shared, projectId, onAddRows }: { estima
       {sheet.fix && <div className="cp-fix"><p>{sheet.fix}</p>{onAddRows && <Button variant="secondary" size="md" className="cp-addrows" onClick={onAddRows}>Add rows…</Button>}</div>}
       {sheet.chart && <RowsChart chart={sheet.chart} word={estimate.row_word} />}
       <dl className="cp-facts">{finishFactWithShared(sheet.facts, shared, projectId, open).map((fact) => (
-        <div key={fact.key}><dt>{fact.label}</dt><dd><strong>{fact.strong}</strong><small>{fact.small}</small></dd></div>
+        <div key={fact.key}><dt>{fact.label}</dt><dd><strong>{fact.strong}</strong>{fact.small && <small>{fact.small}</small>}</dd></div>
       ))}</dl>
     </div>
   );

@@ -153,12 +153,12 @@ await test("E4 the plan's picture: scarf (Dec 18) first, the Hood (Dec 22) gets 
   assert.equal(first.minutes_text, "74 min");
   assert.equal(first.due_text, "due Fri, Dec 18");
   assert.equal(first.finish, "2026-12-18");
-  assert.equal(first.line, "Fits with time shared · finish about Dec 18. Tight: on the due date.");
+  assert.equal(first.line, "Tight with time shared.", "no date: the details have it");
   assert.equal(second.state, "short");
   assert.ok(Math.abs(second.given - (121.5 - 74)) < 0.05, "what is left after the scarf's 74");
   assert.equal(second.rows, rowsWithin(hood.walk_minutes, second.given), "rows that fit in it, by the same walk");
   assert.equal(second.rows_text, `${hood.rows_needed_per_day} rows a day from now`);
-  assert.match(second.line, new RegExp(`^Short: 4[78] min a day left for it, about ${second.rows} rows\\. Finish about \\w{3} \\d+(, \\d{4})?, \\d+ days late\\.$`));
+  assert.match(second.line, new RegExp(`^Short: 4[78] min a day left for it, about ${second.rows} rows\\.$`));
   assert.ok(second.finish > "2026-12-22", "it runs out after its due date");
   assert.ok(second.rows > 0 && second.rows < hood.rows_needed_per_day);
   assert.ok(Math.abs(second.bar - 47.5 / hood.forecast.needed_minutes_per_day) < 1e-3);
@@ -218,7 +218,7 @@ await test("E4 not enough time for everyone: the later ones give way, in order; 
   assert.deepEqual(s.projects.map((p) => [p.name, p.state]), [["First", "short"], ["Second", "short"], ["Third", "short"]]);
   assert.equal(s.projects[0].given, 40, "the soonest due takes all 40");
   assert.equal(s.projects[1].given, 0);
-  assert.match(s.projects[1].line, /^Short: no time left for it at 40 min a day\.( Finish about .*, \d+ days late\.)?$/);
+  assert.match(s.projects[1].line, /^Short: no time left for it at 40 min a day\.$/);
   assert.equal(s.projects[1].rows, 0);
   assert.equal(s.warn.strong, "At 40 min a day there isn't time for any of them.");
   // More time (pace fixes 4): the first takes its own minutes, what is left goes to the second, the third gets nothing yet; but
@@ -339,8 +339,8 @@ await test("E4 page: every gift side by side, soonest due first, with who gives 
   assert.match(html, new RegExp(`<span class="craft-eyebrow">Needed</span><p class="cp-num"><strong>${s.tiles[0].value}</strong> min a day</p><p class="cp-sub">for 2 projects</p>`));
   assert.match(html, /<span class="craft-eyebrow">You<\/span><p class="cp-num"><strong>122<\/strong> min a day<\/p><p class="cp-sub">over 2 days<\/p>/);
   assert.match(html, /<p class="cp-warn"><strong>At 122 min a day there is time for Mom(&#x27;|')s One Row Scarf, but not both\.<\/strong> If Sophie Hood \(Jenna\) reaches its plan speed, both need \d+\.<\/p>/);
-  assert.match(mom, /^Mom's One Row Scarf .*Daily pace needed 1 h 14 min 15 rows a day from now .*Gift date Dec 18 .*Fits with time shared · finish about Dec 18\. Tight: on the due date\. Resume/);
-  assert.match(hood, /^Sophie Hood \(Jenna\) .*Short: 4[78] min a day left for it, about \d+ rows\. Finish about [^<]+ days late\. Resume/);
+  assert.match(mom, /^Mom's One Row Scarf .*Daily pace needed 1 h 14 min 15 rows a day from now .*Gift date Dec 18 .*Tight with time shared\. Resume/);
+  assert.match(hood, /^Sophie Hood \(Jenna\) .*Short: 4[78] min a day left for it, about \d+ rows\. Resume/);
   assert.match(html, /<dt>Order<\/dt><dd><strong>Soonest due first<\/strong><small>Its rows come first\. The rest goes to the next one\.<\/small><\/dd>/);
   assert.match(html, /<dt>Finish<\/dt><dd><strong>With time shared, at 122 min a day<\/strong>/);
   const blank = (pace) => render(pacePageUi.CraftPacePage, { ...{ openId: "x", places: [], shown: { id: "x", view: null, failed: false }, runningId: null, change: { busy: null, failed: null }, unsaved: "", locked: false, busy: null, breakTime: null, on: { log: null } }, pace });
@@ -461,7 +461,7 @@ await test("pace fixes 4: Mom 58.4 due 12/18, Sophie 65.9 due 12/22, you 114.6: 
   assert.ok(Math.abs(h.given - 56.2) < 1e-9, `Sophie gets ${h.given} today (114.6 − 58.4)`);
   assert.equal(Math.round(h.given), 56);
   assert.deepEqual(h.schedule, [{ from: "2026-12-01", to: "2026-12-18", minutes: 56 }, { from: "2026-12-19", to: "2026-12-21", minutes: 115 }], "the finishing day (a part day) isn't a run");
-  assert.equal(h.line, "Fits with time shared · finish about Dec 22. Tight: on the due date.");
+  assert.equal(h.line, "Tight with time shared."); assert.equal(h.finish, "2026-12-22");
   assert.equal(h.rows_text, "17 rows a day from now");
   assert.deepEqual(s.note, { strong: "Both fit: ", rest: "Sophie Hood gets 56 min a day until Dec 18, then 115." });
   assert.deepEqual(s.chip, { kind: "tight", label: "Tight" });
@@ -477,7 +477,7 @@ await test("pace fixes 4: the check is by due date, not by a flat daily split (n
   assert.equal(less.projects[0].state, "tight", "Mom still finishes on Dec 18");
   assert.equal(less.projects[1].state, "short");
   assert.ok(less.projects[1].finish > "2026-12-22" && less.projects[1].finish <= "2026-12-26", less.projects[1].finish);
-  assert.match(less.projects[1].line, /^Short: 51 min a day left for it, about \d+ rows\. Finish about Dec 2\d, \d days? late\.$/);
+  assert.match(less.projects[1].line, /^Short: 51 min a day left for it, about \d+ rows\.$/); assert.ok(less.projects[1].finish > "2026-12-22");
   assert.equal(less.warn.strong, "At 110 min a day there is time for Mom's One Row Scarf, but not both.");
   assert.equal(less.note, null, "no good news while one is short");
   assert.deepEqual(less.chip, { kind: "short", label: "Short" });
@@ -531,7 +531,7 @@ await test("pace fixes 4: one project alone: Fits when its work runs out 3 or mo
   assert.equal(one(75).projects[0].state, "tight", "9 days: Dec 9, 2 days early");
   assert.equal(one(75).projects[0].finish, "2026-12-09");
   assert.equal(one(100).projects[0].state, "fits", "7 days: Dec 7, 4 days early");
-  assert.equal(one(100).projects[0].line, "Fits, at your speed · finish about Dec 7.", "alone it isn't 'with time shared'");
+  assert.equal(one(100).projects[0].line, "Fits, at your speed.", "alone it isn't 'with time shared'");
   assert.equal(one(40).projects[0].state, "short");
   assert.deepEqual([one(100).chip?.label, one(75).chip?.label, one(40).chip?.label], ["Fits", "Tight", "Short"]);
 });
@@ -679,7 +679,7 @@ await test("pace fixes FR2 (F1): planned starts: A 200 min due 12/3, B 200 due 1
   const hard = share([job("A", 200, 2), job("B", 200, 3), job("C", 100, 5)].map(asEntry), today);
   assert.equal(hard.projects[1].state, "short");
   assert.equal(hard.projects[1].finish, "2026-12-04");
-  assert.match(hard.projects[1].line, /1 day late/);
+  assert.equal(shared.finishFactWithShared([{ key: "finish", label: "Finish", strong: "No date yet", small: "" }], hard, hard.projects[1].project_id)[1].small, "1 day late.");
   assert.match(hard.warn.strong, /time for A and C, but not all 3/);
 });
 
@@ -1051,7 +1051,7 @@ await test("pace fixes 1/4: the gifts show the note, the labelled rows count, th
   const { buildPacePage } = pageModel;
   const model = buildPacePage(s.projects.map((line) => ({ project_id: line.project_id, name: line.name, error: null, estimate: { sitting_days: [], speeds: [], today_need_minutes: null, ...est(hoodToday()) } })), s, new Map());
   const sophieCard = model.gifts.find((gift) => gift.name === "Sophie Hood");
-  assert.equal(sophieCard.shared, "Fits with time shared · finish about Dec 22. Tight: on the due date. Gets 56 of 66 min a day for now.");
+  assert.equal(sophieCard.shared, "Tight with time shared. Gets 56 of 66 min a day for now.");
   assert.doesNotMatch(render(ui.SharedTimeBox, { shared: s }), /not both/);
   assert.match(render(ui.SharedTimeBox, { shared: s }), /<dt>Finish<\/dt><dd><strong>With time shared, at 115 min a day<\/strong>/);
 });
@@ -1060,21 +1060,24 @@ await test("pace fixes 5: the This project Finish fact reads 'at this project's 
   const s = screen1201();
   const facts = [{ key: "left", label: "Left", strong: "300 rows", small: "x" }, { key: "finish", label: "Finish", strong: "About Fri, Dec 18", small: "4 days early." }];
   const out = need(shared, "finishFactWithShared")(facts, s, "sophie");
-  assert.deepEqual(out[1], { key: "finish", label: "Finish", strong: "About Fri, Dec 18 at this project's pace", small: "4 days early. About Tue, Dec 22 with time shared (the due date)." });
-  assert.deepEqual(out[0], facts[0]);
+  assert.deepEqual(out[1], { key: "finish", label: "Finish", strong: "About Fri, Dec 18 at this project's pace", small: "4 days early." });
+  assert.deepEqual(out[2], { key: "shared", label: "With time shared", strong: "About Tue, Dec 22", small: "On the due date." }, "a line of its own, right under Finish");
+  assert.deepEqual([out[0], out.length], [facts[0], 3]);
   const fn = need(shared, "finishFactWithShared");
   assert.deepEqual(fn(facts, s, "nobody"), facts, "not in the shared time");
   assert.deepEqual(fn(facts, null, "sophie"), facts, "not read yet");
   assert.deepEqual(fn(facts, "failed", "sophie"), facts);
   const alone = share([entry("sophie", "Sophie Hood", sophie())], "2026-12-01");
-  assert.deepEqual(fn(facts, alone, "sophie"), facts, "alone: nothing is shared");
   const noDate = [{ key: "finish", label: "Finish", strong: "No date yet", small: "Needs 3 counted sittings." }];
   assert.equal(fn(noDate, s, "sophie")[0].strong, "No date yet", "no own date: its words stay");
-  assert.match(fn(noDate, s, "sophie")[0].small, /^Needs 3 counted sittings\. About Tue, Dec 22 with time shared \(the due date\)\.$/);
+  assert.deepEqual([fn(noDate, s, "sophie")[0].small, fn(noDate, s, "sophie")[1].strong], ["Needs 3 counted sittings.", "About Tue, Dec 22"]);
+  const ownDate = fn(noDate, alone, "sophie"); assert.equal(ownDate[1].label, "With all your time", "alone, with no date of its own yet: the only date there is stays"); assert.match(ownDate[1].strong, /^About \w{3}, Dec \d+$/);
+  const same = [facts[0], { ...facts[1], strong: ownDate[1].strong }]; assert.deepEqual(fn(same, alone, "sophie"), same, "alone, its own date is that date: said once");
+  assert.equal(fn(facts, alone, "sophie").length, 3, "another date (time on a past due gift counts too): both are there");
   // Rendered through the This project body when the shared time is passed in.
   const e = est(scarfInput());
   const html = render(ui.ProjectPace, { estimate: e, shared: share([entry("p1", "Mom's One Row Scarf", e), entry("p2", "Sophie Hood", est(hoodToday()))]), projectId: "p1" });
-  assert.match(html, /<dt>Finish<\/dt><dd><strong>No date yet<\/strong><small>Needs 3 counted sittings[^<]*About \w{3}, \w{3} \d+ with time shared/);
+  assert.match(html, /<dt>Finish<\/dt><dd><strong>No date yet<\/strong><small>Needs 3 counted sittings[^<]*<\/small><\/dd><\/div><div><dt>With time shared<\/dt><dd><strong>About \w{3}, \w{3} \d+<\/strong>/);
 });
 
 await test("pace fixes 2: the Today box chip is its own: 'N to go' or 'Done today' on the front; no chip when there is no target; the project chip stays beside its name", () => {
@@ -1385,16 +1388,22 @@ await test("C3 r1 page (rule 8b): with a measured section open nothing on the pa
   const text = (entries) => pageOf(entries).replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " "), bare = /On track|\bFits?\b|Both fit|[Ff]inish about|until (?!at least|it measures)[A-Z]/;
   const far = "2026-12-28", near = "2026-11-30";
   assert.equal(plain(far).chip.label, "On track"); assert.equal(open(far).chip.label, "Open until it measures"); assert.equal(open(near).chip.label, plain(near).chip.label, "Behind is still a warning");
-  assert.match(lines([entry("a", "Hat", plain(far))])[0], /^Fits, at your speed · finish about \w+ \d+\.$/); assert.match(lines([entry("a", "Hat", open(far))])[0], /^At least \w+ \d+ at your speed, open until it measures\.$/);
-  assert.match(lines([entry("a", "Hat", plain(near))])[0], /Finish about \w+ \d+, \d+ days late\.$/); assert.match(lines([entry("a", "Hat", open(near))])[0], /Finish at least \w+ \d+, at least \d+ days late\.$/);
+  assert.match(lines([entry("a", "Hat", plain(far))])[0], /^Fits, at your speed\.$/); assert.match(lines([entry("a", "Hat", open(far))])[0], /^Not known yet if it fits: open until it measures\.$/);
+  const forecast = (e) => { const [value, small] = statsOf(page3([entry("a", "Hat", e)]).gifts[0]).forecast; return `${value} | ${small}`; };
+  assert.match(forecast(plain(near)), /^Dec \d+ \| \d+ days late$/); assert.match(forecast(open(near)), /^At least Dec \d+ \| at least \d+ days late$/); assert.match(lines([entry("a", "Hat", open(near))])[0], /^Short: /);
   for (const [one, two] of [[far, "2026-12-30"], ["2026-12-20", "2027-01-20"], [near, "2027-03-01"], [near, near]]) {
     const all = [entry("a", "Hat", open(one)), entry("b", "Mitts", open(two))]; assert.doesNotMatch(text(all), bare, `${one} ${two}`);
   }
   // A gift after an open one: its shared date waits on it. One before it doesn't.
-  const [first, after] = lines([entry("a", "Hat", open("2026-12-20")), entry("b", "Mitts", plain("2027-01-20"))]); assert.match(first, /open until it measures\.$/); assert.match(after, /^At least \w+ \d+(, 2027)? with time shared: Hat comes first and is open until it measures\.$/);
-  const both = [entry("a", "Hat", plain("2026-12-20")), entry("b", "Mitts", open("2027-01-20"))]; assert.match(lines(both)[0], /^Fits with time shared · finish about /); assert.match(lines(both)[1], /^At least /);
-  const facts = (list, id) => shared.finishFactWithShared(list.find((e) => e.project_id === id).estimate.sheet.facts, share(list), id).find((f) => f.key === "finish").small;
-  assert.match(facts([entry("a", "Hat", open("2026-12-20")), entry("b", "Mitts", plain("2027-01-20"))], "b"), /At least [^.]* with time shared/, "its details say the same as its card"); assert.match(facts(both, "a"), /About [^.]* with time shared/);
+  const [first, after] = lines([entry("a", "Hat", open("2026-12-20")), entry("b", "Mitts", plain("2027-01-20"))]); assert.match(first, /open until it measures\.$/); assert.equal(after, "Not known yet if it fits: Hat comes first and is open until it measures.");
+  // Its own Finish, as the Pace service words it (`openFinish`).
+  const own = (strong, small) => { const fact = estimateModule.openFinish({ key: "finish", label: "Finish", strong, small }); return `${fact.strong} | ${fact.small}`; };
+  assert.deepEqual([own("About Sun, Jan 3", "9 days late."), own("About Sun, Jan 3", "1 day early."), own("About Sun, Jan 3", "On the due date."), own("About Sun, Jan 3", "At 26 min a day."), own("No date yet", "9 days late.")],
+    ["At least Sun, Jan 3 | At least 9 days late. Open until it measures.", "At least Sun, Jan 3 | At most 1 day early. Open until it measures.", "At least Sun, Jan 3 | On the due date at the earliest. Open until it measures.", "At least Sun, Jan 3 | At 26 min a day. Open until it measures.", "No date yet | 9 days late."]);
+  const both = [entry("a", "Hat", plain("2026-12-20")), entry("b", "Mitts", open("2027-01-20"))]; assert.equal(lines(both)[0], "Fits with time shared."); assert.match(lines(both)[1], /^Not known yet if it fits: open /);
+  const facts = (list, id) => shared.finishFactWithShared(list.find((e) => e.project_id === id).estimate.sheet.facts, share(list), id).find((f) => f.key === "shared");
+  assert.match(facts([entry("a", "Hat", open("2026-12-20")), entry("b", "Mitts", plain("2027-01-20"))], "b").strong, /^At least /, "its details' date is a floor too"); assert.match(facts(both, "a").strong, /^About /);
+  const lateBoth = facts([entry("a", "Hat", open("2026-11-24")), entry("b", "Mitts", open("2026-11-24"))], "a"); assert.equal(facts([entry("a", "Hat", open(near)), entry("b", "Mitts", open(near))], "a").small, "On the due date at the earliest."); assert.match(lateBoth.strong, /^At least /); assert.match(lateBoth.small, /^At least \d+ days late\.$/, "and so is how late");
   assert.match(text([entry("a", "Hat", plain("2026-12-20")), entry("b", "Mitts", plain("2027-01-20"))]), bare, "with nothing open it does say so");
 });
 
@@ -1402,15 +1411,15 @@ await test("C3 r1 page: today's bars and 'left today' count the knitting, the da
   const make = (minutes, speed) => est(craft({ target: "2026-12-05", parts: [{ id: "p1", name: "Hat", rows: 60, stitches: () => 60, planSec: 5, word: "round" }], finishingMinutes: 0, done: { ...ticks("p1", 1, 2, "2026-11-20"), ...ticks("p1", 3, 4, "2026-11-21"), ...ticks("p1", 5, 6, DAY) },
     sessions: [["2026-11-20", 1], ["2026-11-21", 3], [DAY, 5]].map(([date, first], i) => session({ id: `c${i}`, session_date: date, minutes, ...(speed ? { speed_minutes: speed } : {}), item_ids: rowIds("p1", first, first + 1) })) }));
   const paused = make(20), broke = make(65, 20), one = (e) => page3([entry("a", "Hat", e)]), p = one(paused), b = one(broke), need = Math.round(paused.today_need_minutes);
-  assert.deepEqual([p.gifts[0].today, b.gifts[0].today], [`20 of ${need} min today`, `20 of ${need} min knit today, 1 h 05 min in the day`]);
+  assert.deepEqual([p.gifts[0].today, b.gifts[0].today], [`20 of ${need} min today`, `20 of ${need} min knit · 65 min total`]);
   assert.deepEqual({ ...b.gifts[0], today: "" }, { ...p.gifts[0], today: "" }); assert.deepEqual(b.today, p.today); assert.deepEqual(b.today.shares.map((x) => x.minutes), [20]);
-  assert.deepEqual([p.minutes_today, p.knit_text, b.minutes_today, b.knit_text], [20, null, 65, "20 min knit, 1 h 05 min in the day"]);
+  assert.deepEqual([p.minutes_today, p.knit_today, b.minutes_today, b.knit_today], [20, 20, 65, 20]);
   assert.deepEqual([broke.chip, broke.finish, broke.sheet.warn, broke.forecast, broke.front, broke.sheet.facts], [paused.chip, paused.finish, paused.sheet.warn, paused.forecast, paused.front, paused.sheet.facts]);
   assert.deepEqual(share([entry("a", "Hat", broke)]), share([entry("a", "Hat", paused)]), "needed, you, fits or short, the date");
   const words = (e) => pageOf([entry("a", "Hat", e)]).replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
-  assert.match(words(broke), /Knitting pace 20 min knit, 1 h 05 min in the day · .*Today's knitting 1 h 05 min .*20 min knit, 1 h 05 min in the day: the rest is the wait before the timer stopped\./); assert.doesNotMatch(words(paused), /in the day|the wait/);
+  assert.match(words(broke), /Knitting pace 20 min knit today, 1 h 05 min total including the wait · 40 min daily target across gift goals .*Today's knitting 20 min knit 1 h 05 min total including the wait Time by project Hat 20 min 20 min left across gift goals Daily target: 40 min/); assert.doesNotMatch(words(paused), / total|the wait/);
   // Added back (all of it counts): one number again.
-  const back = one(make(65)); assert.deepEqual([back.gifts[0].today.startsWith("65 of "), back.knit_text, back.today.shares[0].minutes], [true, null, 65]);
+  const back = one(make(65)); assert.deepEqual([back.gifts[0].today.startsWith("65 of "), back.knit_today, back.today.shares[0].minutes], [true, 65, 65]);
   // A timer left on with no tap: nothing knitted, and no page that says nothing was saved.
   const idle = est(scarfInput({ sessions: [session({ id: "i", session_date: DAY, minutes: 45, speed_minutes: 0 })] })), i = one(idle);
   assert.deepEqual([i.today.shares, i.minutes_today, i.gifts[0].bar], [[], 45, 0]); assert.doesNotMatch(words(idle), /Nothing saved yet|No sittings/);
@@ -1427,8 +1436,18 @@ await test("C3 page 4 a project that couldn't be read is named, never left out i
 await test("C3 page 5 more time on one gift doesn't make up for another in 'left today'; every need met says the minutes are done", () => {
   const e = est(scarfInput()), spent = (x, minutes, need) => ({ ...x, today_need_minutes: need, sitting_days: [{ ...x.sitting_days[0], date: DAY, minutes }] });
   const left = (a, b) => page3([entry("a", "A", spent(e, ...a)), entry("b", "B", spent(e, ...b))]).today.left;
-  assert.equal(left([90, 30], [10, 40]), "30 min left today to stay on pace"); assert.equal(left([30, 30], [55, 40]), "Today's minutes are done");
-  const m = page3([entry("a", "A", spent(e, 90, 30)), entry("b", "B", spent(e, 10, 40))]); assert.deepEqual([m.today.scale, m.minutes_today, m.target.minutes, m.gifts[0].bar], [100, 100, 70, 1]);
+  assert.equal(left([90, 30], [10, 40]), "30 min left across gift goals"); assert.equal(left([30, 30], [55, 40]), "Today's minutes are done across gift goals");
+  const m = page3([entry("a", "A", spent(e, 90, 30)), entry("b", "B", spent(e, 10, 40))]); assert.deepEqual([m.minutes_today, m.target.minutes, m.gifts[0].bar], [100, 70, 1]);
+  // The bar only splits the time between the projects: it is full whatever the goals still need.
+  assert.deepEqual([...pageOf([entry("a", "A", spent(e, 90, 30)), entry("b", "B", spent(e, 10, 40))]).matchAll(/style="flex:(\d+) 0 0"/g)].map((x) => x[1]), ["90", "10"]);
+});
+
+await test("C3 r2 a card with today's rounds done but its minutes under their need says the round goal is met, and when no time is logged; the counter still says Done for today; minutes met, or no need in minutes: Done for today", () => {
+  const e = { ...est(scarfInput()), rows_to_go_today: 0 }, card = (days, need, word = "round") => page3([entry("a", "A", { ...e, row_word: word, today_need_minutes: need, sitting_days: days })]).gifts[0].line, day = (minutes, knit) => [{ date: DAY, minutes, ...(knit === undefined ? {} : { knit }) }];
+  assert.equal(TL.todayLine(e, DAY).text, "Done for today");
+  assert.deepEqual([card([], 89), card([], 89, "row"), card(day(20), 89), card(day(65, 20), 48), card(day(45, 0), 48)], ["Today's round goal met · No time logged", "Today's row goal met · No time logged", ...Array(3).fill("Today's round goal met")], "a wait is time logged");
+  assert.deepEqual([card(day(89), 89), card(day(90), 89), card([], null)], Array(3).fill("Done for today"));
+  const going = est(scarfInput()); assert.equal(page3([entry("a", "A", going)]).gifts[0].line, TL.todayLine(going, DAY).text, "rounds still to go: the counter's own line");
 });
 
 console.log(`\n${passed} passed${failures.length ? `, ${failures.length} failed` : ""}`);

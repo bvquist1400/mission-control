@@ -63,6 +63,10 @@
 .pg-speeds strong { font-weight: 650; white-space: nowrap; }
 .pg-speeds small { display: block; color: var(--clay-soft); font-size: 13px; }
 .pg-box .pg-total strong { color: var(--clay-ink); font: normal 34px/1.1 var(--ck-serif); }
+.pg-box h3 { margin-top: 18px; font-family: inherit; font-size: 14px; font-weight: 650; }
+.pg-box .pg-goals { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--clay-rule); }
+.pg-goals strong { display: block; color: var(--clay-ink); font-weight: 650; }
+.pg-goals small { font-size: 13px; }
 .pg-shares li { display: flex; align-items: center; gap: 9px; min-height: 28px; }
 .pg-shares i { flex: none; width: 10px; height: 10px; border-radius: 3px; }
 .pg-shares span { margin-left: auto; color: var(--clay-soft); white-space: nowrap; }
