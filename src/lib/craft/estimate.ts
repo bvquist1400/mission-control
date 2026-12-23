@@ -44,16 +44,22 @@ export interface CraftEstimateInput {
 export interface SittingDay { date: string; minutes: number; knit?: number }
 /** The day's minutes of knitting: without the wait before the timer stopped. */
 export const knitOn = (day: SittingDay) => day.knit ?? day.minutes;
-/** Why a day's total and today's bar differ: "20 min knit, 1 h 05 min in the day". */
-export const knitAndDayText = (knit: number, total: number) => `${minutesText(knit)} knit, ${minutesText(total)} in the day`;
+/** A day with a wait in it: "20 min knit · 1 h 05 min total". */
+export const knitAndDayText = (knit: number, total: number) => `${minutesText(knit)} knit · ${minutesText(total)} total`;
 /** Rule 8b: in place of "On track" and "Fits" while a measured section is open. */
 export const OPEN_CHIP = { kind: "early", label: "Open until it measures" } as const;
 export const isOpen = (estimate: Pick<CraftEstimate, "until_measures">) => Boolean(estimate.until_measures?.length);
+/** Rule 8b: the Finish fact with a measured section open: its date is a floor, and so is how late (how early is at most that). */
+export function openFinish(fact: EstimateFact): EstimateFact {
+  if (fact.key !== "finish" || !fact.strong.startsWith("About ")) return fact;
+  const small = fact.small.replace(/^(\d+ days? early)/, "At most $1").replace(/^(\d+ days? late)/, "At least $1").replace(/^On the due date\.$/, "On the due date at the earliest.");
+  return { ...fact, strong: `At least ${fact.strong.slice("About ".length)}`, small: `${small} Open until it measures.` };
+}
 
 export type EstimateChipKind = "early" | "behind_so_far" | "ok" | "behind" | "none" | "done";
 export interface EstimateChip { kind: EstimateChipKind; label: string }
 export interface EstimateTile { label: string; value: string; unit: string; sub: string }
-export interface EstimateFact { key: "from_here" | "finish" | "time" | "speed" | "left"; label: string; strong: string; small: string }
+export interface EstimateFact { key: "from_here" | "finish" | "shared" | "time" | "speed" | "left"; label: string; strong: string; small: string }
 export interface EstimatePartLine { part_id: string; rows_left: number; finish_by: string | null; text: string }
 export interface CraftEstimate {
   today: string;

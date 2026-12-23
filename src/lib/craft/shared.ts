@@ -60,6 +60,7 @@ export interface SharedProjectLine {
   at_least?: boolean;
   /** Minutes a day it gets, in runs: "56 min until Dec 18, then 115" (whole minutes; the day it finishes isn't a run). */
   schedule: Array<{ from: string; to: string; minutes: number }>;
+  /** Fits, Tight or Short, and what a day it gets. No date: that is `finish`, for the details. */
   line: string;
 }
 export interface SharedFact { key: "order" | "finish"; label: string; strong: string; small: string }
@@ -353,21 +354,15 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
     const fits = state !== "short";
     const rows = fits || given >= (simNeeds.get(input.project_id) as number) - 1e-9 ? estimate.rows_needed_per_day : estimate.walk_minutes ? rowsWithin(estimate.walk_minutes, given) : null;
     const speed = estimate.measured ? "your" : "plan";
-    // Rule 8b: a measured section still open makes its date a floor, and nothing "fits" that isn't known.
-    const own = isOpen(estimate), open = own || (openAt >= 0 && openAt < planned.findIndex((entry) => entry.input === input)), late = () => (result.finish ? ` Finish ${open ? "at least" : "about"} ${md(result.finish)}, ${open ? "at least " : ""}${plural(daysBetween(due, result.finish), "day")} late.` : "");
-    const finishText = result.finish === null ? "" : ` · finish about ${md(result.finish)}`;
-    let line: string;
-    if (fits && open) {
-      const tight = state === "tight" ? ` Tight: ${slack === 0 ? "on the due date" : `at most ${plural(slack as number, "day")} before the due date`}.` : "";
-      line = `${result.finish === null ? "No date yet" : `At least ${md(result.finish)}`}${shareCount > 1 ? " with time shared" : ` at ${speed} speed`}${own ? ", open until it measures" : `: ${planned[openAt].name} comes first and is open until it measures`}.${tight}`;
-    } else if (fits) {
-      const tight = state === "tight" ? ` Tight: ${slack === 0 ? "on the due date" : `${plural(slack as number, "day")} before the due date`}.` : "";
-      line = `${shareCount > 1 ? "Fits with time shared" : `Fits, at ${speed} speed`}${finishText}.${tight}`;
-    } else if (given <= 1e-9) {
-      line = `Short: no time left for it at ${whole(you)} min a day.${late()}`;
-    } else {
-      line = `Short: ${whole(given)} min a day left for it${rows !== null && estimate.walk_minutes ? `, about ${rows} ${rowsWord(rows)}` : ""}.${late()}`;
-    }
+    // Rule 8b: a measured section still open makes its date a floor, and nothing "fits" that isn't known. The line gives no
+    // date: the details do, under "With time shared" (`finishFactWithShared`).
+    const own = isOpen(estimate), open = own || (openAt >= 0 && openAt < planned.findIndex((entry) => entry.input === input));
+    const how = shareCount > 1 ? " with time shared" : `, at ${speed} speed`;
+    const line = state === "tight" ? `Tight${how}.`
+      : fits && open ? `Not known yet if it fits: ${own ? "" : `${planned[openAt].name} comes first and is `}open until it measures.`
+        : fits ? `Fits${how}.`
+          : given <= 1e-9 ? `Short: no time left for it at ${whole(you)} min a day.`
+            : `Short: ${whole(given)} min a day left for it${rows !== null && estimate.walk_minutes ? `, about ${rows} ${rowsWord(rows)}` : ""}.`;
     return {
       ...base, state, needed: need, given, rows, bar: need > 0 ? Math.min(1, given / need) : 1, finish: result.finish, schedule: result.schedule, ...(open ? { at_least: true } : {}),
       minutes_text: `${whole(need)} min`, rows_text: rowsText(estimate.rows_needed_per_day), line,
@@ -444,7 +439,7 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
   if (counted.length > 0 && you > 0) {
     facts.push({
       key: "finish", label: "Finish", strong: `With time shared, at ${whole(you)} min a day`,
-      small: `Each date is when its work runs out if all your time goes in this order. This project's own date comes from its own sittings.${notReady.length > 0 ? ` ${listOf(notReady.map((entry) => entry.name))} ${notReady.length === 1 ? "doesn't" : "don't"} have ${MIN_SITTINGS_WITH_ROWS_FOR_FINISH} sittings with rows on ${MIN_DAYS_WITH_ROWS_FOR_FINISH} different days yet, so ${notReady.length === 1 ? "its" : "their"} speed is the plan's.` : ""}`,
+      small: `The date with time shared, in each project's details, is when its work runs out if all your time goes in this order. The date on its card comes from its own sittings.${notReady.length > 0 ? ` ${listOf(notReady.map((entry) => entry.name))} ${notReady.length === 1 ? "doesn't" : "don't"} have ${MIN_SITTINGS_WITH_ROWS_FOR_FINISH} sittings with rows on ${MIN_DAYS_WITH_ROWS_FOR_FINISH} different days yet, so ${notReady.length === 1 ? "its" : "their"} speed is the plan's.` : ""}`,
     });
   }
 
@@ -456,22 +451,26 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
 }
 
 /**
- * Pace fixes 5: the This project tab's Finish fact when the project shares time with another: its own date stays
- * ("About Fri, Dec 18 at this project's pace") and the shared date is added ("About Tue, Dec 22 with time shared").
- * Facts come back unchanged when the project isn't shared (alone, or no shared time read yet). `untilMeasures`
- * (084): the project has a measured section still open, so the shared date reads "At least" too (as it does after such a gift).
+ * The details' dates (pace fixes 5; slice 3 round 2): the project's own Finish says "at this project's pace" and the date
+ * with time shared is a line of its own under it, "With time shared", with how late or how tight it is. One project alone
+ * has only its own date, unless all your time (on a past due project too) gives another one: "With all your time".
+ * `untilMeasures` (084, rule 8b): a measured section is open, so the shared date and its lateness are "At least" too, as
+ * they are after such a gift (`at_least`).
  */
 export function finishFactWithShared(facts: EstimateFact[], shared: SharedTime | "failed" | null, projectId: string, untilMeasures = false): EstimateFact[] {
-  if (!shared || shared === "failed" || shared.counted < 2) return facts;
-  const line = shared.projects.find((project) => project.project_id === projectId);
+  if (!shared || shared === "failed") return facts;
+  const line = shared.projects.find((project) => project.project_id === projectId), alone = shared.counted < 2;
   if (!line || line.needed === null || line.state === "no_time") return facts;
   const wd = (date: string) => `${weekdayDate(date)}${date.slice(0, 4) === shared.today.slice(0, 4) ? "" : `, ${date.slice(0, 4)}`}`;
-  const withShared = line.finish === null ? (line.state === "short" ? "No date with time shared (it doesn't finish within the plan)." : "No date with time shared (too far out to work out).") : `${untilMeasures || line.at_least ? "At least" : "About"} ${wd(line.finish)} with time shared`
-    + `${line.state === "short" ? ` (${plural(daysBetween(line.due, line.finish), "day")} late)` : line.state === "tight" && line.finish === line.due ? " (the due date)" : ""}.`;
-  return facts.map((fact) => {
-    if (fact.key !== "finish") return fact;
-    // 084 (rule 8b): a measured section still open makes every finish date "at least".
-    const own = /^(About|At least) /.test(fact.strong) ? `${fact.strong} at this project's pace` : fact.strong;
-    return { ...fact, strong: own, small: `${fact.small} ${withShared}`.trim() };
+  const floor = untilMeasures || line.at_least, off = line.finish === null ? 0 : daysBetween(line.due, line.finish);
+  const strong = line.finish === null ? "No date" : `${floor ? "At least" : "About"} ${wd(line.finish)}`;
+  const small = line.finish === null ? (line.state === "short" ? "It doesn't finish within the plan." : "Too far out to work out.")
+    : off > 0 ? `${floor ? "At least " : ""}${plural(off, "day")} late.`
+      : line.state !== "tight" ? "" : off === 0 ? `On the due date${floor ? " at the earliest" : ""}.` : `${floor ? "At most " : ""}${plural(-off, "day")} before the due date.`;
+  return facts.flatMap((fact) => {
+    if (fact.key !== "finish") return [fact];
+    const own = /^(About|At least) /.test(fact.strong);
+    if (alone) return line.finish === null || fact.strong.endsWith(` ${wd(line.finish)}`) ? [fact] : [fact, { key: "shared" as const, label: "With all your time", strong, small }];
+    return [{ ...fact, strong: own ? `${fact.strong} at this project's pace` : fact.strong }, { key: "shared" as const, label: "With time shared", strong, small }];
   });
 }

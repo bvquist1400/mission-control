@@ -52,7 +52,7 @@ export function CraftPacePage(props: PacePageProps) {
     <section className="ck-pace" aria-label="Pace">
       <div className="ck-pace-in">
         <div className="pg-all craft-inside">
-          <div className="pg-head"><h1>Knitting pace</h1>{page && <p>{page.knit_text ?? `${minutesText(page.minutes_today)} today`}{page.target && ` · ${page.target.text} daily target`}</p>}</div>
+          <div className="pg-head"><h1>Knitting pace</h1>{page && <p>{minutesText(page.knit_today)} knit today{waited(page) && `, ${minutesText(page.minutes_today)} total including the wait`}{page.target && ` · ${page.target.text} daily target across gift goals`}</p>}</div>
           {pace.failed && <p className="pg-stale" role="status">{page ? "These numbers are from before your last change." : "Pace couldn't be read."} <button type="button" onClick={on.again}>Try again</button></p>}
           {page && pace.reply ? (
             <div aria-busy={pace.old || undefined}>
@@ -67,6 +67,8 @@ export function CraftPacePage(props: PacePageProps) {
   );
 }
 
+/** Some of today's time is the wait before the timer stopped. */
+const waited = (page: PacePageModel) => page.knit_today < page.minutes_today;
 /** "At least 7 h 07 min" may wrap after "At least", never inside the time. */
 const unbroken = (text: string) => (/\d/.test(text) ? text.replace(/^(At least )?(.*)$/, (_, floor = "", rest: string) => `${floor}${rest.replaceAll(" ", "\u00a0")}`) : text);
 
@@ -122,16 +124,21 @@ function Speeds({ page }: { page: PacePageModel }) {
   );
 }
 
+/** Today's time split by project, then, apart from it, what each gift's own goal still needs (one gift's time never fills another's goal). */
 function Today({ page }: { page: PacePageModel }) {
-  const { shares, scale, left } = page.today;
+  const { shares, left } = page.today;
   return (
     <section className="pg-box" aria-labelledby="pg-today">
       <h2 id="pg-today">Today&apos;s knitting</h2>
-      <p className="pg-total"><strong>{unbroken(minutesText(page.minutes_today))}</strong> {page.target && `${page.target.text} daily target`}</p>
-      <span className="pg-bar pg-split" aria-hidden="true">{shares.map((share) => <i key={share.project_id} data-tone={share.tone} style={{ width: `${(share.minutes / scale) * 100}%` }} />)}</span>
-      {page.knit_text && <p>{page.knit_text}: the rest is the wait before the timer stopped.</p>}
-      {shares.length ? <ul className="pg-shares">{shares.map((share) => <li key={share.project_id}><i data-tone={share.tone} aria-hidden="true" />{share.name}<span>{minutesText(share.minutes)}</span></li>)}</ul> : page.minutes_today === 0 && <p>Nothing saved yet today.</p>}
-      {left && <p>{left}</p>}
+      <p className="pg-total"><strong>{unbroken(minutesText(page.knit_today))}</strong> knit</p>
+      {waited(page) && <p>{unbroken(minutesText(page.minutes_today))} total including the wait</p>}
+      {shares.length > 0 && <>
+        <h3 id="pg-by">Time by project</h3>
+        <span className="pg-bar" aria-hidden="true">{shares.map((share) => <i key={share.project_id} data-tone={share.tone} style={{ flex: `${share.minutes} 0 0` }} />)}</span>
+        <ul className="pg-shares" aria-labelledby="pg-by">{shares.map((share) => <li key={share.project_id}><i data-tone={share.tone} aria-hidden="true" />{share.name}<span>{minutesText(share.minutes)}</span></li>)}</ul>
+      </>}
+      {page.minutes_today === 0 && <p>Nothing saved yet today.</p>}
+      {left && <p className="pg-goals"><strong>{left}</strong>{page.target && <small>Daily target: {page.target.text}</small>}</p>}
     </section>
   );
 }
