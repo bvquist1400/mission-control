@@ -40,7 +40,7 @@ const R = {
   checklist: await route("tasks/[id]/checklist"), setup: await route("craft/setup/[projectId]"), view: await route("craft/[projectId]"),
   pace: await route("craft/pace"), session: await route("work-sessions/[id]"),
 };
-for (const name of ["row", "section", "convert", "reached", "match", "quiet-timer", "timer", "sittings", "frog", "part", "break", "row-gauge"]) R[name] = await route(`craft/[projectId]/${name}`);
+for (const name of ["row", "section", "convert", "reached", "match", "quiet-timer", "timer", "sittings", "frog", "part", "break", "row-gauge", "reset", "add-back"]) R[name] = await route(`craft/[projectId]/${name}`);
 
 // ── People ───────────────────────────────────────────────────────────────────
 const admin = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: limitedFetch } });
@@ -273,6 +273,17 @@ export const undoReached = (p, changeId) => post(p, "reached", { action: "undo",
 /** The blanket as Brent's carries it: band checks on the bands and quarter rows on the piece. No screen or route sets these. */
 export function likeTheLiveBlanket(p, bandNames) {
   const names = bandNames.map((n) => `'${n}'`).join(",");
-  psql(`UPDATE craft_segments SET close_check = true WHERE name IN (${names}) AND part_id IN (SELECT id FROM craft_parts WHERE project_id = '${p.id}');
+  // Set exactly: Set up now asks after every section with a count step, and the live blanket has the question on its bands.
+  psql(`UPDATE craft_segments SET close_check = (name IN (${names})) WHERE part_id IN (SELECT id FROM craft_parts WHERE project_id = '${p.id}');
 UPDATE craft_parts SET quarters = true WHERE project_id = '${p.id}';`);
+}
+
+// ── Remove, Reset and the count question ─────────────────────────────────────
+export const remove = (p) => call(R.view.DELETE, p.who, "DELETE", `/api/craft/${p.id}`, { projectId: p.id });
+export const resetPreview = (p) => call(R.reset.GET, p.who, "GET", `/api/craft/${p.id}/reset`, { projectId: p.id });
+export const resetCommit = (p, preview) => call(R.reset.POST, p.who, "POST", `/api/craft/${p.id}/reset`, { projectId: p.id }, { fingerprint: preview.fingerprint, names: preview.plan.parts.map((part) => part.name) });
+/** The count step of a section's task, ticked (what Confirm on “Count is 195?” leaves behind). */
+export function tickBandCheck(p, name) {
+  psql(`SET session_replication_role = replica; UPDATE task_checklist_items i SET is_done = true, completed_at = now() FROM craft_segments s, craft_parts c
+    WHERE s.name = '${name}' AND s.part_id = c.id AND c.project_id = '${p.id}' AND i.task_id = s.task_id AND i.craft_part_id IS NULL AND lower(btrim(i.text)) LIKE 'count%';`);
 }

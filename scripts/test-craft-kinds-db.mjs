@@ -194,14 +194,13 @@ await test("Scarf · the forecast counts the 75 rows, not 74: about 5 more rows 
   assert.equal(estimate.rows_left, 13);
   assert.deepEqual(estimate.until_measures, ["Seed stitch: about 5 more rows, until it measures"]);
 });
-await finding("F1", "P2", "Scarf · after Mark reached the pattern pane and Undo last change count repeats, not rows", /\+ '75 \/ 75' \| - '37 \/ 37'/, async () => {
+await test("F1 · Scarf · after Mark reached the pattern pane and Undo last change say 37 repeats and 1 row", async () => {
   const p = await scarf();
   await sizes(p, 8, 75);
   await reachedOk(p);
   const v = await A.load(p);
-  const pane = wordsOf(rightPane(screenHtml(v))).match(/(\d+) repeats? (?:and 1 row )?worked/)?.[1];
-  const undo = v.last_change.text.match(/reached at (\d+) repeats?/)?.[1];
-  assert.equal(`${pane} / ${undo}`, "37 / 37");
+  assert.match(wordsOf(rightPane(screenHtml(v))), /37 repeats and 1 row worked/);
+  assert.equal(v.last_change.text, "Seed stitch reached at 37 repeats and 1 row");
 });
 await finding("F2", "P2", "Scarf · a knitter alone can make the 2-row seed stitch repeat (Convert from the ⋯ menu)", /\+ 'K1, p1 to end \/ P1, k1 to end \/ P1, k1 to end'/, async () => {
   const p = await made(K.scarf());
@@ -269,7 +268,7 @@ await test("Sweater · the sleeve table of rule 1b (0, 27, 31, 32, 48, 54, 70, 7
   reads(await sizes(p, 72), 72, "Shaping done · 10 of 10", "40 stitches");
   v = await sizes(p, 75);
   reads(v, 75, "Shaping done · 10 of 10", "40 stitches");
-  assert.equal(onCounter(v).cue.title, "Measure 18 in");
+  assert.equal(onCounter(v).cue.title, "Measure 18 in long");
   assert.match(onCounter(v).cue.text, /about 16 in so far/);
   assert.equal(onCounter(v).cue.button, "Mark reached");
 });
@@ -308,10 +307,16 @@ const oneSleeveReached = async () => {
   await reachedOk(p);
   return p;
 };
-await finding("F3", "P2", "Sweater · after the first sleeve, Match is offered for the second (rule 7: “Sweater sleeves work the same way”)", /\+ 'no offer' \| - 'Right sleeve'/, async () => {
+await test("F3 · Sweater · after the first sleeve, Match is offered on the second sleeve's own section; Match and Undo match work from there", async () => {
   const p = await oneSleeveReached();
-  const v = await A.pickPart(p, "Right sleeve");
-  assert.equal(v.match_offer?.targets[0]?.part_name ?? "no offer", "Right sleeve");
+  let v = await A.pickPart(p, "Right sleeve");
+  assert.deepEqual(v.match_offer?.targets.map((t) => t.part_name), ["Right sleeve"]);
+  assert.deepEqual([onCounter(v).cue.button, onCounter(v).cue.also], ["Mark reached", "Match Left sleeve"]);
+  await A.posted(p, "match", { action: "match", segment_id: v.match_offer.targets[0].segment_id, match_segment_id: v.match_offer.segment_id });
+  v = await A.load(p);
+  assert.deepEqual([onCounter(v).cue.button, onCounter(v).cue.also, onCounter(v).number], ["Mark reached", "Undo match", "0"]);
+  await A.posted(p, "match", { action: "unmatch", segment_id: v.match_offer.matched[0].segment_id });
+  assert.equal(onCounter(await A.load(p)).cue.also, "Match Left sleeve", "offered again");
 });
 await test("Sweater · the match route accepts the two sleeves and the second shows the guide (so F3 is app only)", async () => {
   const p = await oneSleeveReached();
@@ -344,7 +349,7 @@ await test("Crochet blanket · the break time is 60 minutes, and longer once a r
   const minutes = await A.breakNow(p);
   assert.ok(minutes >= 75, `${minutes} minutes`);
 });
-await finding("F8", "P3", "Crochet blanket · three times a 25-minute row is 75 minutes, not 76", /76 !== 75/, async () => {
+await test("F8 · Crochet blanket · three times a 25-minute row is 75 minutes, not 76", async () => {
   assert.equal(await A.breakNow(await slowRow()), 75);
 });
 await test("Crochet blanket · speed by stitch: a 195-stitch row in 20 minutes is 6.15 seconds a stitch", async () => {
@@ -354,7 +359,8 @@ await test("Crochet blanket · speed by stitch: a 195-stitch row in 20 minutes i
   const speeds = (await A.pace(p)).speeds;
   assert.deepEqual(speeds.map((s) => [s.unit, s.seconds_per_unit.toFixed(2)]), [["stitch", "6.15"]]);
 });
-await finding("F4", "P2", "Crochet blanket · the break time does not grow from the wait before the timer stopped", /not a slow row \| 19\d !== 60/, async () => {
+/** One row in 5 minutes, then left running: the timer ends the sitting 60 minutes after that tap. */
+async function cutSitting() {
   const p = await made(K.crochet());
   const v = await sizes(p, 1);
   await A.quiet(p, "start", { part_id: v.active_part.id });
@@ -363,33 +369,82 @@ await finding("F4", "P2", "Crochet blanket · the break time does not grow from 
   A.left(p, 70);
   await A.quiet(p, "settle", { part_id: v.active_part.id });
   assert.equal(A.sittingsOf(p)[0].ended_by, "break", "the timer cut the sitting");
-  assert.equal(await A.breakNow(p), 60, "one row in 5 minutes is not a slow row");
+  return p;
+}
+await test("F4 · Crochet blanket · the break time does not grow from the wait before the timer stopped", async () => {
+  assert.equal(await A.breakNow(await cutSitting()), 60, "one row in 5 minutes is not a slow row");
+});
+await test("F4 · Crochet blanket · after Add back the whole sitting counts towards the usual row", async () => {
+  const p = await cutSitting();
+  const cut = A.sittingsOf(p)[0];
+  await A.posted(p, "add-back", { action: "add", session_id: cut.id });
+  const all = A.sittingsOf(p)[0].minutes;
+  assert.equal(all, cut.minutes + cut.cut, "Add back returns the cut minutes");
+  assert.equal(await A.breakNow(p), 3 * all);
 });
 /** A half of the row on the needles, logged the way Log sitting… does it. */
 const logHalf = (p, view) => A.post(p, "sittings", { part_id: view.active_part.id, use_timer: false, from_row: view.active_part.current_row - 1, to_row: view.active_part.current_row - 1,
   to_quarter: 2, expected_row: view.active_part.current_row, minutes: 12, idempotency_key: A.Actions.newIdempotencyKey(), in_progress: true });
-/** The made-up blanket's waffle band just finished, with a half row then logged on the next one. */
+/** The made-up blanket's waffle band just finished (the foundation's count confirmed), with a half row then logged on the next one. */
 async function bandEnd(p) {
-  let v = await sizes(p, 1, 5);
+  await sizes(p, 1);
+  assert.equal(onCounter(await A.load(p)).cue.text, "Count is 195? Confirm to close it.", "the foundation asks too: its checklist has a count step");
+  A.tickBandCheck(p, "Foundation");
+  let v = await sizes(p, 5);
   v = await A.next(p, v);
   const cue = onCounter(v).cue;
   const half = await logHalf(p, v);
   return { cue, half: half.status, v: await A.load(p) };
 }
-await finding("F5", "P3", "Crochet blanket · a new one has “½ of this row done” and “Count is 195?”", /\+ '[^|]*half a row: 400' \| - 'Waffle is finished \/ half a row: 201'/, async () => {
+await test("F5 · Crochet blanket · a new one has “½ of this row done” and “Count is 195?”", async () => {
   const p = await made(K.crochet());
-  const { cue, half } = await bandEnd(p);
-  assert.equal(`${cue.title} / half a row: ${half}`, "Waffle is finished / half a row: 201");
+  const { cue, half, v } = await bandEnd(p);
+  assert.deepEqual([cue.title, cue.text, half], ["Waffle is finished", "Count is 195? Confirm to close it.", 201]);
+  assert.match(onCounter(v).of, /½ of this row done/);
 });
-await test("Crochet blanket · with the two flags set through the person's own session, both work (so F5 is app only)", async () => {
-  const p = await made(K.crochet());
+await test("F5 · Knitting is as before: no half row, no count question", async () => {
+  const p = await made(K.hat());
   const v = await A.load(p);
-  assert.equal((await p.who.client.from("craft_parts").update({ quarters: true }).eq("id", v.active_part.id)).error, null);
-  const waffle = (await A.segments(p)).find((s) => s.name === "Waffle");
-  assert.equal((await p.who.client.from("craft_segments").update({ close_check: true }).eq("id", waffle.id)).error, null);
-  const end = await bandEnd(p);
-  assert.deepEqual([end.cue.title, end.cue.text, end.half], ["Waffle is finished", "Count is 195? Confirm to close it.", 201]);
-  assert.match(onCounter(end.v).of, /½ of this row done/);
+  assert.equal(v.active_part.quarters, false);
+  assert.ok((await A.segments(p)).every((s) => !s.close_check));
+});
+const resetReply = async (p) => {
+  const preview = await A.resetPreview(p);
+  return { preview, commit: preview.body.fingerprint ? await A.resetCommit(p, preview.body) : null };
+};
+await test("F5 · a new crochet project can still be removed: the two switches the app set don't count as your work", async () => {
+  const p = await made(K.crochet());
+  assert.deepEqual((await A.load(p)).remove_blockers, []);
+  const reply = await A.remove(p);
+  assert.equal(reply.status, 200, JSON.stringify(reply.body).slice(0, 300));
+});
+await test("F5 · a new crochet project can still be reset, and keeps its half row and count question after", async () => {
+  const p = await made(K.crochet());
+  const { preview, commit } = await resetReply(p);
+  assert.deepEqual(preview.body.blockers ?? [], [], JSON.stringify(preview.body).slice(0, 300));
+  assert.equal(commit.status, 200, JSON.stringify(commit.body).slice(0, 300));
+  const { half, cue } = await bandEnd(p);
+  assert.deepEqual([cue.text, half], ["Count is 195? Confirm to close it.", 201]);
+});
+await test("F5 · once a half row or a confirmed count is in it, Remove stays refused, as for the live blanket", async () => {
+  const half = await made(K.crochet());
+  await sizes(half, 1);
+  assert.equal((await logHalf(half, await A.load(half))).status, 201);
+  assert.match((await A.remove(half)).body.error ?? "removed", /quarter rows/);
+  const checked = await made(K.crochet());
+  await A.next(checked, await sizes(checked, 1, 5));
+  A.tickBandCheck(checked, "Waffle");
+  const reply = await A.remove(checked);
+  assert.match(reply.body.error ?? `removed (${reply.status})`, /count checks/);
+});
+
+await test("Words · Pace says rows or rounds by the section a sock is in", async () => {
+  const p = await socks();
+  assert.equal((await A.pace(p)).row_word, "round", "the cuff");
+  let v = await A.load(p);
+  for (let n = 0; n < 10; n++) v = await A.next(p, v);
+  assert.equal(onCounter(v).section, "Heel flap", JSON.stringify(onCounter(v)).slice(0, 200));
+  assert.equal((await A.pace(p)).row_word, "row", "the heel flap is worked flat");
 });
 
 // ── Plain hat ────────────────────────────────────────────────────────────────
@@ -407,7 +462,7 @@ await test("Plain hat · the needle change is said on the round before it", asyn
   const c = onCounter(await sizes(p, 7));
   assert.deepEqual([c.number, c.of, c.cue.title, c.cue.text], ["8", "of 8 rounds", "Next · Body", "Switch to 4 mm needles."]);
 });
-await finding("F6", "P3", "Plain hat · no pane says anything about measuring", /\+ '[^|]*With it, a measured section also says about how long it is so far\.'/, async () => {
+await test("F6 · Plain hat · no pane says anything about measuring", async () => {
   const p = await made(K.hat());
   const words = wordsOf(screenHtml(await sizes(p, 8, 11)));
   assert.equal(words.match(/[^.]*(?:measur|mark reached|ruler)[^.]*\./i)?.[0].trim() ?? "nothing", "nothing");
@@ -449,17 +504,25 @@ await test("Mittens copy · Mark reached on the hand moves to the top decreases;
   c = onCounter(await A.load(p));
   assert.deepEqual([c.section, c.eyebrow, c.number], ["Mitten 1 · Hand: rnds 18–45 (to 4 in)", "Repeats completed", "3"]);
 });
-await finding("F7", "P2", "Mittens copy · Match is offered for mitten 2's hand", /\+ 'no offer' \| - 'Mitten 2'/, async () => {
+await test("F7 · Mittens copy · Match is offered for mitten 2's hand, on mitten 1's and again on mitten 2's own", async () => {
   const { p } = await handReached();
-  const v = await A.load(p);
-  assert.equal(v.match_offer?.targets[0]?.part_name ?? "no offer", "Mitten 2");
+  let v = await A.load(p);
+  assert.deepEqual(v.match_offer?.targets.map((t) => t.part_name), ["Mitten 2"]);
+  v = await A.pickPart(p, "Mitten 2");
+  await sizes(p, 31, 8);
+  v = await A.load(p);
+  assert.equal(onCounter(v).cue?.also ?? "nothing", "nothing", "not while the thumb gap is on the needles");
+  await sizes(p, 17);
+  assert.equal(onCounter(await A.load(p)).cue.also, "Match Mitten 1");
 });
-await finding("F7", "P2", "Mittens copy · the match route takes the two hands, whose titles differ only by the mitten's name", /\+ 'refused not_matching' \| - 'ok'/, async () => {
+await test("F7 · Mittens copy · the match route takes the two hands, whose titles differ only by the mitten's name", async () => {
   const { p } = await handReached();
   const [one, two] = (await A.segments(p)).filter((s) => s.kind === "measured");
   const reply = await A.post(p, "match", { action: "match", segment_id: two.id, match_segment_id: one.id });
-  const r = reply.body.result;
-  assert.equal(r?.status === "ok" ? "ok" : `${r?.status} ${r?.reason ?? reply.body.reason}`, "ok");
+  assert.equal(reply.body.result?.status, "ok", JSON.stringify(reply.body).slice(0, 300));
+  const v = await A.pickPart(p, "Mitten 2");
+  await sizes(p, 31, 1);
+  assert.match(wordsOf(screenHtml(await A.load(p))), /Mitten 1 reached at 3\b/);
 });
 
 // ── Test copy: Christmas Tree Blanket ────────────────────────────────────────
