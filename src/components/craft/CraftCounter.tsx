@@ -58,7 +58,7 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
       <div className="ck-top">
         <div className="ck-name">
           <button type="button" className="ck-project" onClick={on.projects} aria-label={`${view.project.name}: your projects`}>{view.project.name}<Icon name="down" /></button>
-          {part && <div className="ck-section"><button type="button" onClick={on.parts} aria-label={`${part.name}: parts`}>{part.name}</button>{section && section !== part.name && <><Icon name="right" /><b>{section}</b></>}</div>}
+          {part && <div className="ck-section"><button type="button" onClick={on.parts} aria-label={`${part.name}: pieces`}>{part.name}</button>{section && section !== part.name && <><Icon name="right" /><b>{section}</b></>}</div>}
         </div>
         <div className="ck-time"><div className="ck-timer">
           <button type="button" className="ck-clock" onClick={on.timer} disabled={!part || busy === "timer"} aria-busy={busy === "timer" || undefined} aria-label={running ? "Pause timer" : "Start timer"} title={running ? "Pause timer" : "Start timer"}>
@@ -91,7 +91,8 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
         </button>}</div>}
         <div className="ck-cue" data-kind={cue.kind} role="group" aria-label={cue.kind === "measure" ? "Measuring step" : "What's next"}>
           {cue.icon && <Icon name={cue.icon} />}
-          <p><b>{cue.title}</b>{cue.text && <span>{cue.text}</span>}</p>
+          <p><b>{cue.title}</b>{cue.text && <span>{cue.text}</span>}
+            {cue.also && <button type="button" className="ck-cue-also" onClick={() => on.cue(cue.also!.does)} disabled={locked}>{cue.also.label}</button>}</p>
           {cue.action && <button type="button" className="ck-outline" onClick={() => on.cue(cue.action!.does)} disabled={locked} aria-busy={busy === "cue" || undefined}>{(cue.action.does === "reached" || cue.action.does === "reach") && <Icon name="check" />}{cue.action.label}</button>}
         </div>
         <div className="ck-actions">

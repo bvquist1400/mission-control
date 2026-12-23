@@ -269,7 +269,7 @@ await test("S2B 9 the big button has one line: no 'round 20 → 21' under it, an
 await test("S2B 10 the ⋯ menu in the brief's order, then slice 1's lines, Reset and Remove", () => {
   const view = buildCraftView(project([mitten1(HAND(20)), mitten2()]));
   const lines = menuLines(render({ ...view, conversions_open: 1, can_remove: true, ravelry: { available: true, connected: true, links: [], yarns: [] } }));
-  assert.deepEqual(lines, ["Fix count…", "Ripped back…", "Undo last change…", "Undo rounds…", "Adjust time…", "Timer break time…", "Add a note…", "Yarn & tools", "Ravelry…", "Keep screen awake", "Projects", "Parts…", "Open project page",
+  assert.deepEqual(lines, ["Fix count…", "Ripped back…", "Undo last change…", "Undo rounds…", "Adjust time…", "Timer break time…", "Add a note…", "Yarn & tools", "Ravelry…", "Keep screen awake", "Projects", "Pieces…", "Open project page",
     "Convert this project…", "Switch back to listed rounds…", "Check round labels…", "Reset craft screen…", "Remove from craft screen"]);
   assert.equal(menuLines(render(view)).includes("Ravelry…"), false, "no Ravelry line without Ravelry");
 });
@@ -384,7 +384,7 @@ await test("S2B 18 Undo last change… for the others: Mark reached, a Next that
   const m = at(change(2, "match", { part_id: "m2", segment_id: "m2-Hand", details: { match_segment_id: "m1-Hand", match_part_id: "m1" } }));
   assert.deepEqual([m.text, m.undo], ["Mitten 2 · Hand uses Mitten 1's count as a guide", { via: "match", segment_id: "m2-Hand" }]);
   assert.equal(at(change(2, "match", { part_id: "m2", segment_id: "m2-Hand", details: { match_segment_id: "m1-Hand" } }), [mitten1(HAND(20, { reached: true })), mitten2()]), null, "already unmatched");
-  assert.deepEqual([at(change(3, "switch_back")).undo.via, at(change(4, "raise", { details: { added: [41, 42] } })).text, at(change(5, "add_back", { details: { cut_minutes: 220 } })).text], ["switch-back", "2 rounds added to Mitten 1", "3 h 40 min added back to a sitting"]);
+  assert.deepEqual([at(change(3, "switch_back")).undo.via, at(change(4, "raise", { details: { added: [41, 42] } })).text, at(change(5, "add_back", { details: { cut_minutes: 220 } })).text], ["switch-back", "2 rounds added to Mitten 1", "3 h 40 min added back to a session"]);
   const hatView = hat(0); hatView.items.find((item) => item.id === "h-Body:1").is_done = false;
   hatView.recent_changes = [change(6, "next", { part_id: "h", segment_id: "h-Ribbed brim", section_name: "Ribbed brim", ticked_ids: ["h-Ribbed brim:8"], details: { reply: { previous_position: place("s:h-Ribbed brim", 7, "fixed", { part_id: "h" }), position: place("s:h-Body", 0, "fixed", { part_id: "h" }) } } })];
   const crossed = buildCraftView(hatView).last_change;
@@ -462,7 +462,7 @@ const secs = (view) => [...panel(view, "pattern").matchAll(/<details class="ck-s
   text: [...m[3].matchAll(/<p>([\s\S]*?)<\/p>/g)].map((p) => words(p[1])).slice(0, m[3].includes("craft-next") ? 0 : undefined), small: [...m[3].matchAll(/<small>([\s\S]*?)<\/small>/g)].map((p) => words(p[1])), body: m[3] }));
 const send = async () => ({ ok: true, status: 200, body: null, error: null });
 
-await test("S2C 1 the right pane is three tabs, all mounted, Pattern first, with the phone's × ; Bands, 'Coming up' and the Parts list are gone from it and Parts keeps 'Work on this part' and 'Change total…'", () => {
+await test("S2C 1 the right pane is three tabs, all mounted, Pattern first, with the phone's × ; Bands, 'Coming up' and the Parts list are gone from it and Parts keeps 'Work on this piece' and 'Change total…'", () => {
   const view = buildCraftView(project([mitten1(HAND(20)), mitten2()])), pane = rightPane(render(view));
   const nav = pane.match(/<nav class="ck-tabs"[\s\S]*?<\/nav>/)?.[0] ?? assert.fail("no tabs");
   assert.deepEqual([...nav.matchAll(/aria-pressed="(true|false)">([\s\S]*?)<\/button>/g)].map((m) => [words(m[2]), m[1]]), [["Pattern", "true"], ["Notes", "false"], ["Yarn & tools", "false"]]);
@@ -470,9 +470,9 @@ await test("S2C 1 the right pane is three tabs, all mounted, Pattern first, with
   assert.deepEqual([...pane.matchAll(/<div class="ck-panel" data-tab="(\w+)"( hidden="")?>/g)].map((m) => [m[1], Boolean(m[2])]), [["pattern", false], ["notes", true], ["gear", true]]);
   assert.doesNotMatch(pane, /<h2>(Bands|Parts|Next rows)<\/h2>|Coming up|craft-strip/);
   const parts = html(Sheets.PartsSheet, { open: true, onClose() {}, view, send, onChangeTotal() {} });
-  assert.match(parts, /aria-label="Work on this part: Mitten 2"/);
+  assert.match(parts, /aria-label="Work on this piece: Mitten 2"/);
   assert.match(parts, /aria-label="Change total: Mitten 1"/);
-  assert.match(src("src/components/craft/CraftScreen.tsx"), /label: "Parts…"/);
+  assert.match(src("src/components/craft/CraftScreen.tsx"), /label: "Pieces…"/);
 });
 
 await test("S2C 2 Pattern (counter.png): 'Mitten 1', 'Section 2 of 3', done ✓ / now ● / later ○ with only the current one open; the measured section says to go by length, with the estimate and, only with a row gauge, about how long it is", () => {
@@ -510,7 +510,7 @@ await test("S2C 4 a listed section holds its next rows with their section number
   assert.match(panel(buildCraftView(done), "pattern"), /<small>Finished<\/small>/);
   assert.ok(secs(buildCraftView(done)).every((x) => x.state === "done"));
   const all = structuredClone(done); all.craft_project.active_part_id = null;
-  assert.match(words(panel(buildCraftView(all), "pattern")), /Ember hat All parts finished\. Ember hat$/);
+  assert.match(words(panel(buildCraftView(all), "pattern")), /Ember hat All pieces finished\. Ember hat$/);
   const steps = hat(2); steps.plain_items = [{ id: "s1", task_id: "h-Ribbed brim", text: "Join the second skein", is_done: false, sort_order: 3 }];
   const pane = panel(buildCraftView(steps), "pattern");
   assert.ok(pane.indexOf("craft-earlier") > 0 && pane.indexOf("craft-earlier") < pane.indexOf("ck-secs"), "earlier steps before the sections");
@@ -650,16 +650,16 @@ await test("S2N 1 Not yet sends nothing and leaves the count and the step; 'Coun
   assert.deepEqual(await press("yes", { ok: false, error: "Offline" }), ["Offline", [["check", ["step-1"]]]], "the sheet stays open with the reason");
   // With nothing sent, the same view stands: round 18, the step still the cue.
   const c = read(cuff());
-  assert.deepEqual([c.number, c.cue.kind, c.cue.text, c.cue.button], ["18", "check", CUFF_STEP, "Done"]);
+  assert.deepEqual([c.number, c.cue.kind, c.cue.text, c.cue.button], ["18", "check", "Cuff 2.5 in from cast-on? Then switch to US 7", "Done"]);
 });
 
 await test("S2N 2 the words on Brent's cuff: keep going with k1, p1 rib, the extra rounds aren't counted, and 'Count round 18 anyway' set apart from Yes and Not yet", () => {
   const out = sheet(cuff()), t = words(out);
-  assert.match(t, /Yes ticks the step, then round 18\. Not yet counts nothing\. Keep going with k1, p1 rib until it's done; the extra rounds aren't counted\./);
+  assert.match(t, /Yes marks the step done, then round 18\. Not yet counts nothing\. Keep going with k1, p1 rib until it's done; the extra rounds aren't counted\./);
   assert.match(out, />Not yet<\/button><button type="submit"[^>]*>Yes, done<\/button><\/div><div class="craft-anyway"><button type="button"[^>]*>Count round 18 anyway<\/button><small>The step moves to your earlier steps\.<\/small>/);
   assert.doesNotMatch(t, /Not yet ticks/);
   const two = words(sheet(cuff({ steps: [CUFF_STEP, "Check: rib 2 in wide"] })));
-  assert.match(two, /Done them\? Yes ticks the steps, then round 18\. Not yet counts nothing\. Keep going with k1, p1 rib until they're done; the extra rounds aren't counted\./);
+  assert.match(two, /Done them\? Yes marks the steps done, then round 18\. Not yet counts nothing\. Keep going with k1, p1 rib until they're done; the extra rounds aren't counted\./);
   assert.match(two, /The steps move to your earlier steps\./);
 });
 
@@ -669,7 +669,7 @@ await test("S2N 3 the general line when no stitch plainly carries on: no earlier
   const first = hat(0); first.plain_items = [{ id: "s", task_id: "h-Body", text: "Check: brim 2 in from cast-on?", is_done: false, sort_order: 0.5 }];
   const brim = words(sheet(first));
   assert.match(brim, GENERAL("round"));
-  assert.match(brim, /Yes ticks the step, then round 1\..*Count round 1 anyway/, "the Body's round 1, not the piece's round 9");
+  assert.match(brim, /Yes marks the step done, then round 1\..*Count round 1 anyway/, "the Body's round 1, not the piece's round 9");
   // Flat: right and wrong side take turns.
   const flat = (rib) => words(sheet(cuff({ rib, word: "row", name: "Scarf", after: ["knit"], steps: ["Check: 4 in from cast-on?"] })));
   const turns = flat(range(6, (n) => (n % 2 ? "knit" : "purl")));
@@ -898,22 +898,22 @@ await test("S2T 2 Your projects: Finished is one closed row under the list, with
 });
 
 const M = await import("../src/lib/craft/measured.ts");
-await test("S2T 3 Mark reached refused for a round in a saved sitting: the brief's words for one counted round; several, a gap, none counted, one left partway, rows, and a piece that moved each say what is true", () => {
+await test("S2T 3 Mark reached refused for a round in a saved session: the brief's words for one counted round; several, a gap, none counted, one left partway, rows, and a piece that moved each say what is true", () => {
   const says = ({ current = 21, held = [[21, "linked"]], n = (row) => row, word = "round", from = 1, part = "p", message } = {}) => {
     const last = Math.max(current, ...held.map(([row]) => row));
     const row_states = Array.from({ length: last }, (_, i) => i + 1).map((row) => ({ row, done: row < current, linked: held.some(([r, how]) => r === row && how === "linked"), in_progress: held.some(([r, how]) => r === row && how === "partway") }));
     return M.inSittingText({ active_part: { id: "p", current_row: current }, row_numbers: Object.fromEntries(row_states.map((s) => [s.row, { n: n(s.row) }])), row_states, segments: [{ id: "s", from_row: from, to_row: 100 }] }, { part_id: part, segment_id: "s", message }, word);
   };
-  assert.equal(says(), "Not marked: round 21 was counted in a saved sitting, then taken off. If you knitted it, tap Next, then Mark reached. If not: Ripped back in the ⋯ menu, Rip back, tap + once, then Mark reached. Nothing was changed.");
+  assert.equal(says(), "Not marked: round 21 was counted in a saved session, then taken off. If you knitted it, tap Next, then Mark reached. If not: Ripped back in the ⋯ menu, Rip back, tap + once, then Mark reached. Nothing was changed.");
   assert.match(says({ current: 48, held: [[48, "linked"]], from: 28, n: (row) => row - 27 }), /^Not marked: round 21 was counted/, "the section's own number");
   assert.match(says({ word: "row" }), /^Not marked: row 21 was counted/);
-  assert.equal(says({ held: [[21, "linked"], [22, "linked"]] }), "Not marked: rounds 21–22 were counted in a saved sitting, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. If not: tap + once, then Ripped back in the ⋯ menu from round 21, Rip back, then Mark reached. Nothing was changed.");
+  assert.equal(says({ held: [[21, "linked"], [22, "linked"]] }), "Not marked: rounds 21–22 were counted in a saved session, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. If not: tap + once, then Ripped back in the ⋯ menu from round 21, Rip back, then Mark reached. Nothing was changed.");
   assert.match(says({ current: 19, held: [[21, "linked"]] }), /^Not marked: round 21 was counted .* tap Next 3 times, .* If not: tap \+ 2 times, then Ripped back in the ⋯ menu from round 19, Rip back/);
-  assert.equal(says({ current: 1, held: [[1, "linked"]] }), "Not marked: round 1 was counted in a saved sitting, then taken off. If you knitted it, tap Next, then Mark reached. Nothing was changed.", "none counted: Ripped back would take a round of the section before");
-  assert.equal(says({ held: [[21, "partway"]] }), "Not marked: round 21 isn't finished but is in a saved sitting. When you've knitted it, tap Next, then Mark reached. Nothing was changed.", "never counted, so it doesn't say so");
-  assert.match(says({ held: [[21, "partway"], [22, "linked"]] }), /^Not marked: rounds 21–22 aren't finished but are in a saved sitting\. When you've knitted them, tap Next 2 times/);
-  assert.equal(says({ part: "other", message: "Not marked: Hand Round 21 isn't ticked but is in a saved sitting. Use Fix count" }), "Not marked: round 21 isn't ticked but is in a saved sitting. Tap Next until it is counted, then Mark reached. Nothing was changed.");
-  assert.match(says({ part: "other" }), /^Not marked: a round isn't ticked/);
+  assert.equal(says({ current: 1, held: [[1, "linked"]] }), "Not marked: round 1 was counted in a saved session, then taken off. If you knitted it, tap Next, then Mark reached. Nothing was changed.", "none counted: Ripped back would take a round of the section before");
+  assert.equal(says({ held: [[21, "partway"]] }), "Not marked: round 21 isn't finished but is in a saved session. When you've knitted it, tap Next, then Mark reached. Nothing was changed.", "never counted, so it doesn't say so");
+  assert.match(says({ held: [[21, "partway"], [22, "linked"]] }), /^Not marked: rounds 21–22 aren't finished but are in a saved session\. When you've knitted them, tap Next 2 times/);
+  assert.equal(says({ part: "other", message: "Not marked: Hand Round 21 isn't ticked but is in a saved session. Use Fix count" }), "Not marked: round 21 isn't done but is in a saved session. Tap Next until it is counted, then Mark reached. Nothing was changed.");
+  assert.match(says({ part: "other" }), /^Not marked: a round isn't done/);
   for (const reason of ["already_reached", "not_measured", "check_changed", "knitted_since"]) assert.doesNotMatch(M.counterRefusalText({ reason }, "round", "reached"), /Ripped back/);
 });
 
@@ -923,11 +923,11 @@ await test("S2U 1 the refusal's 'If not' only where Ripped back gets there: not 
     const row_states = Array.from({ length: Math.max(...Object.keys(flags).map(Number)) }, (_, i) => ({ row: i + 1, done: i + 1 < current, linked: false, in_progress: false, ...flags[i + 1] }));
     return M.inSittingText({ active_part: { id: "p", current_row: current }, row_numbers: Object.fromEntries(row_states.map((s) => [s.row, { n: s.row }])), row_states, segments: [{ id: "s", from_row: 1, to_row: 200 }] }, { part_id: "p", segment_id: "s" }, "round");
   };
-  const counted = "Not marked: round 21 was counted in a saved sitting, then taken off. If you knitted it, tap Next, then Mark reached. Nothing was changed.";
+  const counted = "Not marked: round 21 was counted in a saved session, then taken off. If you knitted it, tap Next, then Mark reached. Nothing was changed.";
   assert.equal(says({ 21: { linked: true, in_progress: true } }), counted);
   assert.equal(says({ 21: { linked: true, kept_partway: true } }), counted);
-  assert.equal(says({ 21: { kept_partway: true } }), "Not marked: round 21 isn't finished but is in a saved sitting. When you've knitted it, tap Next, then Mark reached. Nothing was changed.");
-  assert.equal(says({ 21: { linked: true }, 22: { linked: true, in_progress: true } }), "Not marked: rounds 21–22 were counted in a saved sitting, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. Nothing was changed.");
+  assert.equal(says({ 21: { kept_partway: true } }), "Not marked: round 21 isn't finished but is in a saved session. When you've knitted it, tap Next, then Mark reached. Nothing was changed.");
+  assert.equal(says({ 21: { linked: true }, 22: { linked: true, in_progress: true } }), "Not marked: rounds 21–22 were counted in a saved session, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. Nothing was changed.");
   assert.match(says({ 20: { kept_partway: true }, 21: { linked: true } }), /If not: Ripped back/, "a round that is counted again isn't in the way");
   // What the words name, against the sheet's own list once + has been tapped that often.
   for (const last of [22, 60, 61, 62, 63, 100]) {
@@ -954,8 +954,8 @@ await test("S2U 3 Undo rounds… and Ripped back use the piece's real place: on 
     assert.equal(part.current_row, 31, "the Hand is rounds 11 to 30, the next has no saved round");
     const undo = sheet(v, { initialTo: 29 }), rip = sheet(v, { initialMode: "rip", initialTo: 29 });
     assert.doesNotMatch(undo + rip, /Top decreases/, `${top} ticked in Top decreases`);
-    assert.match(undo, /Unticks Hand rounds 19–20\. (Hand · )?[Rr]ound 19 next\./);
-    assert.match(rip, /Unticks Hand rounds 19–20\. .*(Hand · )?[Rr]ound 19 next\./);
+    assert.match(undo, /Takes off Hand rounds 19–20\. (Hand · )?[Rr]ound 19 next\./);
+    assert.match(rip, /Takes off Hand rounds 19–20\. .*(Hand · )?[Rr]ound 19 next\./);
     const plan = A.frogPlan(v.row_states, part.total_rows, part.id, v.rip_sittings, 29, part.current_row), body = A.frogBody(part, plan, { note: "", key: "k", exclude: [] });
     assert.deepEqual([body.expected_row, body.from_row, body.to_row, plan.ripped], [31, 29, 30, [29, 30]]);
     const back = A.fixCountPlan(v.row_states, part.total_rows, 29, part.current_row);
@@ -980,10 +980,10 @@ await test("CT 1 (S2 round 4) the several-round recipe only when no round from t
     const row_states = Array.from({ length: Math.max(...Object.keys(flags).map(Number)) }, (_, i) => ({ row: i + 1, done: i + 1 < current, linked: false, in_progress: false, ...flags[i + 1] }));
     return M.inSittingText({ active_part: { id: "p", current_row: current }, row_numbers: Object.fromEntries(row_states.map((s) => [s.row, { n: s.row }])), row_states, segments: [{ id: "s", from_row: 1, to_row: to }] }, { part_id: "p", segment_id: "s" }, "round");
   };
-  const codex = "Not marked: round 23 was counted in a saved sitting, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. Nothing was changed.";
+  const codex = "Not marked: round 23 was counted in a saved session, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. Nothing was changed.";
   assert.equal(says({ 22: { done: true, linked: true, in_progress: true }, 23: { linked: true } }), codex);
   assert.equal(says({ 22: { done: true, linked: true, kept_partway: true }, 23: { linked: true } }), codex);
-  assert.equal(says({ 21: { linked: true }, 22: { linked: true }, 23: { done: true } }), "Not marked: rounds 21–22 were counted in a saved sitting, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. Nothing was changed.");
+  assert.equal(says({ 21: { linked: true }, 22: { linked: true }, 23: { done: true } }), "Not marked: rounds 21–22 were counted in a saved session, then taken off. If you knitted that far, tap Next 2 times, then Mark reached. Nothing was changed.");
   assert.match(says({ 21: { linked: true }, 22: { linked: true }, 23: { done: true } }, 21, 22), /If not: tap \+ once/, "a ticked round of the next section isn't in this one");
   for (const n of [2, 3]) assert.match(says(Object.fromEntries(range(n, (i) => [20 + i, { linked: true }]))), new RegExp(`tap Next ${n} times, .* If not: tap \\+ ${n === 2 ? "once" : "2 times"}, then Ripped back in the ⋯ menu from round 21,`));
   assert.match(says({ 21: { linked: true } }), /tap Next, .* If not: Ripped back in the ⋯ menu, Rip back, tap \+ once/);
@@ -1014,8 +1014,8 @@ await test("CT 2 a saved sitting's start: earlier only when the new time needs t
 });
 
 await test("CT 3 the sheet's words, limits and labels: the running sitting and a saved one; never under 1 minute or over 24 hours; what moves is said", () => {
-  assert.equal(Adj.targetText(running(), AT), "This sitting · started 10:05 AM · 18 min");
-  assert.equal(Adj.targetText(running({ adjust_seconds: 300, version: 4 }), AT), "This sitting · started 10:00 AM · 23 min");
+  assert.equal(Adj.targetText(running(), AT), "This session · started 10:05 AM · 18 min");
+  assert.equal(Adj.targetText(running({ adjust_seconds: 300, version: 4 }), AT), "This session · started 10:00 AM · 23 min");
   assert.equal(Adj.targetText(stored(), AT), "Tue, Dec 22 · 10:05 to 10:23 AM · 18 min");
   assert.equal(Adj.targetText(stored({ started_at: "2026-12-22T16:50:00Z", ended_at: "2026-12-22T17:20:00Z", minutes: 30 }), AT), "Tue, Dec 22 · 11:50 AM to 12:20 PM · 30 min");
   assert.equal(Adj.targetText(stored({ started_at: null, ended_at: null, minutes: 95 }), AT), "Tue, Dec 22 · 1 h 35 min");
@@ -1091,7 +1091,7 @@ await test("CT 6 on the screen: 'Time today · Adjust' under the pill, the pill 
   assert.match(sheet(stored({ minutes: 1 })), /aria-label="Take off 1 minute" disabled=""/);
   // A sitting saved a moment ago whose version isn't on the screen: nothing can be set or saved until it is read.
   const early = sheet(stored({ updated_at: null }));
-  assert.match(words(early), /18 min Reading this sitting…/);
+  assert.match(words(early), /18 min Reading this time…/);
   assert.equal([...early.matchAll(/<button type="button" class="ck-(?:outline|primary)"[^>]*disabled=""/g)].length, 5, "the four steps and Save");
   const row = (n, over) => ({ row: n, done: true, linked: false, today: true, done_at: "2026-12-22T15:00:00Z", ...over });
   const rows = [row(1), row(2), row(3, { linked: true }), row(4, { corrected: true }), row(5, { done_at: "2026-12-21T15:00:00Z" }), row(6, { since_timer: true }), row(7, { done: false, done_at: null })];

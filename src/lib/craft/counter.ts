@@ -4,7 +4,9 @@
  * craft_relabel_preview); this file only numbers rows the way craft_counter_rows does and words the previews.
  */
 import { rowDescription, runsListText, withPiece, type RowWord } from "@/lib/craft/actions";
-import { readCraftLabel } from "@/lib/craft/label";
+import { readCraftLabel, stepWords } from "@/lib/craft/label";
+
+export { stepWords };
 export { namedRowText, namedRowsText, type RowNames } from "@/lib/craft/actions";
 
 /**
@@ -65,18 +67,15 @@ export function sectionNumbers(part: NumberPart, items: NumberItem[], segments: 
 
 /**
  * A row's words on the counter (rule 4): on a piece counted in the section ('straight' / no numbering) the leading
- * "Rnd N" is left out, so the words never show a second, different number; "(est.)" right after it stays as a tag;
- * a leading range is kept.
+ * "Rnd N" is left out, so the words never show a second, different number; a leading range is kept. "(est.)" is not
+ * a word the counter shows (rule 11).
  * A 'label' piece's label is its number, so its words stay as they are.
  */
 export function counterWords(text: string, numbering: string | null | undefined): string {
-  if (numbering === "label") return text;
+  const plain = (words: string) => words.replace(/[ \t]*\(est\.\)/gi, "").trim();
+  if (numbering === "label") return plain(text);
   // A leading range ("Rnd 4–6 · knit") says how far the row goes, so it stays as written (as the label check leaves it).
-  const label = readCraftLabel(text);
-  if (label?.ranged) return text;
-  const words = rowDescription(text);
-  const est = label?.est ?? false;
-  return `${words}${est ? `${words ? " " : ""}(est.)` : ""}`;
+  return plain(readCraftLabel(text)?.ranged ? text : rowDescription(text));
 }
 
 const Word = (word: RowWord) => (word === "round" ? "Round" : "Row");
@@ -135,12 +134,12 @@ export function reachPreviewLines(plan: ReachPlan, nextSection?: string | null):
   const nums = rows.map((row) => row.n);
   const est = rows.filter((row) => row.est).length, plain = rows.length - est;
   const section = plan.section?.name ?? "this section";
-  const kinds = [plain ? `${plain} plain` : "", est ? `${est} marked est.` : ""].filter(Boolean).join(", ");
+  const kinds = [plain ? `${plain} plain` : "", est ? `${est} estimated` : ""].filter(Boolean).join(", ");
   const ticked = plan.section?.ticked ?? 0;
   const lines = [`${ticked} ${many(word, ticked)} recorded. ${plan.partway && plan.current ? `Keep ${Word(word)} ${plan.current.n} in progress and remove` : "Remove"} ${runsListText(word, nums)}?`];
   if (plan.partway && plan.current) lines.push(`${Word(word)} ${plan.current.n} is partly knitted, kept: it stays your place.`);
   lines.push(`${section}: ${rows.length === 1 ? "it was" : "they were"} never knitted${kinds ? ` (${kinds})` : ""}. ${rows.length === 1 ? "Its number stays" : "Their numbers stay"} free, so nothing after ${rows.length === 1 ? "it" : "them"} moves.`);
-  if (plan.check) lines.push(`Ticks ‘${measureWords(plan.check.text)}’.`);
+  if (plan.check) lines.push(`Marks ‘${measureWords(plan.check.text)}’ done.`);
   if (plan.notes) lines.push(`${plan.notes} ${plan.notes === 1 ? "note is" : "notes are"} on ${rows.length === 1 ? "that" : "those"} ${many(word, 2)}; ${plan.notes === 1 ? "it stays" : "they stay"} under ${section}.`);
   lines.push(nextSection ? `${nextSection} and every other section are unchanged.` : "Every other section is unchanged.");
   return lines;
@@ -152,7 +151,7 @@ export function reachRefusalText(plan: ReachPlan | null | undefined): string {
   const word = plan.row_word;
   const stop = plan.stop;
   if (plan.reason === "stopped" && stop) {
-    const why = stop.reason === "ticked" ? "is ticked" : stop.reason === "in_sitting" ? "is in a saved sitting" : "has different instructions";
+    const why = stop.reason === "ticked" ? "is done" : stop.reason === "in_sitting" ? "is in a saved session" : "has different instructions";
     return `Mark reached can't remove ${Word(word).toLowerCase()} ${stop.n} of ${plan.section?.name ?? "this section"}: it ${why}. Nothing was changed.`;
   }
   if (plan.reason === "whole_piece") return `Mark reached would leave this piece with no ${word}s. Nothing was changed.`;
@@ -169,7 +168,7 @@ export function undoRefusalText(reply: { reason?: string; count?: number; sectio
     }
     case "total_changed": return `The total changed since${reply.total !== undefined ? ` (now ${reply.total} ${word}s${reply.was !== undefined ? `, was ${reply.was}` : ""})` : ""}, so Mark reached can't be undone. Nothing was changed.`;
     case "changed_since": return "This piece changed since Mark reached, so the removed rounds can't be put back safely. Nothing was changed.".replace("rounds", `${word}s`);
-    case "check_changed": return "The measuring step was changed, unticked or deleted since, so Mark reached can't be undone.";
+    case "check_changed": return "The measuring step was changed, reopened or deleted since, so Mark reached can't be undone.";
     case "number_in_use": return `A removed ${word}'s number is in use again, so Mark reached can't be undone.`;
     case "later_change": return reply.section_name && what !== "reached" ? `A later change to ${reply.section_name} is still in effect. Undo that first.` : "A later change on this piece is still in effect. Undo that first.";
     case "already_undone": return `${undo} was already undone.`;

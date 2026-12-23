@@ -5,14 +5,14 @@ import { CraftDialog, Icon, type IconName } from "@/components/craft/CraftChrome
 import { Modal } from "@/components/ui/Modal";
 import { removeBlockersText } from "@/lib/craft";
 
-export const REMOVE_KEEPS = "Your ticks, stitch counts and sittings stay.";
+export const REMOVE_KEEPS = "Your progress, stitch counts and saved time stay.";
 /** Exactly what Remove takes away (072 refuses whenever there is more than this). */
 export const removeGoes = (parts: number) =>
-  `Removes the craft screen setup for this project: ${parts} ${parts === 1 ? "part and its" : "parts and their"} row links.`;
+  `Removes the craft screen setup for this project: ${parts} ${parts === 1 ? "piece and its" : "pieces and their"} row links.`;
 
 /** S4 (A): parts whose rows were all deleted but that keep history are hidden; Reset sets the project up again. */
 export const hiddenPartsText = (n: number) =>
-  `${n === 1 ? "One part has" : `${n} parts have`} no rows left (they were deleted from the checklist), so ${n === 1 ? "it is" : "they are"} hidden. Use Reset craft screen in the ⋯ menu to set the screen up again from the checklists.`;
+  `${n === 1 ? "One piece has" : `${n} pieces have`} no rows left (they were deleted from the checklist), so ${n === 1 ? "it is" : "they are"} hidden. Use Reset craft screen in the ⋯ menu to set the screen up again from the checklists.`;
 
 export type RemoveResult = { ok: true } | { ok: false; message: string };
 export async function sendRemove(projectId: string, fetcher: typeof fetch = fetch): Promise<RemoveResult> {

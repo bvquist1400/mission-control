@@ -358,8 +358,9 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
     // date: the details do, under "With time shared" (`finishFactWithShared`).
     const own = isOpen(estimate), open = own || (openAt >= 0 && openAt < planned.findIndex((entry) => entry.input === input));
     const how = shareCount > 1 ? " with time shared" : `, at ${speed} speed`;
-    const line = state === "tight" ? `Tight${how}.`
-      : fits && open ? `Not known yet if it fits: ${own ? "" : `${planned[openAt].name} comes first and is `}open until it measures.`
+    const unknown = open ? `${own ? "" : `${planned[openAt].name} comes first and is `}open until it measures` : null;
+    const line = state === "tight" ? `Tight${how}${unknown ? `; not known yet: ${unknown}` : ""}.`
+      : unknown && fits ? `Not known yet if it fits: ${unknown}.`
         : fits ? `Fits${how}.`
           : given <= 1e-9 ? `Short: no time left for it at ${whole(you)} min a day.`
             : `Short: ${whole(given)} min a day left for it${rows !== null && estimate.walk_minutes ? `, about ${rows} ${rowsWord(rows)}` : ""}.`;

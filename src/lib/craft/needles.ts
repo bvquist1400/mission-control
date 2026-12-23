@@ -27,7 +27,8 @@ export function needleChangeIn(text: string | null | undefined): { size: string 
   return size || TOOL.test(to) ? { size } : null;
 }
 
-const toolWord = (craft: string | null | undefined) => (craft === "crochet" ? "hook" : "needles");
+/** What the craft is worked with: "hook" for crochet, "needles" for everything else. */
+export const toolWord = (craft: string | null | undefined) => (craft === "crochet" ? "hook" : "needles");
 
 /** "Switch to 4 mm needles." / "Switch to the 5 mm hook." */
 export const switchText = (size: string, craft?: string | null) => (craft === "crochet" ? `Switch to the ${size} hook.` : `Switch to ${size} needles.`);

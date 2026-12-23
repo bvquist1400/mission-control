@@ -11,12 +11,21 @@ import { fileURLToPath } from "node:url";
 import { test, summary, assert, within, Timeout } from "./fixtures/craft/kinds-harness.mjs";
 import * as K from "./fixtures/craft/kinds.mjs";
 import { snapshotOf } from "./fixtures/craft/s4-fixtures.mjs";
-import { onCounter, screenHtml, wordsOf } from "./fixtures/craft/kinds-screen.mjs";
+import { onCounter, screenHtml, wordsOf, menuOf } from "./fixtures/craft/kinds-screen.mjs";
+import { measuredView, piece, section, scanStrings } from "./fixtures/craft/kinds-made.mjs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 const { planCraftSetup } = await import("../src/lib/craft/setup.ts");
 const { buildCraftView } = await import("../src/lib/craft.ts");
 const { openSectionsOf, isMeasureStepText } = await import("../src/lib/craft/measured.ts");
 const { ravelryProgress } = await import("../src/lib/ravelry/progress.ts");
+const { patternModel } = await import("../src/lib/craft/pattern-view.ts");
+const { counterModel } = await import("../src/lib/craft/counter-view.ts");
+const { lastChangeOf } = await import("../src/lib/craft/last-change.ts");
+const { reachedRepeatsText } = await import("../src/lib/craft/measured.ts");
+const { gearChangeSummary } = await import("../src/lib/craft/gear.ts");
+const { ConvertSheet, SwitchBackSheet } = await import("../src/components/craft/CraftSheets.tsx");
 
 /** A description (fixtures/craft/kinds.mjs) as the setup screen's snapshot. */
 function snapshot(desc) {
@@ -147,6 +156,114 @@ await test("Scarf · Ravelry's percent: 83 of 96 rows is 86, and never 100 befor
   const view = { active_part: { id: "p" }, part_rows: {}, parts: [{ id: "p", name: "Scarf", total_rows: 91, finished: false, open_sections: [{ from_row: 9, to_row: 120, unsaved: 5 }] }], row_states: Array.from({ length: 91 }, (_, i) => row(i + 1, i < 83)) };
   assert.equal(ravelryProgress(view, null).percent, 86);
   assert.equal(ravelryProgress({ ...view, parts: [{ ...view.parts[0], open_sections: [] }], row_states: view.row_states.map((r) => ({ ...r, done: true })) }, null).percent, 99);
+});
+
+// ── Step A: what Part 1 found, and the words (rule 11) ───────────────────────
+const sheetWords = (component, props) => wordsOf(renderToStaticMarkup(createElement(component, { send: async () => ({ ok: true, status: 200, body: null, error: null }), onClose: () => {}, onConverted: () => {}, onSwitched: () => {}, ...props })));
+/** A seed stitch section reached at 75 rows of its 2-row repeat, with the counter on the next border's first row. */
+const reachedSeed = () => measuredView({ pieces: [piece("Scarf", 91)], sections: [section("Scarf", "Seed stitch", 9, 83, { kind: "measured", reached_at: "2026-12-19T17:00:00Z", reached_count: 75, repeat_rows: 2 }), section("Scarf", "Last border", 84, 91)], done: { Scarf: 83 } });
+await test("F1 · after Mark reached on a 2-row repeat the counter and Pattern say 37 repeats and 1 row, not 75", () => {
+  const view = reachedSeed();
+  assert.equal(counterModel(view).cue.title, "Seed stitch complete · 37 repeats and 1 row");
+  assert.deepEqual(patternModel(view).sections.find((s) => s.name === "Seed stitch").small, ["37 repeats and 1 row worked"]);
+  assert.equal(reachedRepeatsText("Seed stitch", 75, 2, "row"), "Seed stitch reached at 37 repeats and 1 row");
+  assert.equal(reachedRepeatsText("Hand", 20, 1, "round"), "Hand reached at 20 repeats");
+});
+await test("F1 · Undo last change says 37 repeats and 1 row", () => {
+  const change = { id: "c1", kind: "mark_reached", part_id: "p", segment_id: "g", section_name: "Seed stitch", correction: true, client_key: null, ticked_ids: null, details: { count: 75, repeats: 37, row_in_repeat: 1 }, created_at: "2026-12-19T17:00:00Z", undone_at: null };
+  const last = lastChangeOf([change], { parts: [{ id: "p", name: "Scarf", row_word: "row", current_row: 84, finished: false, section: null, place: null }], active_part_id: "p", items: [], segments: [{ id: "g", name: "Seed stitch", part_id: "p" }], sessions: [] });
+  assert.equal(last.text, "Seed stitch reached at 37 repeats and 1 row");
+});
+/** Two sleeves of one 2-row repeat: the left reached at 75 rows, the right open, the counter on the right. */
+const sleeves = ({ matched = false, extra = [], doneRight = 4 } = {}) => measuredView({
+  pieces: [piece("Left sleeve", 90, "round"), piece("Right sleeve", 90, "round"), ...extra.map((name) => piece(name, 90, "round"))], active: "Right sleeve",
+  sections: [section("Left sleeve", "Sleeve", 1, 75, { kind: "measured", reached_at: "2026-12-19T17:00:00Z", reached_count: 75, repeat_rows: 2 }),
+    section("Right sleeve", "Sleeve", 1, 90, { kind: "measured", repeat_rows: 2, measure_text: "Check: sleeve 18 in long?", ...(matched ? { match: "Left sleeve" } : {}) }),
+    ...extra.map((name) => section(name, "Sleeve", 1, 40, { kind: "measured", reached_at: "2026-12-19T17:00:00Z", reached_count: 40, repeat_rows: 2 }))],
+  done: { "Left sleeve": 75, "Right sleeve": doneRight, ...Object.fromEntries(extra.map((name) => [name, 40])) },
+});
+await test("F3 · on the second sleeve's open section the first sleeve's count is offered, beside Mark reached", () => {
+  const view = sleeves();
+  assert.deepEqual(view.match_offer?.targets.map((t) => t.part_name), ["Right sleeve"]);
+  const c = onCounter(view);
+  assert.deepEqual([c.cue.title, c.cue.button, c.cue.also], ["Measure 18 in long", "Mark reached", "Match Left sleeve"]);
+});
+await test("F3 · once matched it says where the first got to, in repeats, and can be taken off", () => {
+  const c = onCounter(sleeves({ matched: true }));
+  assert.match(c.cue.text, /Left sleeve reached at 37 repeats and 1 round$/);
+  assert.equal(c.cue.also, "Undo match");
+});
+await test("F3 · two reached sleeves to choose from is a guess: nothing is offered", () => {
+  assert.equal(sleeves({ extra: ["Third sleeve"] }).match_offer, null);
+});
+/** The mittens as set up: section names are the whole task titles, each with its mitten's name. */
+const mittenHands = ({ second = [] } = {}) => measuredView({ pieces: [piece("Mitten 1", 40, "round"), piece("Mitten 2", 40, "round")],
+  sections: [section("Mitten 1", "Mitten 1 · Hand: rnds 18–45 (to 4 in)", 1, 20, { kind: "measured", reached_at: "2026-12-19T17:00:00Z", reached_count: 20 }), section("Mitten 1", "Mitten 1 · Top decreases", 21, 28),
+    section("Mitten 2", "Mitten 2 · Hand: rnds 18–45 (to 4 in)", 1, 20, { kind: "measured" }), ...second.map((name, i) => section("Mitten 2", name, 21 + i, 21 + i, { kind: "measured" }))],
+  done: { "Mitten 1": 20 } });
+await test("F7 · sections that differ only by their own piece's name are the same section", () => {
+  assert.deepEqual(mittenHands().match_offer?.targets.map((t) => t.part_name), ["Mitten 2"]);
+});
+await test("F7 · two candidates on a piece is a guess: nothing is offered there", () => {
+  assert.deepEqual(mittenHands({ second: ["Hand: rnds 18–45 (to 4 in)"] }).match_offer?.targets ?? [], []);
+});
+const MEASURING = /measur|mark reached|ruler|go until|in so far/i;
+await test("F6 · a project with nothing measured never talks about measuring (every pane, and Convert's sheet)", () => {
+  const view = drawn(K.hat(), 19).view;
+  assert.doesNotMatch(wordsOf(screenHtml(view)), MEASURING);
+  const sheet = sheetWords(ConvertSheet, { initialPlan: { offered: false, sections: [], unchanged: [{ part_name: "Hat", name: "Brim", why: "no_measure" }] } });
+  assert.match(sheet, /Nothing here can be converted\./);
+  assert.doesNotMatch(sheet, MEASURING);
+});
+await test("Words · crochet says Hook, never needles: the screen, its ⋯ menu and what a gear change will do", () => {
+  const view = { ...drawn(K.crochet(), 3).view, gear: "Hook 5 mm", needles: "Hook 5 mm" };
+  const words = `${wordsOf(screenHtml(view))} ${menuOf(view).join(" ")} ${wordsOf(screenHtml({ ...view, gear: null, needles: null }))}`;
+  assert.doesNotMatch(words, /needle/i);
+  assert.match(words, /No hook line yet/);
+  assert.equal(gearChangeSummary({ kind: "needles", needles: "5 mm" }, { gear: null, yarns: [] }, "crochet"), "Sets the hook line to “5 mm”.");
+  assert.equal(gearChangeSummary({ kind: "needles", needles: "5 mm" }, { gear: null, yarns: [] }, "knit"), "Sets the needles line to “5 mm”.");
+});
+await test("Words · no retired word, “(est.)” or “Check:” in what the counter and its sheets can say", () => {
+  // Kept, each with why. "tasks": the Remove dialog names where the checklist lives in Baseline (the project page's tasks).
+  // "sitting"/"ticks": Pace's own sheets (Log sitting…, Add rows…) and their preview lines; Pace calls them sittings.
+  // "part of row 63": a portion of a row, not a piece.
+  const PACE = ["LogSittingSheet", "AddRowsForm", "AddRowsSheet", "logForm", "sittingSummary", "sittingRowsAddedText", "sittingCountText", "addRowsRefusal", "addRowsSummary"];
+  const found = scanStrings(/\b(parts?|ticked|ticks?|unticks?|unticked|units?|bands?|sittings?|tasks?)\b|\(est\.\)|\bCheck:/i).filter((hit) => !(
+    /The checklist items stay on their tasks/.test(hit.text)
+    || (PACE.includes(hit.fn) && !/\b(parts|units?|bands?|tasks?)\b|\bthis part\b|\(est\.\)|Check:/i.test(hit.text))
+    || /(^|, )part of( (a )?)?$/i.test(hit.text)
+    // Adjust time names Pace's own button; "Part of this piece was deleted" is a portion.
+    || /Use Log sitting… in Pace/.test(hit.text) || /^Part of this piece/.test(hit.text)));
+  assert.deepEqual(found.map((hit) => `${hit.at}: ${hit.text}`), []);
+});
+await test("Words · “Check:” and “(est.)” from the pattern's own words are not shown on the counter", () => {
+  const view = measuredView({ pieces: [piece("Hat", 10, "round")], sections: [section("Hat", "Crown", 1, 10)], done: { Hat: 2 }, words: (row) => (row === 3 ? "Rnd 3 (est.) · knit around" : `Rnd ${row} · knit`),
+    plain: [{ after: ["Hat", 2], text: "Check: count 40 stitches" }] });
+  const c = onCounter(view);
+  assert.deepEqual([c.instruction, c.cue.text], ["Knit around", "Count 40 stitches"]);
+});
+await test("Words · a measuring step like “scarf 60 in long?” never leaves “Long” on its own", () => {
+  const view = measuredView({ pieces: [piece("Scarf", 90)], sections: [section("Scarf", "Seed stitch", 1, 90, { kind: "measured", measure_text: "Check: scarf 60 in long?" })], done: { Scarf: 3 } });
+  const c = onCounter(view);
+  assert.deepEqual([c.cue.title, c.cue.text], ["Measure 60 in long", null]);
+});
+await test("Words · Convert's preview says “Mitten 1” once per section, and no “Check:” or “marked est.”", () => {
+  const sheet = sheetWords(ConvertSheet, { initialPlan: { offered: true, unchanged: [], sections: [{ key: "s:1", part_id: "p1", part_name: "Mitten 1", segment_id: "1", name: "Mitten 1 · Hand: rnds 18–45 (to 4 in)", row_word: "round", offered: true, reason: null, first_row: 32, section_first_row: 32, last_row: 59, split: false, knitted: 3, estimate: 28, words: "knit", fingerprint: "x", removed: [{ n: 4, est: true }],
+    summary: "Mitten 1 · Mitten 1 · Hand: rnds 18–45 (to 4 in): 3 rounds knitted become 3 repeats completed. Rounds 4–28 (20 plain, 5 marked est.) are no longer listed; their words are kept. 'Check: hand 3 in above the thumb gap?' becomes the measurement." }] } });
+  assert.equal(sheet.match(/Mitten 1/g).length, 1, sheet);
+  assert.doesNotMatch(sheet, /Check:|est\./);
+});
+await test("Words · Switch back names a reached section's count in repeats and rows", () => {
+  const sheet = sheetWords(SwitchBackSheet, { initialPlan: { offered: true, reason: null, fingerprint: "x", sections: [], completed: [{ name: "Seed stitch", part_name: "Scarf", reached_count: 75, repeat_rows: 2, row_word: "row" }] } });
+  assert.match(sheet, /Seed stitch \(reached at 37 repeats and 1 row\)/);
+});
+await test("Words · a saved session and a rip in a sock's heel say rows, while the counter is on rounds", () => {
+  const view = measuredView({ pieces: [piece("Sock 1", 53, "round")], sections: [section("Sock 1", "Heel flap", 11, 34, { row_word: "row" }), section("Sock 1", "Gusset", 35, 42)], done: { "Sock 1": 34 },
+    sessions: [{ id: "w1", rows: ["Sock 1", [12, 13]] }], frogs: [{ piece: "Sock 1", from: 12, to: 13 }], notes: [{ piece: "Sock 1", row: 12, text: "picked up 2" }] });
+  assert.equal(view.active_part.row_word, "round");
+  assert.deepEqual(view.recent_sittings[0].rows.map((r) => r.row_word), ["row", "row"]);
+  assert.equal(view.frogs[0].row_word, "row");
+  assert.match(wordsOf(screenHtml(view)), /Row 12 · /);
 });
 
 // ── The harness: one failure or hang must not hide another ───────────────────

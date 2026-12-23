@@ -23,6 +23,7 @@ import { GearSheet, type GearFocus } from "@/components/craft/CraftGear";
 import { percentFor } from "@/lib/ravelry/progress";
 import { CRAFT_TWO_COLUMN_QUERY, watchTwoColumn } from "@/lib/craft/layout";
 import { reachRefusalText, reachedText, type ReachPlan } from "@/lib/craft/counter";
+import { toolWord } from "@/lib/craft/needles";
 import { reachedRepeatsText, type CraftPosition } from "@/lib/craft/measured";
 import { checkFirstActions } from "@/lib/craft/check-first";
 import { arrivalText, carryAfter, counterModel, dayClockSeconds, noticeMs, type CueAction } from "@/lib/craft/counter-view";
@@ -513,7 +514,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     if (status !== 200 && status !== 404) { fail(writeFailureText(status, body)); return; }
     setWrites((n) => n + 1);
     void refresh();
-    say(`${minutesText(sitting.minutes)} deleted${sitting.rows.length ? `. Its ${sitting.rows[0].row_word}s stay ticked` : ""}`);
+    say(`${minutesText(sitting.minutes)} deleted${sitting.rows.length ? `. Its ${sitting.rows[0].row_word}s stay done` : ""}`);
   }
 
   // ── The cue ────────────────────────────────────────────────────────────────
@@ -532,7 +533,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     setReachAsk(null);
     if (!result?.change_id) return null;
     const changeId = result.change_id, fresh = reply.body?.view as Screen | undefined;
-    say(fresh ? arrivalText(fresh, partId) : reachedRepeatsText(measure.name, result.reached_count ?? measure.repeats),
+    say(fresh ? arrivalText(fresh, partId) : reachedRepeatsText(measure.name, result.reached_count ?? measure.done, measure.repeat_rows, part.row_word === "round" ? "round" : "row"),
       { button: { label: "Undo", onClick: () => undoBy({ via: "reached", change_id: changeId }, changeId, null) } });
     return null;
   }
@@ -552,7 +553,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     if (!result?.change_id) return;
     const changeId = result.change_id, fresh = reply.body?.view as Screen | undefined;
     // A round partway through a sitting stays, so the place does too: say why.
-    const text = plan.partway && plan.current ? `${reachedText(plan)}. ${plan.row_word === "round" ? "Round" : "Row"} ${plan.current.n} is partway through a sitting, so it stays.` : fresh ? arrivalText(fresh, plan.part_id) : reachedText(plan);
+    const text = plan.partway && plan.current ? `${reachedText(plan)}. ${plan.row_word === "round" ? "Round" : "Row"} ${plan.current.n} is partway through a session, so it stays.` : fresh ? arrivalText(fresh, plan.part_id) : reachedText(plan);
     say(text, { button: { label: "Undo", onClick: () => undoBy({ via: "reach", change_id: changeId }, changeId, null) } });
   }
   const offer = view.match_offer;
@@ -604,14 +605,14 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     setRavelryBusy(true);
     const reply = await ravelryCall<{ view: Screen }>(`/api/craft/${projectId}/ravelry/link`, { method: "DELETE", body: JSON.stringify({ part_id: ravelryLink.part_id }) });
     setRavelryBusy(false);
-    if (reply.ok && reply.body?.view) { accept(reply.body.view); setRavelrySheet(null); say("Unlinked from Ravelry. Imported yarn and the needles line stay."); }
+    if (reply.ok && reply.body?.view) { accept(reply.body.view); setRavelrySheet(null); say(`Unlinked from Ravelry. Imported yarn and the ${toolWord(view.craft)} line stay.`); }
     else fail(reply.error ?? "Not unlinked. Try again.");
   }
   function onRipped(reply: SendReply) {
     const result = reply.body?.result as { from_row?: number; to_row?: number; excluded?: string[] } | undefined;
     if (!part || !result?.from_row || !result.to_row) return;
     const n = result.excluded?.length ?? 0;
-    say(`${frogReason(word, result.from_row, result.to_row, view.row_numbers).replace(/^ripped/, "Ripped")}. ${n ? `${n} ${n === 1 ? "sitting" : "sittings"} left out of speed.` : "No sitting left out of speed."}`);
+    say(`${frogReason(word, result.from_row, result.to_row, view.row_numbers).replace(/^ripped/, "Ripped")}. ${n ? `${n} ${n === 1 ? "session" : "sessions"} left out of speed.` : "No time left out of speed."}`);
   }
   // FR5 (Sol 2): "Mark all done" ticks any number of steps: calls of at most CRAFT_CHECK_IDS_MAX, in order; stops at the first that isn't saved.
   async function markChecks(label: string, ids: string[]) {
@@ -638,7 +639,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     ...(ravelryOpen ? [{ label: "Ravelry…", icon: "yarn" as const, onSelect: openRavelry }] : []),
     { label: screenOn ? "Allow screen sleep" : "Keep screen awake", icon: "awake", onSelect: toggleAwake },
     { label: "Projects", icon: "stack", onSelect: () => setSheet("projects") },
-    ...(view.parts.length ? [{ label: "Parts…", icon: "menu" as const, onSelect: () => setSheet("parts") }] : []),
+    ...(view.parts.length ? [{ label: "Pieces…", icon: "menu" as const, onSelect: () => setSheet("parts") }] : []),
     { label: "Open project page", icon: "book", href: `/projects/${view.project.id}` },
   ];
   const setup: CraftMenuAction[] = !part ? [] : [
@@ -702,7 +703,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
         onSaved={(reply, target) => { close(); say(sittingRowsAddedText(target.word, (reply.body?.result ?? {}) as Parameters<typeof sittingRowsAddedText>[1], target.parts > 1 ? target.name : null)); }} />}
       {part && sheet === "reach" && reachPlan && <MarkReachedSheet plan={reachPlan} send={send} onClose={close} onReached={onReached} nextSection={view.next_segment?.name ?? null} />}
       {sheet === "undo-reached" && reachedUndo && <CounterUndoSheet kind={reachedUndo.kind} changes={[reachedUndo]} word={word} send={send} onClose={close}
-        onDone={(_reply, change) => { close(); say(change.kind === "mark_reached" ? `Mark reached undone. ${change.section_name ?? "The section"} is open again at the same count.` : "Mark reached undone. The removed rounds are back and the step is unticked.".replace("rounds", `${word}s`)); }} />}
+        onDone={(_reply, change) => { close(); say(change.kind === "mark_reached" ? `Mark reached undone. ${change.section_name ?? "The section"} is open again at the same count.` : "Mark reached undone. The removed rounds are back and the step is open again.".replace("rounds", `${word}s`)); }} />}
       {sheet === "undo-switch" && view.counter_undo?.switch_back && <CounterUndoSheet kind="switch_back" changes={[view.counter_undo.switch_back]} word={word} send={send} onClose={close}
         onDone={(_reply, change) => { close(); say(`Switch back undone. ${change.section_name ?? "The section"} is measured again.`); }} />}
       {sheet === "undo-raise" && raiseUndo && <RaiseUndoSheet key={raiseUndo.changeId} changeId={raiseUndo.changeId} partName={raiseUndo.partName} word={word} send={send} onClose={close}

@@ -22,7 +22,7 @@ export function counter(html) {
     of: pick(left, /<div class="ck-of">([\s\S]*?)(?:<div|<\/div>)/), bar: left.match(/<i style="width:([\d.]+)%"/)?.[1] ?? null,
     instruction: pick(left, /<h1 class="ck-instruction"[^>]*>([\s\S]*?)<\/h1>/), notes: [...left.matchAll(/<ul class="ck-notes"[\s\S]*?<\/ul>/g)].flatMap((m) => [...m[0].matchAll(/<li>([\s\S]*?)<\/li>/g)].map((li) => text(li[1]))),
     meta: [...(left.match(/<div class="ck-meta">[\s\S]*?<\/div>/)?.[0] ?? "").matchAll(/<span[^>]*>([\s\S]*?)<\/span>/g)].map((m) => text(m[1])),
-    cue: { kind: cueHtml.match(/data-kind="([^"]*)"/)?.[1] ?? null, title: pick(cueHtml, /<b>([\s\S]*?)<\/b>/), text: pick(cueHtml, /<\/b><span>([\s\S]*?)<\/span>/), button: pick(cueHtml, /<button[^>]*>([\s\S]*?)<\/button>/) },
+    cue: { kind: cueHtml.match(/data-kind="([^"]*)"/)?.[1] ?? null, title: pick(cueHtml, /<b>([\s\S]*?)<\/b>/), text: pick(cueHtml, /<\/b><span>([\s\S]*?)<\/span>/), button: pick(cueHtml, /<button(?![^>]*ck-cue-also)[^>]*>([\s\S]*?)<\/button>/), ...(cueHtml.includes("ck-cue-also") ? { also: pick(cueHtml, /<button[^>]*ck-cue-also[^>]*>([\s\S]*?)<\/button>/) } : {}) },
     primary: pick(actions, /<button type="button" class="ck-primary"[^>]*>([\s\S]*?)<\/button>/), primaryOff: /class="ck-primary"[^>]*disabled=""/.test(actions), minusOff: off("Correct count down"), plusOff: off("Correct count up"),
     footnote: pick(left, /<div class="ck-footnote">([\s\S]*?)(?:<aside|$)/),
   };

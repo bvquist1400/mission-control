@@ -11,6 +11,7 @@
  * - craft_yarns has no lot column (071): the lot rides in `color` as "<colour> · lot <lot>", the import's own format.
  */
 import { RAVELRY_YARN_ROLE } from "@/lib/ravelry/words";
+import { toolWord } from "@/lib/craft/needles";
 import { patternNeedsText } from "@/lib/ravelry/yardage";
 
 export const GEAR_MAX = 500;
@@ -155,11 +156,12 @@ const FIELD_WORDS: [keyof ReturnType<typeof editedYarn>, string][] = [["name", "
 const shown = (value: string | number | null) => (value === null || value === "" ? "none" : typeof value === "number" ? n(value) : `“${value}”`);
 
 /** What a change does, in plain words, or null when it changes nothing (refused as "nothing to change"). */
-export function gearChangeSummary(change: GearChange, before: { gear: string | null; yarns: GearYarnRow[] }): string | null {
+export function gearChangeSummary(change: GearChange, before: { gear: string | null; yarns: GearYarnRow[] }, craft?: string | null): string | null {
   if (change.kind === "needles") {
     const was = before.gear?.trim() || null;
     if ((change.needles ?? null) === was) return null;
-    return change.needles ? `Sets the needles line to “${change.needles}”${was ? ` (was “${was}”)` : ""}.` : `Clears the needles line (was “${was}”).`;
+    const line = `${toolWord(craft)} line`;
+    return change.needles ? `Sets the ${line} to “${change.needles}”${was ? ` (was “${was}”)` : ""}.` : `Clears the ${line} (was “${was}”).`;
   }
   if (change.kind === "yarn_add") {
     const facts = yarnFactsText({ color: yarnColorText(change.yarn.colour, change.yarn.lot), weight: change.yarn.weight, skeins_on_hand: change.yarn.skeins, yards_per_skein: change.yarn.yards_per_skein });

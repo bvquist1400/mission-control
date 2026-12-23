@@ -49,10 +49,10 @@ function spanText(start: string | null, end: string | null): string | null {
 /** When the running sitting started, with `delta` minutes more: 074 starts it that much earlier, never later. */
 const timerStart = (timer: AdjustTimer, delta: number) => new Date(Date.parse(timer.sitting_started_at) - Math.max(0, timer.adjust_seconds + delta * 60) * 1000).toISOString();
 
-/** What the sheet changes: "This sitting · started 10:05 AM · 18 min", "Mon, Dec 22 · 10:05 to 10:23 AM · 18 min". */
+/** What the sheet changes: "This session · started 10:05 AM · 18 min", "Mon, Dec 22 · 10:05 to 10:23 AM · 18 min". */
 export function targetText(target: AdjustTarget, nowMs: number): string {
   const time = minutesText(adjustedMinutes(target, 0, nowMs));
-  if (target.kind === "timer") return `This sitting · started ${clock(timerStart(target.timer, 0))} · ${time}`;
+  if (target.kind === "timer") return `This session · started ${clock(timerStart(target.timer, 0))} · ${time}`;
   const { date, started_at, ended_at } = target.sitting;
   return [day(date), spanText(started_at, ended_at), time].filter(Boolean).join(" · ");
 }
@@ -117,7 +117,7 @@ export function adjustOutcome(target: AdjustTarget, delta: number, reply: Adjust
         && Date.parse(now.sitting_started_at) === Date.parse(was.sitting_started_at);
       return landed ? { state: "saved" } : { state: "changed", target: { kind: "timer", timer: now } };
     }
-    if (body.reason === "none" || body.reason === "stale") return { state: "refused", closed: true, text: "This sitting ended since. Nothing was changed. Close this and tap Adjust again for the saved one." };
+    if (body.reason === "none" || body.reason === "stale") return { state: "refused", closed: true, text: "This session ended since. Nothing was changed. Close this and tap Adjust again for the saved one." };
   } else {
     const details = body.details as { reason?: string; session?: { minutes: number; session_date: string; started_at: string | null; ended_at: string | null; updated_at: string } } | undefined;
     if (details?.reason === "changed_since" && details.session) {
@@ -133,6 +133,6 @@ export const changedText = (target: AdjustTarget, nowMs: number, was: AdjustTarg
   const same = target.kind === "sitting" && was?.kind === "sitting" && was.sitting.minutes === target.sitting.minutes;
   return `This changed on another screen: it is ${same ? "still " : ""}${minutesText(adjustedMinutes(target, 0, nowMs))}${same ? "" : " now"}. Nothing was saved. Set the time again.`;
 };
-export const GONE_TEXT = "That sitting was deleted since. Nothing was changed.";
-export const UNREAD_TEXT = "This sitting couldn't be read, so its time can't be changed yet.";
+export const GONE_TEXT = "That session was deleted since. Nothing was changed.";
+export const UNREAD_TEXT = "This session couldn't be read, so its time can't be changed yet.";
 export const UNANSWERED_TEXT = "No answer, so this may not be saved yet. Retry is safe: the time is never added twice.";

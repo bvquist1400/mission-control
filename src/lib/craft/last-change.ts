@@ -11,7 +11,7 @@
  * putting the last one back. Nothing here writes; a change whose state has moved on since is never offered.
  */
 import { minutesText, newIdempotencyKey, type RowWord } from "@/lib/craft/actions";
-import type { CraftPosition } from "@/lib/craft/measured";
+import { repeatsAndOverText, type CraftPosition } from "@/lib/craft/measured";
 
 /** A row of craft_counter_changes, as the loader reads it. */
 export interface LoggedChange {
@@ -30,6 +30,8 @@ export interface LastChange { id: string; kind: string; part_id: string | null; 
 interface PartNow {
   id: string; name: string; finished: boolean; current_row: number; total_rows: number;
   row_word: string; place: { section_key: string; done: number } | null;
+  /** The piece's own word, for a section that carries none. */
+  part_row_word?: string;
   /** The current section's number for its current round (a section on the pattern's numbers starts above 1). */
   section?: { key: string; n: number; pos: number } | null;
 }
@@ -51,6 +53,7 @@ export const undoneBy = (clientKey: string | null | undefined) => clientKey?.mat
 const many = (word: RowWord, n: number) => (n === 1 ? word : `${word}s`);
 const list = (value: unknown) => (Array.isArray(value) ? value : []);
 const rowWord = (word: string | null | undefined): RowWord => (word === "round" ? "round" : "row");
+const details_of = (change: LoggedChange) => change.details ?? {};
 
 /**
  * The newest change that can be taken back now, or null. Changes already undone are skipped; the first one left is the
@@ -66,7 +69,10 @@ export function lastChangeOf(changes: readonly LoggedChange[], ctx: LastChangeCo
     if (change.undone_at || takenBack.has(change.id.toLowerCase()) || undoneBy(change.client_key)) continue;
     const part = ctx.parts.find((entry) => entry.id === change.part_id) ?? null;
     const segment = ctx.segments.find((entry) => entry.id === change.segment_id) ?? null;
-    const word = rowWord(segment?.row_word ?? part?.row_word);
+    // The word of the section the change was made in (its place before the tap when the change names none).
+    const before = (details_of(change).reply as { previous_position?: CraftPosition } | undefined)?.previous_position?.section_key;
+    const made = segment ?? ctx.segments.find((entry) => before === `s:${entry.id}`) ?? null;
+    const word = rowWord(made ? made.row_word ?? part?.part_row_word ?? part?.row_word : part?.row_word);
     const name = change.section_name || segment?.name || part?.name || "This section";
     const details = change.details ?? {};
     const base = { id: change.id, kind: change.kind, part_id: change.part_id, part_name: part?.name ?? null, client_key: change.client_key, created_at: change.created_at };
@@ -97,8 +103,9 @@ export function lastChangeOf(changes: readonly LoggedChange[], ctx: LastChangeCo
       }
       case "mark_reached": {
         if (stuck) return null;
-        const count = Number(details.count ?? 0);
-        return { ...base, title: "Mark reached", text: `${name} reached at ${count} ${count === 1 ? "repeat" : "repeats"}`, undo: { via: "reached", change_id: change.id } };
+        // 084's details: the rows knitted (count), the whole repeats and the rows over.
+        const repeats = Number(details.repeats ?? details.count ?? 0), over = details.repeats === undefined ? 0 : Number(details.row_in_repeat ?? 0);
+        return { ...base, title: "Mark reached", text: `${name} reached at ${repeatsAndOverText(repeats, over, word)}`, undo: { via: "reached", change_id: change.id } };
       }
       case "reached": if (stuck) return null; return { ...base, title: "Mark reached", text: `${name} reached`, undo: { via: "reach", change_id: change.id } };
       case "match": {
@@ -116,7 +123,7 @@ export function lastChangeOf(changes: readonly LoggedChange[], ctx: LastChangeCo
       case "add_back": {
         const sitting = ctx.sessions?.find((entry) => entry.id === details.session_id);
         if (ctx.sessions && sitting?.minutes !== details.minutes_after) { stuck = true; continue; }
-        return { ...base, title: "Add back", text: `${minutesText(Number(details.cut_minutes ?? 0))} added back to a sitting`, undo: { via: "add-back", change_id: change.id } };
+        return { ...base, title: "Add back", text: `${minutesText(Number(details.cut_minutes ?? 0))} added back to a session`, undo: { via: "add-back", change_id: change.id } };
       }
       default: continue;
     }

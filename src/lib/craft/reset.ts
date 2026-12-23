@@ -31,25 +31,25 @@ export interface ResetCarry {
 
 const KINDS: ResetCarryKind[] = ["sitting", "note", "frog", "instruction", "timer", "link", "yarn"];
 const WORDS: Record<ResetCarryKind, [string, string]> = {
-  sitting: ["sitting", "sittings"], note: ["note", "notes"], frog: ["rip-back", "rip-backs"], instruction: ["instruction", "instructions"],
+  sitting: ["session", "sessions"], note: ["note", "notes"], frog: ["rip-back", "rip-backs"], instruction: ["instruction", "instructions"],
   timer: ["timer", "timers"], link: ["link", "links"], yarn: ["yarn", "yarns"],
 };
 const count = (kind: ResetCarryKind, n: number) => `${n} ${WORDS[kind][n === 1 ? 0 : 1]}`;
 const dateText = (date: string | null | undefined) => {
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return "a sitting";
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return "a session";
   const [y, m, d] = date.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 };
 
 /** What each kind loses when it can't be matched to a row of the new parts (075). */
 export const RESET_LOST_WORDS: Record<ResetCarryKind, string> = {
-  sitting: "keeps its minutes and rows ticked, but no longer names a part on the craft screen",
-  note: "stays with the project, without a part or row",
-  frog: "is removed from the rip-back history (the sittings it left out stay left out)",
+  sitting: "keeps its minutes and rows done, but no longer names a piece on the craft screen",
+  note: "stays with the project, without a piece or row",
+  frog: "is removed from the rip-back history (the sessions it left out stay left out)",
   instruction: "is removed",
-  timer: "keeps running, without a part",
-  link: "stays with the project, without a part",
-  yarn: "stays with the project, without a part",
+  timer: "keeps running, without a piece",
+  link: "stays with the project, without a piece",
+  yarn: "stays with the project, without a piece",
 };
 
 export function resetCarry(rows: ResetCarryRow[], oldParts: ResetOldPart[]): ResetCarry {
@@ -73,7 +73,7 @@ export function resetCarry(rows: ResetCarryRow[], oldParts: ResetOldPart[]): Res
 /** The preview's lines: what carries over, then each thing that can't and what happens to it. */
 export function resetCarryLines(carry: ResetCarry): string[] {
   const kept = KINDS.filter((kind) => carry.carried[kind] > 0).map((kind) => count(kind, carry.carried[kind]));
-  const lines = [kept.length ? `Moves with its rows: ${joinWords(kept)}.` : "No sittings, notes or rip-backs to move."];
+  const lines = [kept.length ? `Moves with its rows: ${joinWords(kept)}.` : "No saved time, notes or rip-backs to move."];
   for (const kind of KINDS) {
     const lost = carry.lost.filter((entry) => entry.kind === kind);
     if (!lost.length) continue;
@@ -87,13 +87,13 @@ function joinWords(words: string[]) {
 }
 
 /** Reset's own refusals (075 MC75K): what Set up can't make again. */
-export const RESET_BLOCKER_WORDS: Record<string, string> = { quarters: "quarter rows", ridges: "ridge counts", close_checks: "band checks" };
+export const RESET_BLOCKER_WORDS: Record<string, string> = { quarters: "quarter rows", ridges: "ridge counts", close_checks: "count checks" };
 export const resetBlockerStop = (keys: string[]) =>
   `This project has ${joinWords([...new Set(keys.map((key) => RESET_BLOCKER_WORDS[key] ?? "craft settings"))])} that a reset can’t make again, so it can’t be reset.`;
 
-export const RESET_KEEPS = "Your ticks, stitch counts and sittings stay on the rows.";
+export const RESET_KEEPS = "Your progress, stitch counts and saved time stay on the rows.";
 export const resetGoes = (oldParts: number, newParts: number) =>
-  `Replaces the ${oldParts} ${oldParts === 1 ? "part" : "parts"} on the craft screen with the ${newParts} below, set up again from the checklists.`;
+  `Replaces the ${oldParts} ${oldParts === 1 ? "piece" : "pieces"} on the craft screen with the ${newParts} below, set up again from the checklists.`;
 
 export type ResetBody = { fingerprint: string; names: string[] };
 /** The Reset body: the preview's fingerprint and one name per new part. */
@@ -109,7 +109,7 @@ export function parseResetBody(body: unknown, partCount: number): { ok: true; va
     if (typeof raw !== "string") return { ok: false, error: "Each part name must be text" };
     if (/[\u0000-\u001f\u007f]/.test(raw)) return { ok: false, error: "Part names cannot contain control characters" };
     const name = raw.trim();
-    if (!name) return { ok: false, error: "Each part needs a name" };
+    if (!name) return { ok: false, error: "Each piece needs a name" };
     if (Array.from(name).length > CRAFT_NAME_MAX) return { ok: false, error: `Part names can be at most ${CRAFT_NAME_MAX} characters` };
     names.push(name);
   }

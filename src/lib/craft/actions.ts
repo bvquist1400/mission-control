@@ -4,7 +4,7 @@
  * source of truth; these mirror its rules for previews and are pinned by test:craft and
  * compared with the SQL in test:craft-db.
  */
-import { craftLabelDescription } from "@/lib/craft/label";
+import { craftLabelDescription, stepWords } from "@/lib/craft/label";
 import { etDateOf } from "@/lib/work-sessions/parse";
 
 /** A sitting is 1 to 1,440 minutes (059's CHECK). */
@@ -260,7 +260,7 @@ export function raiseDefaults(rows: RowState[]): { same: { row: number; text: st
 
 /** A step (plain checklist item) right after the part's last row on its task: a raise asks where the new rows go. */
 export interface TrailingStep { id: string; text: string }
-const quoted = (steps: TrailingStep[]) => steps.map((step) => `“${step.text}”`).join(" and ");
+const quoted = (steps: TrailingStep[]) => steps.map((step) => `“${stepWords(step.text)}”`).join(" and ");
 /**
  * FR4: the raise's line before Save. "Adds Rnd 25–27 · knit (US 7) at the end (stockinette), 36 stitches each. The
  * screen moves to this part." With a step after the last row it says where the rows go: right after the last row
@@ -272,7 +272,7 @@ export function raiseSummary(args: { label: string; add: number[]; lastRow: numb
   const what = `${label} ${runsText(add)}${text ? ` · ${text}` : ""}`;
   const typeText = type ? ` (${type})` : "";
   const each = units !== null ? `${units.toLocaleString("en-US")} stitches each` : "no stitch count";
-  const move = onScreen ? "" : " The screen moves to this part.";
+  const move = onScreen ? "" : " The screen moves to this piece.";
   const step = `${steps.length === 1 ? "The step" : "The steps"} ${quoted(steps)}`;
   if (steps.length && place === "after_row") return `Adds ${what} right after ${label} ${lastRow}${typeText}, ${each}. ${step} ${steps.length === 1 ? "moves" : "move"} after ${label} ${add.at(-1)}.${move}`;
   const stays = steps.length && place === "after_steps" ? ` ${step} ${steps.length === 1 ? "stays" : "stay"} before ${label} ${add[0]}.` : "";
@@ -295,15 +295,15 @@ export function setTotalRefusalText(word: RowWord, plan: { reason: string; rows:
   if (plan.reason === "range") return `The total has to be a whole number from 1 to ${CRAFT_MAX_ROWS.toLocaleString("en-US")}.`;
   if (plan.reason === "lowering_retired") return LOWERING_RETIRED_TEXT;
   const what = rowsText(word, plan.rows);
-  if (plan.reason === "ticked") return `Can't remove ${what}: ${plan.rows.length === 1 ? "it is" : "they are"} ticked. Undo ${plan.rows.length === 1 ? "it" : "them"} first if that was a mistake.`;
-  if (plan.reason === "in_sitting") return `Can't remove ${what}: ${plan.rows.length === 1 ? "it is" : "they are"} part of a saved sitting.`;
+  if (plan.reason === "ticked") return `Can't remove ${what}: ${plan.rows.length === 1 ? "it is" : "they are"} done. Undo ${plan.rows.length === 1 ? "it" : "them"} first if that was a mistake.`;
+  if (plan.reason === "in_sitting") return `Can't remove ${what}: ${plan.rows.length === 1 ? "it is" : "they are"} in a saved session.`;
   if (plan.reason === "not_est") {
     const need = plan.need ?? plan.rows.length + 1;
     return plan.rows.length
-      ? `Can't drop ${need} ${plural(word, need)}: only ${what} ${plan.rows.length === 1 ? "is an (est.) or blank" : "are (est.) or blank"} ${plural(word, plan.rows.length)}. ${wordTitle(word)}s with pattern steps are never dropped.`
-      : `Can't drop ${need} ${plural(word, need)}: this part has no (est.) or blank ${word}s left. ${wordTitle(word)}s with pattern steps are never dropped.`;
+      ? `Can't drop ${need} ${plural(word, need)}: only ${what} ${plan.rows.length === 1 ? "is an estimate or blank" : "are estimates or blank"} ${plural(word, plan.rows.length)}. ${wordTitle(word)}s with pattern steps are never dropped.`
+      : `Can't drop ${need} ${plural(word, need)}: this piece has no estimated or blank ${word}s left. ${wordTitle(word)}s with pattern steps are never dropped.`;
   }
-  if (plan.reason === "no_rows") return `This part has no ${word}s to add after.`;
+  if (plan.reason === "no_rows") return `This piece has no ${word}s to add after.`;
   return "That total can't be saved.";
 }
 /**
@@ -312,7 +312,7 @@ export function setTotalRefusalText(word: RowWord, plan: { reason: string; rows:
  * always asks first; this is for any other caller (the S2 four-argument call, the API).
  */
 export function raiseWhereText(word: RowWord, steps: string[], afterRow: number | null): string {
-  const quotedSteps = steps.map((text) => `“${text}”`).join(" and ");
+  const quotedSteps = steps.map((text) => `“${stepWords(text)}”`).join(" and ");
   return `Not saved: ${steps.length === 1 ? "the step" : "the steps"} ${quotedSteps} ${steps.length === 1 ? "comes" : "come"} after ${word} ${afterRow ?? "the last"}. Say whether the new ${word}s go before or after ${steps.length === 1 ? "the step" : "the steps"}.`;
 }
 
@@ -535,7 +535,7 @@ export function savedSittingText(result: { saved_rows?: number[]; in_progress_ro
   word: RowWord, partName: string, parts: { id: string; name: string; row_word: string }[], names?: RowNames | null, namesOf?: (partId: string) => RowNames | null | undefined): string {
   const other: OtherPartRows[] = (result.other_rows ?? []).map((o) => {
     const part = parts.find((p) => p.id === o.part_id);
-    return { part_id: o.part_id, name: part?.name ?? "another part", word: part?.row_word === "round" ? "round" : "row", rows: o.rows, names: namesOf?.(o.part_id) ?? null };
+    return { part_id: o.part_id, name: part?.name ?? "another piece", word: part?.row_word === "round" ? "round" : "row", rows: o.rows, names: namesOf?.(o.part_id) ?? null };
   });
   const text = savedRowsText({ word, partName, mine: result.saved_rows ?? [], other, partway: result.in_progress_row ?? null, minutes: result.minutes ?? null, verb: "Saved", names });
   return result.status === "duplicate" ? `Already saved: ${text.replace(/^Saved /, "")}.` : `${text}.`;
@@ -585,7 +585,7 @@ export type FrogPlan = ReturnType<typeof frogPlan>;
 export function keepsText(word: RowWord, partId: string, keeps: RipSittingFacts["links"], names?: RowNames | null): string {
   const here = keeps.filter((link) => link.part_id === partId && link.row !== null).map((link) => link.row as number);
   const elsewhere = keeps.length - here.length;
-  const pieces = [...(here.length ? [namedRowsText(word, here, names)] : []), ...(elsewhere ? [`${elsewhere} ${elsewhere === 1 ? "row" : "rows"} of other parts`] : [])];
+  const pieces = [...(here.length ? [namedRowsText(word, here, names)] : []), ...(elsewhere ? [`${elsewhere} ${elsewhere === 1 ? "row" : "rows"} of other pieces`] : [])];
   return pieces.length ? `keeps ${pieces.join(" and ")}` : "keeps other work";
 }
 
@@ -619,7 +619,7 @@ export function sheetFactsOf(view: { active_part: { id: string; name: string; ro
  * refuse a stale body anyway.
  */
 export function sheetChangeText(before: SheetFacts, now: SheetFacts | null, use: { timer?: boolean; total?: boolean } = {}): string | null {
-  if (!now) return "This part changed on another screen. Close this and check the count.";
+  if (!now) return "This piece changed on another screen. Close this and check the count.";
   // Fix round 2: "now Hand round 15", the same name and number as Now (a part-wide number when the screen has none).
   const named = now.place ? `${now.place}` : `${now.word} ${now.current_row}`;
   const where = now.part_id === before.part_id || named.startsWith(now.part_name) ? named : `${now.part_name}${now.sectioned ? " · " : " "}${named}`;
@@ -654,7 +654,7 @@ export function addedRowsText(word: RowWord, rows: RowState[], stitchCount: numb
   const last = [...rows].sort((a, b) => b.row - a.row)[0];
   if (!last) return null;
   const type = last.type ? ` and its stitch type (${last.type})` : "";
-  if (stitchCount !== null) return `New ${word}s get the part's ${stitchCount.toLocaleString("en-US")} stitches${last.type ? ` and ${word} ${last.row}'s stitch type (${last.type})` : ""}.`;
+  if (stitchCount !== null) return `New ${word}s get the piece's ${stitchCount.toLocaleString("en-US")} stitches${last.type ? ` and ${word} ${last.row}'s stitch type (${last.type})` : ""}.`;
   const units = last.units ?? null;
   return units !== null ? `New ${word}s copy ${word} ${last.row}: ${units.toLocaleString("en-US")} stitches each${type}.`
     : `New ${word}s copy ${word} ${last.row}: no stitch count${type}.`;
@@ -761,7 +761,7 @@ export function addRowsPlan(rows: RowState[], total: number, from: number, to: n
 
 /** Why rows from–to can't be added, in plain words (the sheet and the server's refusal), or null when they can. */
 export function addRowsRefusal(word: RowWord, plan: Pick<AddRowsPlan, "rows" | "in_sitting" | "earlier">, from: number, to: number): string | null {
-  if (!plan.rows.length) return `There ${from === to ? `is no ${word} ${from}` : `are no ${word}s ${from}–${to}`} on this part.`;
+  if (!plan.rows.length) return `There ${from === to ? `is no ${word} ${from}` : `are no ${word}s ${from}–${to}`} on this piece.`;
   if (plan.in_sitting.length) {
     const n = plan.in_sitting.length;
     return `${wordTitle(word)}${n === 1 ? "" : "s"} ${rowsText(word, plan.in_sitting).replace(/^\w+ /, "")} ${n === 1 ? "is" : "are"} already in another sitting. A row is finished in one sitting only.`;

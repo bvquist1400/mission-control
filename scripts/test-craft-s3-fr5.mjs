@@ -148,7 +148,7 @@ await test("FR5 2 after the wrong raise with Rnd 25 ticked, lowering to 24 (083:
 // ── 3. P2: a raise with no `how` before a step ───────────────────────────────────
 await test("FR5 3 a raise with no `how` while a step follows the last row: the route's words (\"Say whether the new rounds go before or after the step\"); the screen always asks and sends `how` then", () => {
   assert.equal(A.raiseWhereText("round", ["Check: cuff 4 in from cast-on? Then switch to US 7"], 24),
-    "Not saved: the step “Check: cuff 4 in from cast-on? Then switch to US 7” comes after round 24. Say whether the new rounds go before or after the step.");
+    "Not saved: the step “Cuff 4 in from cast-on? Then switch to US 7” comes after round 24. Say whether the new rounds go before or after the step.");
   assert.equal(A.raiseWhereText("row", ["Bind off", "Weave in ends"], 455), "Not saved: the steps “Bind off” and “Weave in ends” come after row 455. Say whether the new rows go before or after the steps.");
   const src = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
   assert.match(src, /const placeOk = !steps\.length \|\| place !== null;/);
@@ -169,7 +169,7 @@ await test("FR5 4 \"Mark all done\" with 51 earlier steps sends them (limit 500 
   const s = C.buildCraftView(scarf({ n: 455, done: 300, steps: Array.from({ length: 51 }, (_, i) => [i + 1, `Step ${i + 1}`]) }));
   assert.equal(s.earlier_checks.length, 51);
   const list = renderToStaticMarkup(createElement(EarlierSteps, { checks: s.earlier_checks, busy: null, onDone: () => {}, defaultOpen: true }));
-  assert.match(list, /51 earlier steps not ticked/);
+  assert.match(list, /51 earlier steps not done/);
   assert.match(list, />Mark all done<\/button>/);
   const ws = readFileSync(new URL("../src/lib/craft/write-service.ts", import.meta.url), "utf8");
   assert.match(ws, /raws\.length > CRAFT_CHECK_IDS_MAX\) bad\(/);
@@ -204,7 +204,7 @@ await test("FR5 6 Mitten 1's cuff raise starts on rib (the default stays) and th
   const cuff = view.parts.find((p) => p.id === "cuff");
   const html = sheet(view, cuff, { total: 27, text: "knit (US 7)", place: "after_steps" });
   assert.match(html, /<option value="rib" selected="">rib<\/option>/);
-  assert.match(html, /<p class="craft-sheet-preview">Adds Rnd 25–27 · knit \(US 7\) at the end \(rib\), 36 stitches each\. The step “Check: cuff 4 in from cast-on\? Then switch to US 7” stays before Rnd 25\. The screen moves to this part\.<\/p>/);
+  assert.match(html, /<p class="craft-sheet-preview">Adds Rnd 25–27 · knit \(US 7\) at the end \(rib\), 36 stitches each\. The step “Cuff 4 in from cast-on\? Then switch to US 7” stays before Rnd 25\. The screen moves to this piece\.<\/p>/);
 });
 
 console.log(`\nCraft S3 FR5: ${passed} passed, ${failed} failed`);

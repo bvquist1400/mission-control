@@ -16,6 +16,7 @@ import { ravelryPercentText } from "@/lib/ravelry/send";
 import { linkForPart, type RavelryLinkView, type RavelryProjectChoice, type RavelryState } from "@/lib/ravelry/types";
 import { RAVELRY_WORDS, SEND_SMALL_PRINT, ravelryRetryable, type RavelryStatusChoice } from "@/lib/ravelry/words";
 import type { ImportPlan } from "@/lib/ravelry/import";
+import { toolWord } from "@/lib/craft/needles";
 import { patternNeedsText } from "@/lib/ravelry/yardage";
 
 type Fetcher = typeof fetch;
@@ -33,6 +34,7 @@ export async function ravelryCall<T>(url: string, init: RequestInit = {}, fetche
   }
 }
 
+const toolTitle = (craft: string | null | undefined) => (craft === "crochet" ? "Hook" : "Needles");
 const sheetKey = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
 const timeText = (at: number) => new Date(at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
 
@@ -62,7 +64,7 @@ export function RavelryLine({ state, view, lastSend, onLink, onSend, onCard }: {
       {sentHere
         ? <span><span className="rv-pct">{sentHere.percent}%</span>{sentHere.percent === here ? " · same as here" : ` · ${here === null ? "–" : `${here}%`} here`} · sent {timeText(sentHere.at)}</span>
         : <span><span className="rv-pct">{here === null ? "–" : `${here}%`}</span> here</span>}
-      {link.part_id && <span>· {view.parts.find((part) => part.id === link.part_id)?.name ?? "one part"}</span>}
+      {link.part_id && <span>· {view.parts.find((part) => part.id === link.part_id)?.name ?? "one piece"}</span>}
       {state.available ? (!sentHere || sentHere.percent !== here) && here !== null && <button type="button" className="rv-go" onClick={onSend}>Send</button>
         : <span>· isn&apos;t set up</span>}
       <button type="button" className="rv-go rv-card-open" onClick={onCard}>Pattern &amp; yarn</button>
@@ -105,11 +107,11 @@ export function RavelryCard({ state, view, link, onImportAgain, onUnlink, onLink
         ))}</ul> : <p className="rv-s">No yarn on the Ravelry project yet.</p>}
         {onEditGear && <div className="rv-links"><button type="button" onClick={() => onEditGear("yarn")}>Add yarn</button></div>}
       </div>
-      {(view.gear || onEditGear) && <div><p className="rv-k">Needles · gauge</p>{view.gear ? <p className="rv-s">{view.gear}</p> : <p className="rv-s">No needles line yet.</p>}
-        {onEditGear && <div className="rv-links"><button type="button" onClick={() => onEditGear("needles")} aria-label="Edit the needles line">Edit</button></div>}</div>}
+      {(view.gear || onEditGear) && <div><p className="rv-k">{toolTitle(view.craft)} · gauge</p>{view.gear ? <p className="rv-s">{view.gear}</p> : <p className="rv-s">No {toolWord(view.craft)} line yet.</p>}
+        {onEditGear && <div className="rv-links"><button type="button" onClick={() => onEditGear("needles")} aria-label={`Edit the ${toolWord(view.craft)} line`}>Edit</button></div>}</div>}
       <div>
         <p className="rv-k">Ravelry project</p>
-        <p className="rv-v">{link.project.title}{link.part_id && <small className="rv-typed"> · {view.parts.find((part) => part.id === link.part_id)?.name ?? "one part"}</small>}</p>
+        <p className="rv-v">{link.project.title}{link.part_id && <small className="rv-typed"> · {view.parts.find((part) => part.id === link.part_id)?.name ?? "one piece"}</small>}</p>
         <div className="rv-links">
           <a href={link.project.url} target="_blank" rel="noopener noreferrer">View on Ravelry ↗</a>
           {state.available && <button type="button" onClick={onImportAgain} disabled={busy}>Import again</button>}
@@ -117,7 +119,7 @@ export function RavelryCard({ state, view, link, onImportAgain, onUnlink, onLink
         </div>
         {confirming && (
           <div className="rv-confirm" role="group" aria-label="Unlink Ravelry project">
-            <p>Unlink removes the Ravelry links. Imported yarn and the needles line stay. Nothing changes on Ravelry.</p>
+            <p>Unlink removes the Ravelry links. Imported yarn and the {toolWord(view.craft)} line stay. Nothing changes on Ravelry.</p>
             <Button variant="secondary" size="sm" onClick={() => setConfirming(false)} disabled={busy}>Keep</Button>
             <Button variant="danger" size="sm" onClick={() => { setConfirming(false); onUnlink(); }} disabled={busy} aria-busy={busy || undefined}>Unlink</Button>
           </div>
@@ -219,8 +221,8 @@ export function RavelryLinkSheet({ projectId, view, again, onClose, onLinked, fe
           {data && <ImportPreview data={data} view={view} />}
           {data?.gear_differs && (
             <div className="craft-field">
-              <p className="rv-k">Needles line under the name</p>
-              <div className="craft-toggle" role="group" aria-label="Needles line">
+              <p className="rv-k">{toolTitle(view.craft)} line under the name</p>
+              <div className="craft-toggle" role="group" aria-label={`${toolTitle(view.craft)} line`}>
                 <Button type="button" variant="toggle" size="sm" active={gear === "keep"} onClick={() => setGear("keep")}>Keep mine</Button>
                 <Button type="button" variant="toggle" size="sm" active={gear === "ravelry"} onClick={() => setGear("ravelry")}>Use Ravelry&apos;s</Button>
               </div>
@@ -280,12 +282,12 @@ export function RavelryLinkSheet({ projectId, view, again, onClose, onLinked, fe
             <p className="rv-k">Link it to one bar on Ravelry</p>
             <div className="craft-toggle" role="group" aria-label="Link to">
               <Button type="button" variant="toggle" size="sm" active={!onePart} onClick={() => setOnePart(false)}>Whole project</Button>
-              <Button type="button" variant="toggle" size="sm" active={onePart} onClick={() => { setOnePart(true); setScope(scope ?? view.active_part?.id ?? view.parts[0]?.id ?? null); }}>One part…</Button>
+              <Button type="button" variant="toggle" size="sm" active={onePart} onClick={() => { setOnePart(true); setScope(scope ?? view.active_part?.id ?? view.parts[0]?.id ?? null); }}>One piece…</Button>
             </div>
-            {onePart && <Select aria-label="Part" value={partId ?? ""} onChange={(e) => setScope(e.target.value)}>
+            {onePart && <Select aria-label="Piece" value={partId ?? ""} onChange={(e) => setScope(e.target.value)}>
               {view.parts.map((part) => <option key={part.id} value={part.id}>{part.name}</option>)}
             </Select>}
-            <p className="craft-sheet-hint">&ldquo;One part…&rdquo; is for when parts are separate projects on Ravelry (Mitten 1 and Mitten 2).</p>
+            <p className="craft-sheet-hint">&ldquo;One piece…&rdquo; is for when pieces are separate projects on Ravelry (Mitten 1 and Mitten 2).</p>
           </div>
         )}
         <div className="craft-sheet-foot">
@@ -304,7 +306,7 @@ function ImportPreview({ data, view }: { data: Preview; view: CraftView }) {
   const { plan } = data;
   return (
     <>
-      <p className="craft-sheet-sub">{view.project.name}{data.part_id ? ` · ${view.parts.find((p) => p.id === data.part_id)?.name ?? "one part"}` : ""} ← Ravelry &ldquo;{plan.ravelry.name}&rdquo;</p>
+      <p className="craft-sheet-sub">{view.project.name}{data.part_id ? ` · ${view.parts.find((p) => p.id === data.part_id)?.name ?? "one piece"}` : ""} ← Ravelry &ldquo;{plan.ravelry.name}&rdquo;</p>
       <div className="rv-card">
         <div>
           <p className="rv-k">Pattern</p>
@@ -318,10 +320,10 @@ function ImportPreview({ data, view }: { data: Preview; view: CraftView }) {
           {plan.yarns.length ? <ul className="rv-yarns">{plan.yarns.map((yarn, i) => <li key={i}><p className="rv-v">{yarn.name}</p><p className="rv-s">{yarnFacts(yarn)}</p></li>)}</ul>
             : <p className="rv-s">No yarn on the Ravelry project.{plan.pattern_yarn ? ` The pattern calls for ${plan.pattern_yarn} (not added).` : ""}</p>}
         </div>
-        <div><p className="rv-k">Needles · gauge</p><p className="rv-s">{[plan.needles, plan.gauge].filter(Boolean).join(" · ") || "Not listed"}</p></div>
+        <div><p className="rv-k">{toolTitle(view.craft)} · gauge</p><p className="rv-s">{[plan.needles, plan.gauge].filter(Boolean).join(" · ") || "Not listed"}</p></div>
         <div><p className="rv-k">Yardage</p><p className="rv-s">{plan.yardage ?? "Not listed"}</p></div>
       </div>
-      <p className="craft-sheet-hint">Pattern text, PDFs and photos are never copied: links only. Your parts and rows stay as they are.</p>
+      <p className="craft-sheet-hint">Pattern text, PDFs and photos are never copied: links only. Your pieces and rows stay as they are.</p>
     </>
   );
 }
@@ -442,7 +444,7 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
   return (
     <Sheet title="Send progress to Ravelry" onClose={onClose}>
       <form onSubmit={send}>
-        <p className="craft-sheet-sub">{view.project.name}{link.part_id ? ` · ${view.parts.find((p) => p.id === link.part_id)?.name ?? "one part"}` : ""} → Ravelry &ldquo;{read.data?.ravelry.name ?? link.project.title}&rdquo;</p>
+        <p className="craft-sheet-sub">{view.project.name}{link.part_id ? ` · ${view.parts.find((p) => p.id === link.part_id)?.name ?? "one piece"}` : ""} → Ravelry &ldquo;{read.data?.ravelry.name ?? link.project.title}&rdquo;</p>
         {read.loading && <p className="craft-sheet-sub" role="status">Reading Ravelry…</p>}
         {read.error && <p className="craft-sheet-error" role="alert">{read.error}</p>}
         {read.data && (
@@ -454,7 +456,7 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
           </div>
         )}
         {percent !== null && <div className="rv-bar" aria-hidden="true"><i style={{ width: `${percent}%` }} />{ravelryNow !== null && <b style={{ left: `${Math.min(100, ravelryNow)}%` }} />}</div>}
-        {here.parts.length > 1 && <ul className="rv-parts" aria-label="By part">{here.parts.map((part) => <li key={part.part_id}><span>{part.name}</span><span>{partProgressText(part, here.by, word)}</span></li>)}</ul>}
+        {here.parts.length > 1 && <ul className="rv-parts" aria-label="By piece">{here.parts.map((part) => <li key={part.part_id}><span>{part.name}</span><span>{partProgressText(part, here.by, word)}</span></li>)}</ul>}
         <p className="craft-sheet-hint">{here.percent === null ? `No ${word}s to count yet.` : progressBasisText(here, word)}</p>
         {!result && <div className="craft-field">
           <p className="rv-k">Status{read.data?.ravelry.status_name ? ` · Ravelry: ${read.data.ravelry.status_name}` : ""}</p>
@@ -464,8 +466,8 @@ export function RavelrySendSheet({ projectId, view, link, onClose, onSent, fetch
             <Button type="button" variant="toggle" size="sm" active={status === "finished"} disabled={!here.all_finished} onClick={() => setStatus("finished")}>Finished</Button>
           </div>
           {here.all_finished
-            ? <p className="craft-sheet-hint">Every part is finished. Pick Finished to send 100%.</p>
-            : <p className="craft-sheet-hint">Finished turns on once every part is finished. Until then the % stops at 99.</p>}
+            ? <p className="craft-sheet-hint">Every piece is finished. Pick Finished to send 100%.</p>
+            : <p className="craft-sheet-hint">Finished turns on once every piece is finished. Until then the % stops at 99.</p>}
         </div>}
         {result && <SendOutcome result={result} url={read.data?.ravelry.url ?? link.project.url} />}
         {pending && (

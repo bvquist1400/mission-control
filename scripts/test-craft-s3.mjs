@@ -191,7 +191,7 @@ await test("Ripped back plan: rows N to current − 1; all-ripped sittings are l
   assert.deepEqual(plan.partly.map((x) => x.id), ["partly", "extra"], "extra units are work that wasn't ripped");
   assert.deepEqual(plan.already.map((x) => x.id), ["already"]);
   assert.equal(A.keepsText("row", "Blanket", plan.partly[0].keeps), "keeps rows 58–60");
-  assert.equal(A.keepsText("round", "Hand", [L(30, false, "Cuff"), L(1, false, "Hand")]), "keeps round 1 and 1 row of other parts");
+  assert.equal(A.keepsText("round", "Hand", [L(30, false, "Cuff"), L(1, false, "Hand")]), "keeps round 1 and 1 row of other pieces");
   assert.equal(A.frogReason("row", 61, 62), "ripped back rows 61–62");
   assert.equal(A.frogReason("round", 3, 3), "ripped back round 3");
   const body = A.frogBody({ id: "Blanket", current_row: 63 }, plan, { note: "  dropped a stitch ", key: "k", exclude: ["partly", "all", "nope"] });
@@ -307,18 +307,18 @@ await test("Undo sheet: Wrong count and Ripped back are two clearly named choice
   assert.match(html, /aria-label="What happened"[\s\S]*>Wrong count<[\s\S]*aria-pressed="true"[^>]*>Ripped back</);
   assert.match(html, /First row pulled out/);
   assert.match(html, /Left out of speed \(every row in them ripped\)[\s\S]*Nov 12 · 48 min[\s\S]*Nov 11 · 20 min/);
-  assert.match(html, /Partly ripped: tick to leave out of speed too[\s\S]*<input type="checkbox"\/><span>Nov 9 · 35 min<\/span><small>keeps Tree 2 row 6<\/small>/);
+  assert.match(html, /Partly ripped: leave these out of speed too[\s\S]*<input type="checkbox"\/><span>Nov 9 · 35 min<\/span><small>keeps Tree 2 row 6<\/small>/);
   // FR1 (Fable f): one plain line, in the sticky foot right above Rip back (in view at 360 and 700), says rip-backs stay out of speed.
-  assert.match(html, /<div class="craft-sheet-foot"><p class="craft-sheet-hint craft-rip-after">Fix count puts the rows back; the sittings stay left out of speed\.<\/p>[\s\S]*>Rip back<\/button>/);
+  assert.match(html, /<div class="craft-sheet-foot"><p class="craft-sheet-hint craft-rip-after">Fix count puts the rows back; the sessions stay left out of speed\.<\/p>[\s\S]*>Rip back<\/button>/);
   assert.doesNotMatch(html, /There is no un-rip/);
-  assert.match(html, /Unticks Tree 2 rows 9–10\. Tree 2 row 11, only partly done, comes out of its sitting\. 2 sittings left out of speed\. Tree 2 · Row 9 next\./);
+  assert.match(html, /Takes off Tree 2 rows 9–10\. Tree 2 row 11, only partly done, comes out of its session\. 2 sessions left out of speed\. Tree 2 · Row 9 next\./);
   // The default is the last row only; that sitting (rows 61–62) is then only partly ripped.
   const one = renderToStaticMarkup(createElement(UndoRowsSheet, { open: true, onClose: () => {}, view, part: view.active_part, send, initialMode: "rip" }));
   assert.match(one, /<span>Nov 12 · 48 min<\/span><small>keeps Tree 2 row 9<\/small>/);
-  assert.match(one, /Speed: no sitting left out\./);
+  assert.match(one, /Speed: nothing left out\./);
   assert.match(html, />Rip back</);
   const undo = renderToStaticMarkup(createElement(UndoRowsSheet, { open: true, onClose: () => {}, view, part: view.active_part, send }));
-  assert.match(undo, /Ticked by mistake\? This unticks them\. Sittings and speed stay as they are \(like Fix count\)\./);
+  assert.match(undo, /Counted by mistake\? This takes them off\. Your saved time and speed stay as they are \(like Fix count\)\./);
   assert.doesNotMatch(undo, /Fix count puts the rows back/, "only the Ripped back choice says it");
 });
 await test("CSS (S3): tokens only, nothing under 12px, 48px+ rows for the new toggles and checkboxes", () => {

@@ -233,8 +233,8 @@ await test("S1R1 B9 a row of the next section names it on its own line above the
 
 await test("S1R1 B10 the way to Parts sits in the piece's own line (not over the name or the stitch count)", () => {
   const html = render(buildCraftView({ ...converted(), parts: [...converted().parts, { ...converted().parts[0], id: "m2", name: "Mitten 2", sort_order: 1 }] }));
-  assert.match(html, /<div class="ck-section"><button type="button" aria-label="Mitten 1: parts">Mitten 1<\/button>/, "the piece's name is the button");
-  assert.ok(menuLines(html).includes("Parts…"), "and the ⋯ menu has it");
+  assert.match(html, /<div class="ck-section"><button type="button" aria-label="Mitten 1: pieces">Mitten 1<\/button>/, "the piece's name is the button");
+  assert.ok(menuLines(html).includes("Pieces…"), "and the ⋯ menu has it");
 });
 
 await test("S1R1 B11 the Measure cue wraps: Mark reached drops under the words when the column is narrow", () => {
@@ -353,9 +353,9 @@ await test("S1R2 3 (Fable P3-C) each row in Undo rows… and Ripped back uses it
   assert.match(undo, /Leg · Round 4/);
   assert.match(undo, /Heel flap · Row 1/);
   assert.doesNotMatch(undo, /Leg · Row \d/);
-  assert.match(undo, /unticks Leg rounds 3–4 and Heel flap row 1/);
+  assert.match(undo, /takes off Leg rounds 3–4 and Heel flap row 1/);
   const rip = text(renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view: v, part: v.active_part, send: async () => ({ ok: true }), initialMode: "rip", initialTo: 4 })));
-  assert.match(rip, /Unticks Leg round 4 and Heel flap row 1\b/);
+  assert.match(rip, /Takes off Leg round 4 and Heel flap row 1\b/);
   assert.match(rip, /Leg · Round 4 next\./);
 });
 /** A sock in rounds with a flat heel flap in rows: Leg 1–4 (rounds, ticked), Heel flap 5–8 (rows, 1 ticked), Foot 9–11 (rounds). */
@@ -384,20 +384,20 @@ await test("S1R2 7 (Astra) a long section name is given once in Undo rows… and
   const undo = text(sheet({}));
   assert.equal(undo.split(LONG).length - 1, 1, `the name once in Undo rows: ${undo.slice(0, 600)}`);
   assert.match(undo, /Round 15/);
-  assert.match(undo, /unticks rounds? 1[45]/);
+  assert.match(undo, /takes off rounds? 1[45]/);
   const ripHtml = sheet({ initialMode: "rip", initialTo: 41 });
   const rip = text(ripHtml);
   assert.equal(rip.split(LONG).length - 1, 1, "Ripped back: the summary names it once");
   assert.equal(ripHtml.split(`<optgroup label="${LONG}">`).length - 1, 1, "and the selector's group label");
   assert.match(ripHtml, /<optgroup label="Decreases[^"]*">\s*<option[^>]*>Round 1<\/option>/, "the selector's options are 'Round N' under the section's name");
   assert.doesNotMatch(ripHtml, /<option[^>]*>Decreases/, "no option repeats the name");
-  assert.match(rip, new RegExp(`Unticks ${LONG} rounds 14–15\\b`));
+  assert.match(rip, new RegExp(`Takes off ${LONG} rounds 14–15\\b`));
   assert.match(rip, /Round 14 next\./);
   // A short name still reads as before.
   const short = buildCraftView(converted({ handTicked: 15 }));
   const shortUndo = text(renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view: short, part: short.active_part, send: async () => ({ ok: true }) })));
   assert.match(shortUndo, /Hand · Round 15/);
-  assert.match(shortUndo, /unticks Hand rounds 14–15/);
+  assert.match(shortUndo, /takes off Hand rounds 14–15/);
 });
 
 await test("S1R2 10 (Astra) a message never covers the instruction: it takes the footnote's own place, inside the counter's foot", () => {

@@ -16,7 +16,7 @@ import {
 } from "@/lib/craft/gear";
 import { RAVELRY_YARN_ROLE } from "@/lib/ravelry/words";
 
-export interface GearRead { project_id: string; project: string; needles: string | null; yarns: GearYarnView[] }
+export interface GearRead { project_id: string; project: string; craft?: string; needles: string | null; yarns: GearYarnView[] }
 type Fetcher = typeof fetch;
 export type GearFocus = "needles" | "yarn" | { edit: string };
 
@@ -49,7 +49,7 @@ function rowsOf(gear: GearRead): GearYarnRow[] {
 export function gearDraftSummary(gear: GearRead, raw: unknown): { change: GearChange | null; text: string | null; error: string | null } {
   try {
     const change = parseGearChange(raw);
-    const text = gearChangeSummary(change, { gear: gear.needles, yarns: rowsOf(gear) });
+    const text = gearChangeSummary(change, { gear: gear.needles, yarns: rowsOf(gear) }, gear.craft);
     return { change: text ? change : null, text: text ?? "No change yet.", error: null };
   } catch (error) {
     return { change: null, text: null, error: error instanceof GearInputError ? error.message : "Check the fields." };
@@ -105,10 +105,10 @@ export function GearSheet({ projectId, focus, initial = null, onClose, onSaved, 
         const res = await fetcher(`/api/craft/${projectId}/gear`, { cache: "no-store" });
         const json = await res.json().catch(() => null) as GearRead & { error?: string } | null;
         if (!live) return;
-        if (!res.ok || !json) { setLoadError(json?.error ?? "Couldn't load the needles and yarn. Close and try again."); return; }
+        if (!res.ok || !json) { setLoadError(json?.error ?? "Couldn't load the yarn and tools. Close and try again."); return; }
         setGear(json); setNeedles(json.needles ?? "");
         if (typeof focus === "object") { const row = json.yarns.find((y) => y.id === focus.edit); if (row) setDraft(draftOf(row)); else setEditing(null); }
-      } catch { if (live) setLoadError("Couldn't load the needles and yarn. Close and try again."); }
+      } catch { if (live) setLoadError("Couldn't load the yarn and tools. Close and try again."); }
     })();
     return () => { live = false; };
   }, [projectId, initial, focus, fetcher]);
@@ -165,20 +165,21 @@ export function GearSheet({ projectId, focus, initial = null, onClose, onSaved, 
     </form>
   );
 
+  const tool = gear?.craft === "crochet" ? "Hook" : "Needles";
   return (
-    <Modal open onClose={onClose} title="Needles & yarn">
+    <Modal open onClose={onClose} title={gear ? `${tool} & yarn` : "Yarn & tools"}>
       <div className="craft-sheet rv-sheet">
         {loadError && <p className="craft-sheet-error" role="alert">{loadError}</p>}
         {!gear && !loadError && <p className="craft-sheet-hint">Loading…</p>}
         {gear && (
           <>
-            <form onSubmit={(e: FormEvent) => { e.preventDefault(); void save(needlesDraft?.change ?? null); }} aria-label="Needles line">
+            <form onSubmit={(e: FormEvent) => { e.preventDefault(); void save(needlesDraft?.change ?? null); }} aria-label={`${tool} line`}>
               <div className="craft-field">
-                <label htmlFor="gear-needles">Needles line<span>{needles.length}/{GEAR_MAX}</span></label>
+                <label htmlFor="gear-needles">{tool} line<span>{needles.length}/{GEAR_MAX}</span></label>
                 <Input id="gear-needles" value={needles} maxLength={GEAR_MAX} placeholder="e.g. US 8 / 5 mm · 20 sts = 4 in" autoFocus={focus === "needles"} onChange={(e) => setNeedles(e.target.value)} />
               </div>
               {needlesDraft && (needlesDraft.error ? <p className="craft-sheet-error" role="alert">{needlesDraft.error}</p> : needlesDraft.change && <p className="craft-sheet-preview">{needlesDraft.text}</p>)}
-              {needlesDraft?.change && <div className="rv-links"><Button type="submit" variant="primary" size="sm" disabled={state.busy} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : "Save needles"}</Button></div>}
+              {needlesDraft?.change && <div className="rv-links"><Button type="submit" variant="primary" size="sm" disabled={state.busy} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : `Save ${tool.toLowerCase()}`}</Button></div>}
             </form>
             <div className="rv-card">
               <div>

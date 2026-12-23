@@ -311,7 +311,7 @@ try {
     assert.equal(psql(`SELECT is_done FROM task_checklist_items WHERE id='${m.items.castOn}';`), "f");
   });
 
-  await test("Work on this part: craft_pick_part sets the screen's part (guarded by the part the screen showed); a finished part is refused (Change total… brings it back); another user 404", async () => {
+  await test("Work on this piece: craft_pick_part sets the screen's part (guarded by the part the screen showed); a finished part is refused (Change total… brings it back); another user 404", async () => {
     const m = seedMitten(a.id, { castOnDone: true, cuffDone: 20, gussetDone: 3, active: "gusset" });
     const stale = await post(partRoute, a, m.projectId, "part", { part_id: m.cuff, expected_part_id: m.cuff });
     assert.deepEqual([stale.status, stale.body.reason], [409, "stale"]);

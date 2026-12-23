@@ -314,7 +314,7 @@ try {
   });
 
   // ── S2 ──────────────────────────────────────────────────────────────────────
-  await test("S2 partly worked: round 16 partway in a saved sitting stays (named \"partly knitted, kept\"); exactly rounds 17–21 go; the place stays on Round 16", async () => {
+  await test("S2 partly worked: round 16 partway in a saved session stays (named \"partly knitted, kept\"); exactly rounds 17–21 go; the place stays on Round 16", async () => {
     const m = seed(a.id);
     const s = await post(sittingsRoute, a, m.projectId, "sittings", { part_id: m.m1, use_timer: false, minutes: 20, date: "2026-12-18", from_row: 42, to_row: 42, expected_row: 43, idempotency_key: randomUUID(), in_progress: true });
     assert.ok([200, 201].includes(s.status), JSON.stringify(s.body).slice(0, 300));
@@ -337,7 +337,7 @@ try {
       INSERT INTO work_session_items (session_id, checklist_item_id, user_id) SELECT id, '${m.items["m1:46"]}', '${a.id}' FROM work_sessions WHERE project_id='${m.projectId}';`);
     const plan = (await reach(a, m, { action: "preview", part_id: m.m1 })).body.result;
     assert.deepEqual([plan.offered, plan.reason, plan.stop.n, plan.stop.reason], [false, "stopped", 19, "in_sitting"]);
-    assert.equal(K.reachRefusalText(plan), "Mark reached can't remove round 19 of Hand: it is in a saved sitting. Nothing was changed.");
+    assert.equal(K.reachRefusalText(plan), "Mark reached can't remove round 19 of Hand: it is in a saved session. Nothing was changed.");
     assert.equal((await getView(a, m.projectId)).reach, null);
     const w = seed(a.id);
     psql(`UPDATE task_checklist_items SET text = 'Rnd 18 (est.) · k2tog, knit to end' WHERE id='${w.items["m1:45"]}';`);

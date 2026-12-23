@@ -102,7 +102,7 @@ export function ProjectsDialog({ projects, currentId, currentName, change, unsav
   const over = list.filter((project) => project.finished && project.id !== currentId);
   const line = (project: CraftProjectOption, small: string) => {
     const here = project.id === currentId;
-    const body = <><i className="ck-status" data-state={here ? "now" : "later"} aria-hidden="true" /><span>{project.name}<small>{small || (here ? "On the screen" : "No parts yet")}</small></span><Icon name="right" /></>;
+    const body = <><i className="ck-status" data-state={here ? "now" : "later"} aria-hidden="true" /><span>{project.name}<small>{small || (here ? "On the screen" : "No pieces yet")}</small></span><Icon name="right" /></>;
     return here ? <button key={project.id} type="button" className="ck-line" aria-current="page" onClick={onClose}>{body}</button>
       : <Link key={project.id} href={craftProjectHref(project.id)} className="ck-line" onClick={(event) => change.onLink(event, project.id)} aria-busy={change.busy === project.id || undefined}>{body}</Link>;
   };

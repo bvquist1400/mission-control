@@ -253,7 +253,7 @@ try {
     const id = psql(`SELECT id FROM work_sessions WHERE project_id='${s.projectId}';`), minutes = () => Number(psql(`SELECT minutes FROM work_sessions WHERE id='${id}';`)), was = minutes();
     v = (await saved(s.projectId, "add-back", { action: "add", session_id: id })).view;
     assert.ok(minutes() > was);
-    assert.match(v.last_change.text, /added back to a sitting$/);
+    assert.match(v.last_change.text, /added back to a session$/);
     await undoLast(s.projectId, v);
     assert.equal(minutes(), was);
   });
@@ -548,7 +548,7 @@ try {
   const refused = async (m) => { const before = shown(m.projectId), r = await mark(m); assert.equal(r.status, 409); assert.equal(r.body.reason, "in_sitting"); assert.equal(shown(m.projectId), before, "nothing was changed"); return r.body.error; };
 
   await test("S2T db 2 Mark reached refused after Next, then pause, a switch or the break, then −: each step the words name, sent as the screen sends it, gets there; several, none counted and a round left partway too", async () => {
-    const ONE = "Not marked: round 21 was counted in a saved sitting, then taken off. If you knitted it, tap Next, then Mark reached. If not: Ripped back in the ⋯ menu, Rip back, tap + once, then Mark reached. Nothing was changed.";
+    const ONE = "Not marked: round 21 was counted in a saved session, then taken off. If you knitted it, tap Next, then Mark reached. If not: Ripped back in the ⋯ menu, Rip back, tap + once, then Mark reached. Nothing was changed.";
     for (const end of ["pause", "switch", "break"]) {
       const make = async () => { const m = await mittensAt20(); await knit(m, 1, end); await correct(a, m.m1, 20); age(m.projectId); assert.equal(await refused(m), ONE, end); return m; };
       const yes = await make(); await press.next(yes, 1); assert.equal(await reachedAt(yes, `${end}: Next`), 21);
@@ -566,7 +566,7 @@ try {
     const part = await mittensAt20(); await press.next(part, 1); await correct(a, part.m1, 20); age(part.projectId);
     const v = await getView(part.projectId), t = Date.now();
     await saved(part.projectId, "sittings", { part_id: part.m1, use_timer: false, timer_version: null, minutes: 10, started_at: new Date(t - 1200000).toISOString(), ended_at: new Date(t - 600000).toISOString(), from_row: v.active_part.current_row - 1, to_row: v.active_part.current_row - 1, to_quarter: 0, expected_row: v.active_part.current_row, note: null, idempotency_key: tapKey(), in_progress: true });
-    assert.equal(await refused(part), "Not marked: round 21 isn't finished but is in a saved sitting. When you've knitted it, tap Next, then Mark reached. Nothing was changed.");
+    assert.equal(await refused(part), "Not marked: round 21 isn't finished but is in a saved session. When you've knitted it, tap Next, then Mark reached. Nothing was changed.");
     await press.next(part, 1); assert.equal(await reachedAt(part, "partway: Next"), 21);
     clearTimer();
   });
@@ -577,14 +577,14 @@ try {
     await saved(m.projectId, "sittings", { part_id: m.m1, use_timer: false, timer_version: null, minutes, started_at: new Date(t - 1200000).toISOString(), ended_at: new Date(t - 600000).toISOString(), from_row: at - 1, to_row: at - 1, to_quarter: 0, expected_row: at, note: null, idempotency_key: tapKey(), in_progress: true });
   };
   await test("S2U db 1 the refusal names Ripped back only where it gets there: a round both finished and partway, and one whose partway place outlived its link, get Next only (and Ripped back really is refused); 40 + taps still reach the named round, 41 don't", async () => {
-    const NEXT = (which, them, taps) => `Not marked: ${which} counted in a saved sitting, then taken off. If you knitted ${them}, tap Next${taps}, then Mark reached. Nothing was changed.`;
+    const NEXT = (which, them, taps) => `Not marked: ${which} counted in a saved session, then taken off. If you knitted ${them}, tap Next${taps}, then Mark reached. Nothing was changed.`;
     const both = async () => { const m = await mittensAt20(); await knit(m, 1); await correct(a, m.m1, 20); age(m.projectId); await leavePartway(m); assert.equal(await refused(m), NEXT("round 21 was", "it", "")); return m; };
     const yes = await both(); await press.next(yes, 1); assert.equal(await reachedAt(yes, "both: Next"), 21);
     // What round 2 told her to do: the place in the sitting's details stays, so it is refused again, now with no link left.
     const old = await both(); await press.rip(old, null); await press.plus(old, 1);
     const state = (await getView(old.projectId)).row_states.find((s) => s.row === 48);
     assert.deepEqual([state.done, state.linked, state.in_progress, state.kept_partway], [false, false, false, true], "only the details are left");
-    assert.equal(await refused(old), "Not marked: round 21 isn't finished but is in a saved sitting. When you've knitted it, tap Next, then Mark reached. Nothing was changed.");
+    assert.equal(await refused(old), "Not marked: round 21 isn't finished but is in a saved session. When you've knitted it, tap Next, then Mark reached. Nothing was changed.");
     await press.next(old, 1); assert.equal(await reachedAt(old, "details only: Next"), 21);
     // A round counted later, over that surviving detail, then taken off again.
     const again = await both(); await press.rip(again, null); await press.plus(again, 1); await knit(again, 1); await correct(a, again.m1, 20); age(again.projectId);
@@ -667,7 +667,7 @@ try {
   });
   await test("CT db 1 (S2 round 4) a round ticked on its own after the current one: the refusal gives the Next way only, with the right number of taps, and it gets there; the plain two and three rounds keep the recipe", async () => {
     const tickAlone = (m, n) => psql(`UPDATE task_checklist_items SET is_done = true, completed_at = now() WHERE craft_part_id='${m.m1}' AND craft_row = ${27 + n};`);
-    const NEXT = (which, them, taps) => `Not marked: ${which} counted in a saved sitting, then taken off. If you knitted ${them}, tap Next${taps}, then Mark reached. Nothing was changed.`;
+    const NEXT = (which, them, taps) => `Not marked: ${which} counted in a saved session, then taken off. If you knitted ${them}, tap Next${taps}, then Mark reached. Nothing was changed.`;
     /** Round 22 left partway, then finished through 23 and lowered to 20; with `link` gone only the sitting's details name it. */
     const codex = async (link) => {
       const m = await mittensAt20(); await press.next(m, 2); await correct(a, m.m1, 21); age(m.projectId); await leavePartway(m); await press.next(m, 1); await knit(m, 1); await correct(a, m.m1, 20); age(m.projectId);
@@ -683,7 +683,7 @@ try {
       await press.next(m, 2); assert.equal(await reachedAt(m, `22 ticked alone, ${link ? "link" : "details"}: Next`), 23);
       // The recipe round 3 gave here goes in a circle: 22's partway place then stands in the way.
       const circle = await codex(link); await press.plus(circle, 2); await press.rip(circle, 21);
-      assert.match(await refused(circle), /^Not marked: round 22 isn't finished but is in a saved sitting/);
+      assert.match(await refused(circle), /^Not marked: round 22 isn't finished but is in a saved session/);
     }
     // A ticked round past the last one in the way.
     const past = async () => { const m = await mittensAt20(); await knit(m, 2); await press.next(m, 1); await correct(a, m.m1, 20); age(m.projectId); tickAlone(m, 23); return m; };

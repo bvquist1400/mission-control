@@ -110,7 +110,7 @@ await test("FR4 1 raise sheet (Mitten 1's Cuff 24 → 27): the text starts EMPTY
   assert.doesNotMatch(html, /value="k1, p1 rib"/, "never prefilled");
   assert.match(html, /aria-pressed="false"[^>]*>Same as round 21: k1, p1 rib<\/button>/);
   assert.match(html, /<option value="rib" selected="">rib<\/option>/, "work type: the last non-(est.) row's");
-  assert.match(html, /After Rnd 24 comes the step “Check: cuff 4 in from cast-on\? Then switch to US 7”\./);
+  assert.match(html, /After Rnd 24 comes the step “Cuff 4 in from cast-on\? Then switch to US 7”\./);
   assert.match(html, /aria-pressed="false"[^>]*>New rounds before it<\/button>[\s\S]*aria-pressed="false"[^>]*>New rounds after it<\/button>/);
   assert.match(html, /<p class="craft-sheet-preview">Type the pattern text for the new rounds, or pick “Same as round 21”\.<\/p>/);
   assert.match(html, /<button type="submit"[^>]*disabled=""[^>]*>Save total<\/button>/);
@@ -120,14 +120,14 @@ await test("FR4 1 raise sheet (Mitten 1's Cuff 24 → 27): the text starts EMPTY
   assert.match(typed, /<button type="submit"[^>]*disabled=""[^>]*>Save total<\/button>/);
   // Filled: the line before Save, and Save on.
   const filled = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: cuff, send, initial: { total: 27, text: "knit (US 7)", type: "stockinette", place: "after_steps" } }));
-  assert.match(filled, /<p class="craft-sheet-preview">Adds Rnd 25–27 · knit \(US 7\) at the end \(stockinette\), 36 stitches each\. The step “Check: cuff 4 in from cast-on\? Then switch to US 7” stays before Rnd 25\. The screen moves to this part\.<\/p>/);
+  assert.match(filled, /<p class="craft-sheet-preview">Adds Rnd 25–27 · knit \(US 7\) at the end \(stockinette\), 36 stitches each\. The step “Cuff 4 in from cast-on\? Then switch to US 7” stays before Rnd 25\. The screen moves to this piece\.<\/p>/);
   assert.doesNotMatch(filled, /<button type="submit"[^>]*disabled=""/);
   const before = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: cuff, send, initial: { total: 27, text: "knit (US 7)", type: "stockinette", place: "after_row" } }));
-  assert.match(before, /<p class="craft-sheet-preview">Adds Rnd 25–27 · knit \(US 7\) right after Rnd 24 \(stockinette\), 36 stitches each\. The step “Check: cuff 4 in from cast-on\? Then switch to US 7” moves after Rnd 27\. The screen moves to this part\.<\/p>/);
+  assert.match(before, /<p class="craft-sheet-preview">Adds Rnd 25–27 · knit \(US 7\) right after Rnd 24 \(stockinette\), 36 stitches each\. The step “Cuff 4 in from cast-on\? Then switch to US 7” moves after Rnd 27\. The screen moves to this piece\.<\/p>/);
   // No step after the last row (Mitten 2 from 31): the plain line, the FR3 review's words.
   const v2 = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 24, active: "gusset" }));
   const two = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view: v2, part: v2.parts.find((p) => p.id === "cuff"), send, initial: { total: 34, text: "knit (US 7)", type: "stockinette" } }));
-  assert.match(two, /Adds Rnd 32–34 · knit \(US 7\) at the end \(stockinette\), 36 stitches each\. The screen moves to this part\./);
+  assert.match(two, /Adds Rnd 32–34 · knit \(US 7\) at the end \(stockinette\), 36 stitches each\. The screen moves to this piece\./);
   assert.doesNotMatch(two, /New rounds before it/);
   const src = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
   assert.match(src, /const textOk = typed !== "" \|\| text\.same;/);
@@ -139,7 +139,7 @@ await test("FR4 1 the raise's line names where the rows go when a step follows t
   const base = { label: "Row", add: [456, 457, 458], lastRow: 455, text: "knit", type: "garter", units: 40, onScreen: true, steps };
   assert.equal(A.raiseSummary({ ...base, place: "after_row" }), "Adds Row 456–458 · knit right after Row 455 (garter), 40 stitches each. The step “Bind off loosely” moves after Row 458.");
   assert.equal(A.raiseSummary({ ...base, place: "after_steps" }), "Adds Row 456–458 · knit at the end (garter), 40 stitches each. The step “Bind off loosely” stays before Row 456.");
-  assert.equal(A.raiseSummary({ ...base, steps: [], place: null, onScreen: false }), "Adds Row 456–458 · knit at the end (garter), 40 stitches each. The screen moves to this part.");
+  assert.equal(A.raiseSummary({ ...base, steps: [], place: null, onScreen: false }), "Adds Row 456–458 · knit at the end (garter), 40 stitches each. The screen moves to this piece.");
   const view = C.buildCraftView(scarf({ steps: [[455, "Bind off loosely"]] }));
   assert.deepEqual(C.trailingStepsOf(view, "scarf"), [{ id: "step-0", text: "Bind off loosely" }]);
   assert.deepEqual(C.trailingStepsOf(C.buildCraftView(mittenOneNow()), "cuff"), [{ id: "check-cuff", text: CHECK_TEXT }]);
@@ -172,8 +172,8 @@ await test("FR4 2 only a check at the CURRENT row gates Row done; older passed, 
   assert.equal(s.active_part.current_row, 301);
   assert.deepEqual(s.due_checks, []);
   assert.deepEqual(s.earlier_checks.map((c) => [C.checkBeforeText(c), c.text]), [["Before Row 121:", "Re-time at 15 in"], ["Before Row 251:", "Join skein 2"]]);
-  assert.equal(C.earlierStepsText(2), "2 earlier steps not ticked");
-  assert.equal(C.earlierStepsText(1), "1 earlier step not ticked");
+  assert.equal(C.earlierStepsText(2), "2 earlier steps not done");
+  assert.equal(C.earlierStepsText(1), "1 earlier step not done");
   // The current-row check card stays as it is (Gusset round 17).
   const g = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 31, gussetDone: 16, active: "gusset" }));
   assert.deepEqual(ids(g.due_checks), ["check-gus"]);
@@ -184,7 +184,7 @@ await test("FR4 2 only a check at the CURRENT row gates Row done; older passed, 
 await test("FR4 2 the screen: one quiet line (collapsed), its list with Done on each and Mark all done; the card above Now only for the current row", () => {
   const view = C.buildCraftView(scarf({ n: 455, done: 300, steps: [[120, "Re-time at 15 in"], [250, "Join skein 2"]] }));
   const html = renderToStaticMarkup(createElement(CraftScreen, { view }));
-  assert.match(html, /<button type="button" class="craft-earlier-line" aria-expanded="false" aria-controls="craft-earlier-list"><span>2 earlier steps not ticked<\/span>/);
+  assert.match(html, /<button type="button" class="craft-earlier-line" aria-expanded="false" aria-controls="craft-earlier-list"><span>2 earlier steps not done<\/span>/);
   assert.doesNotMatch(html, /craft-due-checks/);
   const list = renderToStaticMarkup(createElement(EarlierSteps, { checks: view.earlier_checks, busy: null, onDone: () => {}, defaultOpen: true }));
   assert.match(list, /aria-expanded="true"/);
@@ -201,7 +201,7 @@ await test("FR4 2 \"Count … anyway\" lets Brent carry on (slice 2: Not yet cou
   assert.match(src, /onNotYet=\{\(\) => checkFirst\(\)\.notYet\(\)\} onAnyway=\{\(\) => checkFirst\(\)\.anyway\(\)\}/);
   const g = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 31, gussetDone: 16, active: "gusset" }));
   const html = renderToStaticMarkup(createElement(CheckFirstSheet, { view: g, onClose: () => {}, onYes: async () => null, onNotYet: () => {}, onAnyway: () => {} }));
-  assert.match(html, /Yes ticks the step, then round 17\.[\s\S]*Not yet counts nothing\.[\s\S]*>Count round 17 anyway<\/button><small>The step moves to your earlier steps\.<\/small>/);
+  assert.match(html, /Yes marks the step done, then round 17\.[\s\S]*Not yet counts nothing\.[\s\S]*>Count round 17 anyway<\/button><small>The step moves to your earlier steps\.<\/small>/);
   // After that Row done (round 17 ticked, the check not), the check is an earlier step and Row done no longer asks.
   const after = C.buildCraftView(mitten({ castOnDone: true, cuffDone: 31, gussetDone: 17, active: "gusset" }));
   assert.deepEqual([after.active_part.current_row, ids(after.due_checks), ids(after.earlier_checks)], [18, [], ["check-gus"]]);
@@ -254,7 +254,7 @@ await test("FR4 4 (Astra 2) a step after the project's last row (\"Bind off\") i
   const other = structuredClone(m); other.items.forEach((i) => { if (i.craft_part_id === "cuff" && i.craft_row > 20) i.is_done = false; });
   const ov = C.buildCraftView(other);
   assert.deepEqual([ov.active_part.id, ov.active_part.finished, ids(ov.after_last_checks)], ["cuff", false, ["bind"]]);
-  assert.match(rightPane(renderToStaticMarkup(createElement(CraftScreen, { view: ov }))), /1 earlier step not ticked/);
+  assert.match(rightPane(renderToStaticMarkup(createElement(CraftScreen, { view: ov }))), /1 earlier step not done/);
 });
 
 // ── 5. Payload ───────────────────────────────────────────────────────────────────

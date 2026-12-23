@@ -12,6 +12,7 @@ import { CraftTextile } from "@/components/craft/CraftTextile";
 import { CraftYarnTools, type YarnToolsProps } from "@/components/craft/CraftYarnTools";
 import { checkBeforeText, sectionWordOf, upcomingWithChecks, type CraftView, type UpcomingEntry } from "@/lib/craft";
 import { namedRowText } from "@/lib/craft/actions";
+import { stepWords } from "@/lib/craft/counter";
 import { roundWords } from "@/lib/craft/measured";
 import { patternModel, type PatternSection } from "@/lib/craft/pattern-view";
 import type { RavelryState } from "@/lib/ravelry/types";
@@ -81,8 +82,8 @@ function PatternTab({ view, busy, on, ravelry, link }: Pick<DetailsProps, "view"
             <div className="ck-sec-in">{section.text.map((line, i) => <p key={i}>{line}</p>)}{section.small.map((line, i) => <small key={i}>{line}</small>)}
               {section.state === "now" && <NextRows view={view} section={section} />}</div>
           </details>
-        ))}</div> : view.parts.length ? <><p>All parts finished.</p><ul className="ck-secs">{view.parts.map((entry) => <li key={entry.id} className="ck-sec ck-sec-flat"><span className="ck-status" data-state="done"><Icon name="check" /></span>{entry.name}</li>)}</ul></>
-          : <p>This project has no craft parts yet.</p>}
+        ))}</div> : view.parts.length ? <><p>All pieces finished.</p><ul className="ck-secs">{view.parts.map((entry) => <li key={entry.id} className="ck-sec ck-sec-flat"><span className="ck-status" data-state="done"><Icon name="check" /></span>{entry.name}</li>)}</ul></>
+          : <p>This project has no pieces yet.</p>}
         {ravelry && <div className="ck-ravel"><button type="button" onClick={on.ravelry}><Icon name="yarn" />Ravelry<Icon name="right" /></button><small>{link?.pattern?.name ?? link?.project.title ?? "Not linked yet"}</small></div>}
       </div>
     </>
@@ -107,7 +108,7 @@ function NextRows({ view, section }: { view: CraftView; section: PatternSection 
       <h3 className="ck-next-head">{section.rows ? `Next ${part.row_word}s` : "Steps coming up"}</h3>
       <ol className="craft-next">{all.map((entry) => entry.kind === "row"
         ? <li key={entry.id} className="craft-next-row" data-section-start={starts.has(entry.id) ? "" : undefined}>{starts.has(entry.id) && <b className="craft-then-sec">{entry.section}</b>}<span>{entry.word ?? part.row_word} {entry.n ?? entry.row}</span><p>{(entry.row === part.current_row && roundWords(view.current_facts)) || entry.words || entry.text}</p></li>
-        : <li key={`check-${entry.check.id}`} className="craft-next-check">{before(entry.check)} {entry.check.text}</li>)}</ol>
+        : <li key={`check-${entry.check.id}`} className="craft-next-check">{before(entry.check)} {stepWords(entry.check.text)}</li>)}</ol>
     </>
   );
 }
@@ -117,7 +118,7 @@ function NotesTab({ view, busy, onAdd, onDelete }: { view: CraftView; busy: stri
   return (
     <div className="ck-pattern craft-inside">
       <div className="ck-pattern-head"><h2>My notes</h2><button type="button" className="ck-outline" onClick={onAdd}><Icon name="plus" />Add note</button></div>
-      {view.notes.length > 0 ? <><p className="craft-meta craft-wholepiece">Whole-piece history: a note&apos;s row counts from the piece&apos;s first row, not from its section.</p><ul className="craft-notes">{view.notes.map((note) => <li key={note.id}><small>{"section" in note && note.section ? movedNoteLabel(note, view) : note.row ? `${view.parts.find((p) => p.id === note.part_id)?.part_row_word === "round" ? "Round" : "Row"} ${note.row}` : movedNoteLabel(note, view)} · {note.created_at.slice(0, 10)}</small><p>{note.text}</p>
+      {view.notes.length > 0 ? <><p className="craft-meta craft-wholepiece">Whole-piece history: a note&apos;s row counts from the piece&apos;s first row, not from its section.</p><ul className="craft-notes">{view.notes.map((note) => <li key={note.id}><small>{"section" in note && note.section ? movedNoteLabel(note, view) : note.row ? `${"row_word" in note && note.row_word === "round" ? "Round" : "Row"} ${note.row}` : movedNoteLabel(note, view)} · {note.created_at.slice(0, 10)}</small><p>{note.text}</p>
         <button type="button" disabled={busy !== null} aria-label={`Delete note: ${note.text.slice(0, 40)}`} onClick={() => onDelete(note.id)}>Delete</button></li>)}</ul></>
         : <p className="ck-empty">Keep a note with the {view.active_part?.row_word ?? "row"} you&apos;re working on.</p>}
     </div>

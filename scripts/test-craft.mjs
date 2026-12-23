@@ -115,13 +115,13 @@ await test("SSR: blanket shows bands, next rows and separate border count", () =
     assert.ok(!/Row 5\d/.test(html.match(/<ol class="craft-next">[\s\S]*?<\/ol>/)?.[0] ?? "Row 59"), "Next rows has no second number");
 });
 await test("SSR: empty craft project renders a useful empty state", () => {
-    assert.match(render(input()), /This project has no craft parts yet/);
+    assert.match(render(input()), /This project has no pieces yet/);
 });
 await test("SSR: all finished differs from a project without parts", () => {
     const data = structuredClone(scarf);
     data.items.forEach(row => row.is_done = true);
     const html = render(data);
-    assert.match(html, /All parts finished/);
+    assert.match(html, /All pieces finished/);
     assert.doesNotMatch(html, /no craft parts yet|No parts yet/);
 });
 // Pattern first (Brent 11/11): title, active part, pattern card, compact timer, Today.
@@ -186,7 +186,7 @@ await test("SSR pattern first: finished active part shows Finished, no rows and 
 await test("SSR pattern first: no parts and all-finished show no count but keep the timer; nothing can be counted", () => {
     const allDone = structuredClone(scarf);
     allDone.items.forEach(row => row.is_done = true);
-    for (const [data, text] of [[input(), "This project has no craft parts yet."], [allDone, "All parts finished."]]) {
+    for (const [data, text] of [[input(), "This project has no pieces yet."], [allDone, "All pieces finished."]]) {
         const c = counter(render(data));
         assert.equal(c.instruction, text);
         assert.equal(c.clock, "00:00");
@@ -268,7 +268,7 @@ await test("SSR switcher: the title always opens Your projects; no select, no ca
 await test("SSR switcher: Your projects lists each with its section and place, each a link to its own screen, the shown one marked", () => {
     const { html, lines } = projectLines(craftModel.buildCraftProjectList(listInput()), blanketId, "Personal — Test Blanket");
     assert.deepEqual(lines, [
-        ["Personal — Empty Craft", "No parts yet", "link"],
+        ["Personal — Empty Craft", "No pieces yet", "link"],
         ["Personal — Test Blanket", "Tree 2 · Row 7 of 19", "here"],
         ["Personal — Test Scarf", "Rows 101–200 · Row 19 of 100", "link"],
     ]);

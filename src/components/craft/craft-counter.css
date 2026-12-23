@@ -93,6 +93,9 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-cue b { display: block; font-size: 16px; font-weight: 650; text-wrap: pretty; overflow-wrap: anywhere; }
 .ck-cue span { display: block; margin-top: 2px; font-size: 14px; text-wrap: pretty; overflow-wrap: anywhere; }
 .ck-cue > .ck-i { width: 25px; height: 25px; }
+/* Match on the piece's own open section: a quiet line under the measuring words, a full-size target without height. */
+.ck-cue-also { display: inline-block; min-height: 44px; margin-block: -6px -12px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-size: 14px; font-weight: 650; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.ck-cue-also:disabled { opacity: .5; cursor: default; }
 .ck-outline { border: 1px solid var(--clay-outline); }
 .ck-left .ck-outline { padding: 0 15px; border: 1px solid var(--clay-outline); background: var(--clay-base); color: var(--clay-accent); font-size: 14px; white-space: nowrap; }
 .ck-left .ck-cue .ck-outline { border-color: color-mix(in srgb, var(--clay-accent) 38%, transparent); }

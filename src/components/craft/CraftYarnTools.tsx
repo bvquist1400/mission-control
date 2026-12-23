@@ -11,6 +11,7 @@ import { RavelryLine, yarnFacts, type LastSend } from "@/components/craft/CraftR
 import type { GearFocus } from "@/components/craft/CraftGear";
 import type { Send } from "@/components/craft/CraftSheets";
 import type { CraftView } from "@/lib/craft";
+import { toolWord } from "@/lib/craft/needles";
 import { gaugeInGear, parseRowGauge, rowGaugeText } from "@/lib/craft/pattern-view";
 import type { RavelryLinkView, RavelryState } from "@/lib/ravelry/types";
 
@@ -33,10 +34,10 @@ export function CraftYarnTools({ view, ravelryLink: link, ravelryOpen, lastSend,
         ))}</ul> : yarns && <p>No yarn listed yet.</p>}
         <button type="button" className="rv-go" onClick={() => on.gear("yarn")}>{yarns ? "Add yarn" : "Open the yarn list"}</button>
       </section>
-      <section className="ck-tool" aria-label="Needles"><h3>{view.craft === "crochet" ? "Hook" : "Needles"}</h3>
-        <p>{view.gear ?? "No needles line yet."} <button type="button" className="rv-go" onClick={() => on.gear("needles")} aria-label="Edit the needles line">{view.gear ? "Edit" : "Add"}</button></p>
+      <section className="ck-tool" aria-label={view.craft === "crochet" ? "Hook" : "Needles"}><h3>{view.craft === "crochet" ? "Hook" : "Needles"}</h3>
+        <p>{view.gear ?? `No ${toolWord(view.craft)} line yet.`} <button type="button" className="rv-go" onClick={() => on.gear("needles")} aria-label={`Edit the ${toolWord(view.craft)} line`}>{view.gear ? "Edit" : "Add"}</button></p>
       </section>
-      <RowGauge value={view.row_gauge} hint={gaugeInGear(view.gear)} fromRavelry={Boolean(link)} offline={offline} 
+      <RowGauge value={view.row_gauge} hint={gaugeInGear(view.gear)} fromRavelry={Boolean(link)} offline={offline} measures={view.has_measured !== false} tool={toolWord(view.craft)}
         onSave={async (value) => (await send("row-gauge", { rows_per_inch: value })).error} />
       <section className="ck-tool" aria-label="Pattern"><h3>Pattern</h3>
         {link?.pattern ? <p>{link.pattern.name}{link.pattern.designer && <small>{link.pattern.designer}</small>}</p> : <p>{link ? "No Ravelry pattern on this project." : "No pattern linked."}</p>}
@@ -52,7 +53,7 @@ export function CraftYarnTools({ view, ravelryLink: link, ravelryOpen, lastSend,
 }
 
 /** "7 rows per inch · Edit"; the form saves with Enter, and an empty box with Clear takes the gauge away. */
-export function RowGauge({ value, hint, fromRavelry, offline, onSave, startOpen = false }: { value: number | null; hint: string | null; fromRavelry: boolean; offline: boolean; onSave: (value: number | null) => Promise<string | null>; startOpen?: boolean }) {
+export function RowGauge({ value, hint, fromRavelry, offline, onSave, startOpen = false, measures = true, tool = "needles" }: { measures?: boolean; tool?: string; value: number | null; hint: string | null; fromRavelry: boolean; offline: boolean; onSave: (value: number | null) => Promise<string | null>; startOpen?: boolean }) {
   const [text, setText] = useState<string | null>(startOpen ? (value === null ? "" : String(value)) : null);
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   async function save(next: number | null) {
@@ -81,8 +82,8 @@ export function RowGauge({ value, hint, fromRavelry, offline, onSave, startOpen 
         </form>
       )}
       {state.error && <p className="ck-tool-error" role="alert">{state.error}</p>}
-      {hint && <small>{fromRavelry ? "Ravelry's gauge" : "In your needles line"}: {hint}</small>}
-      {value === null && text === null && <small>With it, a measured section also says about how long it is so far.</small>}
+      {hint && <small>{fromRavelry ? "Ravelry's gauge" : `In your ${tool} line`}: {hint}</small>}
+      {value === null && text === null && measures && <small>With it, a measured section also says about how long it is so far.</small>}
     </section>
   );
 }

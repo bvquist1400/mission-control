@@ -121,7 +121,7 @@ await test("Item 3: a row in no segment uses its own task's rows in that piece a
 });
 await test("Item 3: the Now card shows the words without their leading \"Rnd N\" on 'straight' pieces, and keeps them on 'label' pieces", () => {
   assert.equal(K.counterWords("Rnd 50 · k2tog around the markers", "straight"), "k2tog around the markers");
-  assert.equal(K.counterWords("Rnd 17 (est.) · knit", null), "knit (est.)", "the est. tag is kept, after the words");
+  assert.equal(K.counterWords("Rnd 17 (est.) · knit", null), "knit", "rule 11: no est. tag on the counter");
   assert.equal(K.counterWords("Row 3: sc across", "straight"), "sc across");
   assert.equal(K.counterWords("k2tog around", "straight"), "k2tog around");
   assert.equal(K.counterWords("Rnd 4–6 · knit", "straight"), "Rnd 4–6 · knit", "a range is left as written");
@@ -220,7 +220,7 @@ await test("Item 2: Undo rows, Fix count, Log sitting and the toasts' words name
     assert.match(log, new RegExp(`${before} .*${here}`), `${name}: Log sitting picker names the sections`);
     const undo = plain(renderToStaticMarkup(createElement(UndoRowsSheet, props)));
     assert.match(undo, new RegExp(`Go back to ${before}`), `${name}: Undo rows`);
-    assert.match(undo, new RegExp(`unticks ${before.replace(" · R", " r")}`), `${name}: Undo rows unticks`);
+    assert.match(undo, new RegExp(`takes off ${before.replace(" · R", " r")}`), `${name}: Undo rows unticks`);
     assert.match(undo, new RegExp(`${before} next\\.`), `${name}: Undo rows summary`);
     const fix = plain(renderToStaticMarkup(createElement(FixCountSheet, props)));
     assert.match(fix, new RegExp(`Now on ${here}\\.`), `${name}: Fix count`);
@@ -250,8 +250,8 @@ await test("Mark reached texts (Clay, item 5): toast \"Hand reached at 15 rounds
   const lines = K.reachPreviewLines(reachPlan, "Top decreases");
   assert.deepEqual(lines, [
     "15 rounds recorded. Remove rounds 16–21?",
-    "Hand: they were never knitted (1 plain, 5 marked est.). Their numbers stay free, so nothing after them moves.",
-    "Ticks ‘hand 3 in above the thumb gap’.",
+    "Hand: they were never knitted (1 plain, 5 estimated). Their numbers stay free, so nothing after them moves.",
+    "Marks ‘hand 3 in above the thumb gap’ done.",
     "Top decreases and every other section are unchanged.",
   ]);
   assert.doesNotMatch(lines.join(" "), /reached at|Hand reached/i, "success words are the toast's only");
@@ -265,7 +265,7 @@ await test("Mark reached texts (Clay, item 5): toast \"Hand reached at 15 rounds
   // After a raise the refusal says the total changed, never that rounds were ticked or saved (round 2).
   assert.equal(K.undoRefusalText({ reason: "total_changed", total: 56, was: 54 }, "round", "reached"), "The total changed since (now 56 rounds, was 54), so Mark reached can't be undone. Nothing was changed.");
   assert.doesNotMatch(K.undoRefusalText({ reason: "changed_since" }, "round", "reached"), /ticked|saved/);
-  assert.equal(K.reachRefusalText({ ...reachPlan, offered: false, reason: "stopped", stop: { id: "r46", row: 46, n: 19, text: "knit", reason: "in_sitting" } }), "Mark reached can't remove round 19 of Hand: it is in a saved sitting. Nothing was changed.");
+  assert.equal(K.reachRefusalText({ ...reachPlan, offered: false, reason: "stopped", stop: { id: "r46", row: 46, n: 19, text: "knit", reason: "in_sitting" } }), "Mark reached can't remove round 19 of Hand: it is in a saved session. Nothing was changed.");
 });
 await test("Cue (Clay): ruler icon, bold \"Measure\" with the measurement words (no \"Check:\" or \"?\"), outline \"Mark reached\" button; none without a plan", () => {
   const v = buildCraftView({ ...mitten(), reach: reachPlan });

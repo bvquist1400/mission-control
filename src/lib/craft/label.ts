@@ -54,3 +54,9 @@ export function craftLabelWords(text: string | null | undefined): string {
   const words = label ? (label.ranged ? label.rest.replace(RANGE_TAIL, "") : label.rest).replace(EST_SEP, "") : (text ?? "");
   return words.replace(/\(est\.\)/gi, "").replace(WS_RUN, "").toLowerCase();
 }
+
+/** A plain step's words as the counter says them: without the pattern's "Check:" in front (rule 11). */
+export function stepWords(text: string): string {
+  const rest = text.replace(/^\s*check:\s*/i, "");
+  return rest === text ? text : rest.charAt(0).toUpperCase() + rest.slice(1);
+}

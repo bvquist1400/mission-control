@@ -177,7 +177,7 @@ await test("View notes: newest first, at most 50; Remove words name craft screen
   const out = buildCraftView(v);
   assert.equal(out.notes.length, 50);
   assert.ok(out.notes[0].created_at >= out.notes[1].created_at);
-  assert.equal(removeBlockersText(["notes", "sittings"]), "notes and craft screen sittings");
+  assert.equal(removeBlockersText(["notes", "sittings"]), "notes and saved sessions");
 });
 
 // ── FR1 (fix round 1): timed sittings across a part end, stale sheets, the toast, Change total's units ──
@@ -272,7 +272,7 @@ await test("FR1 Delete note (Astra follow-up): the screen's Delete sends DELETE 
 await test("FR1 Change total (Fable R9, pure): new rows copy the last row's stitches and type when the part has no stitch count; else the part's count; the sheet says so", () => {
   const r = states(10, 2).map((s) => ({ ...s, units: 36 + s.row, type: "stockinette" }));
   assert.equal(A.addedRowsText("round", r, null), "New rounds copy round 10: 46 stitches each and its stitch type (stockinette).");
-  assert.equal(A.addedRowsText("row", r, 30), "New rows get the part's 30 stitches and row 10's stitch type (stockinette).");
+  assert.equal(A.addedRowsText("row", r, 30), "New rows get the piece's 30 stitches and row 10's stitch type (stockinette).");
   assert.equal(A.addedRowsText("row", [], 30), null);
   const v = input([part("Hand", 3)], rows("Hand", 3, 1).map((x) => ({ ...x, unit_count: 40, work_type: "rib" })));
   assert.deepEqual(buildCraftView(v).row_states.map((s) => [s.units, s.type]), [[40, "rib"], [40, "rib"], [40, "rib"]]);

@@ -22,10 +22,10 @@ import {
   raiseDefaults, raiseSummary, rowLabelOf, namedPlaceText, namedPlaceShort, namedRowText, namedRowsText, namedRowsShort, isLongSection, stripSection, type OtherPartRows, type RowNames,
 } from "@/lib/craft/actions";
 import {
-  measureWords, reachPreviewLines, relabelCommitOutcome, relabelFixPairs, relabelKeepLine, relabelWhyNot, undoRefusalText,
+  measureWords, reachPreviewLines, relabelCommitOutcome, relabelFixPairs, relabelKeepLine, relabelWhyNot, stepWords, undoRefusalText,
   type ReachPlan, type RelabelAction, type RelabelChoice, type RelabelPlan, type RelabelSection,
 } from "@/lib/craft/counter";
-import { counterRefusalText, fixCountSectionText } from "@/lib/craft/measured";
+import { counterRefusalText, fixCountSectionText, ownName, planSentence, repeatCountText } from "@/lib/craft/measured";
 
 export type Send = (kind: "row" | "quiet-timer" | "timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows" | "reach" | "relabel"
   | "reached" | "convert" | "switch-back" | "raise-undo" | "match" | "add-back" | "row-gauge" | "break", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
@@ -152,7 +152,7 @@ const withoutLongSection = (names: RowNames, rows: readonly number[]): RowNames 
   return only && isLongSection(only) ? stripSection(names, only) : names;
 };
 /** "Hand · Round 16 next." (the section and number Now will show), or that every row is ticked. */
-const nextSentence = (word: RowWord, next: number, total: number, names: RowNames) => (next > total ? `Every ${word} is ticked.` : `${namedPlaceText(word, next, names)} next.`);
+const nextSentence = (word: RowWord, next: number, total: number, names: RowNames) => (next > total ? `Every ${word} is done.` : `${namedPlaceText(word, next, names)} next.`);
 
 // ── Log sitting ─────────────────────────────────────────────────────────────
 function logForm(view: CraftView, part: Part): LogForm {
@@ -306,8 +306,8 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
   // A long section name is said once in the summary: the rows after it ("row 16", "Round 14 next") drop it when they are in that same section.
   const later: RowNames = frog ? withoutLongSection(names, frog.ripped) : names;
   const ripSummary = !frog || !frog.ripped.length ? null
-    : `Unticks ${namedRowsText(word, frog.ripped, names)}${frog.partway !== null ? `. ${namedRowText(word, frog.partway, later)}, only partly done, comes out of its sitting` : ""}. `
-      + `${leftOut ? `${leftOut} ${leftOut === 1 ? "sitting" : "sittings"} left out of speed. ` : "Speed: no sitting left out. "}${nextSentence(word, frog.from, part.total_rows, later)}`;
+    : `Takes off ${namedRowsText(word, frog.ripped, names)}${frog.partway !== null ? `. ${namedRowText(word, frog.partway, later)}, only partly done, comes out of its session` : ""}. `
+      + `${leftOut ? `${leftOut} ${leftOut === 1 ? "session" : "sessions"} left out of speed. ` : "Speed: nothing left out. "}${nextSentence(word, frog.from, part.total_rows, later)}`;
   return (
     <Sheet open={open} onClose={onClose} title={mode === "rip" ? "Ripped back" : `Undo ${word}s`}>
       <form onSubmit={submit}>
@@ -317,7 +317,7 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
         </div>
         {mode === "undo" ? (
           <>
-            <p className="craft-sheet-sub">Ticked by mistake? This unticks them. Sittings and speed stay as they are (like Fix count).</p>
+            <p className="craft-sheet-sub">Counted by mistake? This takes them off. Your saved time and speed stay as they are (like Fix count).</p>
             {choices.length ? (
               <fieldset className="craft-choices">
                 <legend>Go back to</legend>
@@ -330,24 +330,24 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
                       <label data-on={to === row ? "true" : undefined}>
                         <input type="radio" name="craft-undo" value={row} checked={to === row} onChange={() => setTo(row)} />
                         <span>{namedPlaceShort(word, row, names)}</span>
-                        <small>unticks {namedRowsShort(word, fixCountPlan(view.row_states, part.total_rows, row, part.current_row).untick, names)}</small>
+                        <small>takes off {namedRowsShort(word, fixCountPlan(view.row_states, part.total_rows, row, part.current_row).untick, names)}</small>
                       </label>
                     </Fragment>
                   );
                 })}
               </fieldset>
-            ) : <p className="craft-sheet-hint">No ticked {word}s to undo.</p>}
+            ) : <p className="craft-sheet-hint">No {word}s done to undo.</p>}
             {reachedLine}
-            {plan && plan.linked.length > 0 && <p className="craft-sheet-hint">{namedRowsShort(word, plan.linked, names)} {plan.linked.length === 1 ? "is" : "are"} in a saved sitting; the sitting stays as it is.</p>}
+            {plan && plan.linked.length > 0 && <p className="craft-sheet-hint">{namedRowsShort(word, plan.linked, names)} {plan.linked.length === 1 ? "is" : "are"} in a saved session; the session stays as it is.</p>}
           </>
         ) : (
           <>
-            <p className="craft-sheet-sub">Pulled these {word}s out? They are unticked and their time is left out of speed. The minutes stay in your daily time.</p>
+            <p className="craft-sheet-sub">Pulled these {word}s out? They come off your count and their time is left out of speed. The minutes stay in your daily time.</p>
             {ripMin !== null && ripMax !== null && ripFrom !== null ? (
               <RowPicker id="craft-rip-from" label={`First ${word} pulled out`} word={word} names={names} value={ripFrom} options={[...ripChoices].sort((a, b) => a - b)}
                 hint={frog && frog.ripped.length ? `rips ${namedRowsShort(word, frog.ripped, names)}` : undefined}
                 onChange={(value) => { setRipFrom(value === null ? ripMax : value); setExclude([]); }} />
-            ) : <p className="craft-sheet-hint">No ticked {word}s to rip back.</p>}
+            ) : <p className="craft-sheet-hint">No {word}s done to rip back.</p>}
             {reachedLine}
             {frog && frog.ripped.length > 0 && (
               <div className="craft-rip">
@@ -359,7 +359,7 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
                 )}
                 {frog.partly.length > 0 && (
                   <fieldset className="craft-rip-partly">
-                    <legend>Partly ripped: tick to leave out of speed too</legend>
+                    <legend>Partly ripped: leave these out of speed too</legend>
                     {frog.partly.map((s) => (
                       <label key={s.id} data-on={exclude.includes(s.id) ? "true" : undefined}>
                         <input type="checkbox" checked={exclude.includes(s.id)}
@@ -376,7 +376,7 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
                     <ul>{frog.already.map((s) => <li key={s.id}>{sittingLine(s)}{s.exclude_reason ? ` · ${s.exclude_reason}` : ""}</li>)}</ul>
                   </section>
                 )}
-                {!frog.all.length && !frog.partly.length && !frog.already.length && <p className="craft-sheet-hint">No saved sitting has these {word}s, so speed doesn&apos;t change.</p>}
+                {!frog.all.length && !frog.partly.length && !frog.already.length && <p className="craft-sheet-hint">No saved session has these {word}s, so speed doesn&apos;t change.</p>}
               </div>
             )}
             <div className="craft-field">
@@ -386,8 +386,8 @@ export function UndoRowsSheet({ open, onClose, view: live, part: livePart, send,
           </>
         )}
         <Foot changed={notice} error={state.error}
-          hint={mode === "rip" ? `Fix count puts the ${word}s back; the sittings stay left out of speed.` : null}
-          summary={mode === "rip" ? ripSummary : plan && plan.untick.length ? `Unticks ${namedRowsShort(word, plan.untick, names)}. ${nextSentence(word, plan.next, part.total_rows, withoutLongSection(names, plan.untick))}` : null}
+          hint={mode === "rip" ? `Fix count puts the ${word}s back; the sessions stay left out of speed.` : null}
+          summary={mode === "rip" ? ripSummary : plan && plan.untick.length ? `Takes off ${namedRowsShort(word, plan.untick, names)}. ${nextSentence(word, plan.next, part.total_rows, withoutLongSection(names, plan.untick))}` : null}
           busy={state.busy} onCancel={onClose} saveLabel={changed ? CHANGED_LABEL : mode === "rip" ? "Rip back" : "Undo"}
           disabled={!changed && (mode === "rip" ? !frog || !frog.ripped.length : !plan || !plan.untick.length)} />
       </form>
@@ -468,8 +468,8 @@ export function BandCloseSheet({ check, onClose, part, send }: { check: BandChec
     <Sheet open title={`${check.name} is finished`} onClose={onClose}>
       <form onSubmit={confirm}>
         <p className="craft-check-q">{count ? `Count is ${count}?` : "Count the last row?"}</p>
-        <p className="craft-sheet-hint">{check.count_source === "item" ? `From the band's step “${check.item_text}”.` : check.count_source === "part" ? `The part's stitch count (the band has no count step).` : "Neither the band nor the part has a stitch count."}</p>
-        <p className="craft-sheet-sub">Confirm ticks the count step and marks {check.name} Done. Not now leaves the {part.row_word} ticked and the band open; the check stays on the screen.</p>
+        <p className="craft-sheet-hint">{check.count_source === "item" ? `From the step “${stepWords(check.item_text ?? "")}”.` : check.count_source === "part" ? "The piece's stitch count (there is no count step)." : "There is no stitch count for this yet."}</p>
+        <p className="craft-sheet-sub">Confirm marks the count step and {check.name} done. Not now leaves them open, and the check stays on the screen.</p>
         <ErrorLine text={state.error} />
         <div className="craft-sheet-actions">
           <Button type="button" variant="secondary" size="lg" onClick={onClose} disabled={state.busy}>Not now</Button>
@@ -497,7 +497,7 @@ export function ChangeTotalSheet({ open, onClose, view: live, part: livePart, se
   const { view, part } = snap;
   const word = part.row_word as RowWord;
   const nowPart = live.parts.find((entry) => entry.id === part.id) ?? null;
-  const changed = !nowPart ? "This part changed on another screen. Close this and check the count."
+  const changed = !nowPart ? "This piece changed on another screen. Close this and check the count."
     : nowPart.total_rows !== part.total_rows ? `Your total changed on another screen (now ${nowPart.total_rows} ${word}s). Check and save again.` : null;
   const rows = useMemo(() => partRowsOf(view, part.id), [view, part.id]);
   const label = rowLabelOf(rows, word);
@@ -541,7 +541,7 @@ export function ChangeTotalSheet({ open, onClose, view: live, part: livePart, se
   return (
     <Sheet open={open} onClose={onClose} title={`Change total ${word}s`}>
       <form onSubmit={submit} className="craft-total-form">
-        <p className="craft-sheet-sub">{part.name}: {part.total_rows} {word}s now{part.finished ? ", all ticked" : ""}. Change total adds {word}s at the end.</p>
+        <p className="craft-sheet-sub">{part.name}: {part.total_rows} {word}s now{part.finished ? ", all done" : ""}. Change total adds {word}s at the end.</p>
         <p className="craft-clay-note">Finished a stretch early? Use <strong>Mark reached</strong> on its measuring step. It removes only the {word}s you never knitted, and you can undo it.</p>
         <Stepper id="craft-total" label={`Total ${word}s`} min={part.total_rows} max={CRAFT_MAX_ROWS} value={value} onChange={setValue} />
         {plan?.kind === "add" && (
@@ -549,7 +549,7 @@ export function ChangeTotalSheet({ open, onClose, view: live, part: livePart, se
             {/* FR5 (Opus 3-4, Sol 3): where the new rows go comes first, right under the total, so it is in view above the sticky foot at 360 px. */}
             {steps.length > 0 && (
               <div className="craft-field craft-total-place">
-                <p className="craft-total-step">After {label} {last?.row} comes {steps.length === 1 ? "the step" : "the steps"} {steps.map((step) => `“${step.text}”`).join(" and ")}.</p>
+                <p className="craft-total-step">After {label} {last?.row} comes {steps.length === 1 ? "the step" : "the steps"} {steps.map((step) => `“${stepWords(step.text)}”`).join(" and ")}.</p>
                 <div className="craft-toggle" role="group" aria-label={`Where the new ${word}s go`}>
                   <Button type="button" variant="toggle" size="sm" active={place === "after_row"} onClick={() => setPlace("after_row")}>New {word}s before it</Button>
                   <Button type="button" variant="toggle" size="sm" active={place === "after_steps"} onClick={() => setPlace("after_steps")}>New {word}s after it</Button>
@@ -647,11 +647,11 @@ export function CounterUndoSheet({ kind, changes, word, send, onClose, onDone, i
     onDone(reply, change);
   }
   const what = (change: CraftCounterChange) => change.kind === "mark_reached"
-    ? `Opens ${change.section_name ?? "the section"} again at the same count${change.check_text ? ` and unticks ‘${measureWords(change.check_text)}’` : ""}. Nothing you knitted changes.`
+    ? `Opens ${change.section_name ?? "the section"} again at the same count${change.check_text ? ` and opens ‘${measureWords(change.check_text)}’ again` : ""}. Nothing you knitted changes.`
     : change.kind === "switch_back"
-      ? `Takes the ${change.count} listed ${change.count === 1 ? word : `${word}s`} out again, while none of them is ticked, edited or in a sitting.`
+      ? `Takes the ${change.count} listed ${change.count === 1 ? word : `${word}s`} out again, while none of them is done, edited or in a session.`
     : kind === "reached"
-    ? `Puts back the ${change.count} ${change.count === 1 ? word : `${word}s`} Mark reached removed${change.check_text ? ` and unticks ‘${measureWords(change.check_text)}’` : ""}.`
+    ? `Puts back the ${change.count} ${change.count === 1 ? word : `${word}s`} Mark reached removed${change.check_text ? ` and opens ‘${measureWords(change.check_text)}’ again` : ""}.`
     : kind === "relabel"
       ? `Puts back the old words of the ${change.count} ${change.count === 1 ? "label" : "labels"} the label fix changed.`
       : `Goes back to counting ${change.count === 1 ? `its ${word}` : `its ${change.count} ${word}s`} 1–${change.count} in the section${change.first_number ? ` (now ${change.first_number}–${change.last_number} as the pattern numbers it)` : ""}. No words change.`;
@@ -729,7 +729,7 @@ export function RelabelSheet({ projectId, word, partCount, send, onClose, onFixe
       <form onSubmit={submit} className="craft-relabel-sheet">
         {!plan && state.busy && <p className="craft-sheet-sub">Checking…</p>}
         {notice && <p className="craft-sheet-warn craft-sheet-changed" role="status">{notice}</p>}
-        {plan && offered.length > 0 && <p className="craft-sheet-sub">Pick what to do for each section, or nothing. Only the sections you pick change. Ticks, sittings, notes and counts stay as they are.</p>}
+        {plan && offered.length > 0 && <p className="craft-sheet-sub">Pick what to do for each section, or nothing. Only the sections you pick change. Your progress, saved time, notes and counts stay as they are.</p>}
         {plan && !offered.length && !kept.length && <p className="craft-sheet-sub">{`Every ${word} label already matches its number. Nothing to fix.`}</p>}
         {offered.map((section) => {
           const pick = picks[idOf(section)] ?? null;
@@ -783,7 +783,7 @@ export function PartsSheet({ open, onClose, view, send, onChangeTotal, estimate 
     onClose();
   }
   return (
-    <ClaySheet open={open} onClose={onClose} title="Parts">
+    <ClaySheet open={open} onClose={onClose} title="Pieces">
       <PartsList view={view} busy={state.busy} onPick={pick} onChangeTotal={onChangeTotal} estimate={estimate} />
       <ErrorLine text={state.error} />
       <div className="craft-sheet-actions craft-sheet-actions-one"><Button type="button" variant="secondary" size="lg" onClick={onClose}>Close</Button></div>
@@ -804,7 +804,7 @@ export function PartsList({ view, busy, onPick, onChangeTotal, estimate }: { vie
           {line && <span className="cp-partline">{line}</span>}
           <div className="craft-part-buttons">
             {!here && !entry.finished && <Button type="button" variant="secondary" size="sm" disabled={busy !== null} aria-busy={busy === entry.id || undefined}
-              aria-label={`Work on this part: ${entry.name}`} onClick={() => onPick(entry.id)}>{busy === entry.id ? "Saving…" : "Work on this part"}</Button>}
+              aria-label={`Work on this piece: ${entry.name}`} onClick={() => onPick(entry.id)}>{busy === entry.id ? "Saving…" : "Work on this piece"}</Button>}
             <Button type="button" variant="ghost" size="sm" disabled={busy !== null} aria-label={`Change total: ${entry.name}`} onClick={() => onChangeTotal(entry.id)}>Change total…</Button>
           </div>
         </li>
@@ -832,7 +832,7 @@ export function CheckFirstSheet({ view, onClose, onYes, onNotYet, onAnyway }: { 
   return (
     <ClaySheet open title="Not done yet" onClose={onClose}>
       <form onSubmit={yes}>
-        <ul className="craft-check-list">{checks.map((check) => <li key={check.id}><small>{checkBeforeText(check)}</small><p>{check.text}</p></li>)}</ul>
+        <ul className="craft-check-list">{checks.map((check) => <li key={check.id}><small>{checkBeforeText(check)}</small><p>{stepWords(check.text)}</p></li>)}</ul>
         <p className="craft-check-q">{words.question}</p>
         <p className="craft-sheet-sub">{words.yes}</p>
         <p className="craft-sheet-sub">{words.notYet}</p>
@@ -869,8 +869,8 @@ export function EarlierSteps({ checks, busy, onDone, defaultOpen = false }: { ch
         <div id="craft-earlier-list">
           <ul className="craft-earlier-list">{checks.map((check) => (
             <li key={check.id}>
-              <div><small>{checkBeforeText(check)}</small><p>{check.text}</p></div>
-              <Button variant="secondary" size="sm" disabled={busy !== null} aria-busy={busy === `check-${check.id}` || undefined} aria-label={`Done: ${check.text}`}
+              <div><small>{checkBeforeText(check)}</small><p>{stepWords(check.text)}</p></div>
+              <Button variant="secondary" size="sm" disabled={busy !== null} aria-busy={busy === `check-${check.id}` || undefined} aria-label={`Done: ${stepWords(check.text)}`}
                 onClick={() => onDone(`check-${check.id}`, [check.id])}>Done</Button>
             </li>
           ))}</ul>
@@ -979,7 +979,7 @@ export function AddRowsForm({ view: live, part: livePart, send, sittings, sittin
       ) : sitting ? <p className="craft-sheet-sub"><strong>{sittingChoiceText(sitting)}</strong></p> : null}
       {many && (
         <fieldset className="craft-field">
-          <legend>Part</legend>
+          <legend>Piece</legend>
           <ul className="craft-addrows-list">{view.parts.map((entry) => {
             const t = addRowsTarget(view, entry.id);
             return (
@@ -1040,13 +1040,13 @@ export interface ConvertSection {
   removed: { n: number; row: number; text: string; est: boolean }[]; rows?: { n: number; row: number; done: boolean }[]; summary: string | null; fingerprint: string | null;
   stop?: { n?: number; text?: string; reason?: string } | null; check?: { text: string } | null;
 }
-export interface ConvertPlan { offered: boolean; sections: ConvertSection[] }
+export interface ConvertPlan { offered: boolean; sections: ConvertSection[]; unchanged?: { part_name: string; name: string; why: string }[] }
 const convertWhyNot = (section: ConvertSection) => {
   const word = section.row_word === "round" ? "round" : "row";
   switch (section.reason) {
     case "no_stretch": case "no_check": return `No measuring step after its ${word}s, so there's nothing to measure to.`;
     case "words": return `${section.stop?.n ? `${word === "round" ? "Round" : "Row"} ${section.stop.n}` : `A ${word}`} has different words, so the stretch stops there.`;
-    case "in_sitting": return `${section.stop?.n ? `${word === "round" ? "Round" : "Row"} ${section.stop.n}` : `A ${word}`} is in a saved sitting, so it stays listed.`;
+    case "in_sitting": return `${section.stop?.n ? `${word === "round" ? "Round" : "Row"} ${section.stop.n}` : `A ${word}`} is in a saved session, so it stays listed.`;
     case "measured": case "already_measured": return "Already measured.";
     case "no_rows": return `No ${word}s left to convert.`;
     default: return "Can't be converted.";
@@ -1082,7 +1082,10 @@ export function ConvertSheet({ send, onClose, onConverted, initialPlan }: {
     loaded.current = true;
     void (async () => { const reply = await preview({}); took(reply, {}, null); })();
   });
-  const sections = plan?.sections ?? [];
+  // F6: with no measuring step anywhere in the project, the sheet says nothing about measuring.
+  const measures = Boolean(plan && (plan.sections.some((section) => section.offered || (section.reason !== "no_stretch" && section.reason !== "no_check"))
+    || (plan.unchanged ?? []).some((entry) => entry.why !== "no_measure")));
+  const sections = measures ? plan?.sections ?? [] : [];
   const offered = sections.filter((section) => section.offered);
   const chosen = offered.filter((section) => picked[section.key]);
   const parts = new Set(sections.map((section) => section.part_id)).size;
@@ -1105,27 +1108,28 @@ export function ConvertSheet({ send, onClose, onConverted, initialPlan }: {
   return (
     <Sheet open title="Convert this project" onClose={onClose}>
       <form onSubmit={commit} className="craft-convert">
-        <p className="craft-sheet-sub">A stretch of the same round up to a measuring step can become “knit until it measures”: the counter shows repeats completed, and you tap Mark reached when it measures. Nothing you knitted changes, and Switch back in the ⋯ menu lists the {word}s again.</p>
+        {measures && <p className="craft-sheet-sub">A stretch of the same round up to a measuring step can become “knit until it measures”: the counter shows repeats completed, and you tap Mark reached when it measures. Nothing you knitted changes, and Switch back in the ⋯ menu lists the {word}s again.</p>}
         {state.notice && <p className="craft-clay-refusal" role="status">{state.notice}</p>}
-        {plan && !offered.length && <p className="craft-clay-note">Nothing here can be converted: no stretch runs up to a measuring step.</p>}
+        {plan && !offered.length && <p className="craft-clay-note">{measures ? "Nothing here can be converted: no stretch runs up to a measuring step." : "Nothing here can be converted."}</p>}
         {sections.map((section) => {
           const word = section.row_word === "round" ? "round" : "row";
           const on = Boolean(picked[section.key]);
+          const short = ownName(section.name, section.part_name);
           const canEarlier = section.offered && section.first_row !== null && section.section_first_row !== null && section.first_row > section.section_first_row;
           const canLater = section.offered && section.first_row !== null && section.last_row !== null && section.first_row < section.last_row;
           return (
             <fieldset key={section.key} className="craft-relabel-sec craft-convert-sec">
-              <legend>{parts > 1 ? withPiece(section.part_name, section.name) : section.name}</legend>
+              <legend>{parts > 1 || short !== section.name ? withPiece(section.part_name, short) : section.name}</legend>
               {section.offered ? (
                 <>
                   <label data-on={on || undefined}>
                     <input type="checkbox" checked={on} onChange={(e) => setPicked({ ...picked, [section.key]: e.target.checked })} disabled={state.busy} />
-                    <span>Convert {section.name}</span>
-                    <small>{section.summary}</small>
+                    <span>Convert {short}</span>
+                    <small>{section.summary && planSentence(section.summary, section.part_name, section.name)}</small>
                   </label>
-                  {section.removed.length > 0 && <p className="craft-convert-rows">No longer listed: {section.removed.map((row) => `${word === "round" ? "Rnd" : "Row"} ${row.n}${row.est ? " (est.)" : ""}`).join(", ")}</p>}
+                  {section.removed.length > 0 && <p className="craft-convert-rows">No longer listed: {section.removed.map((row) => `${word === "round" ? "Rnd" : "Row"} ${row.n}`).join(", ")}</p>}
                   {(canEarlier || canLater) && (
-                    <div className="craft-convert-move" role="group" aria-label={`Where ${section.name}'s stretch starts`}>
+                    <div className="craft-convert-move" role="group" aria-label={`Where ${short}'s stretch starts`}>
                       <button type="button" disabled={state.busy || !canEarlier} onClick={() => move(section, -1)}>Start a {word} earlier</button>
                       <button type="button" disabled={state.busy || !canLater} onClick={() => move(section, 1)}>Start a {word} later</button>
                     </div>
@@ -1151,7 +1155,7 @@ export function ConvertSheet({ send, onClose, onConverted, initialPlan }: {
 export interface SwitchBackPlan {
   offered: boolean; reason: string | null; fingerprint: string | null;
   sections: { conversion_id: string; part_id: string; part_name: string; segment_id: string; name: string; knitted: number; old_estimate: number | null; add: { n: number; text: string }[]; summary: string }[];
-  completed: { name: string; part_name: string; reached_count: number | null }[];
+  completed: { name: string; part_name: string; reached_count: number | null; repeat_rows?: number | null; row_word?: string | null }[];
 }
 /**
  * Switch back: each open converted section is listed again as rounds after the last knitted one (up to its old estimate,
@@ -1187,9 +1191,9 @@ export function SwitchBackSheet({ send, onClose, onSwitched, initialPlan }: { se
   return (
     <Sheet open title="Switch back to listed rounds" onClose={onClose}>
       <form onSubmit={commit} className="craft-reach-sheet craft-switch">
-        {plan?.offered && <p className="craft-reach-head">Every round you knitted stays, with its ticks and sittings.</p>}
-        {plan?.offered && <ul className="craft-reach-lines">{plan.sections.map((section) => <li key={section.conversion_id}>{section.summary}</li>)}</ul>}
-        {plan && plan.completed.length > 0 && plan.offered && <p className="craft-clay-note">{plan.completed.map((entry) => `${entry.name}${entry.reached_count !== null ? ` (reached at ${entry.reached_count})` : ""}`).join(", ")} {plan.completed.length === 1 ? "is" : "are"} completed and {plan.completed.length === 1 ? "stays" : "stay"} as {plan.completed.length === 1 ? "it is" : "they are"}.</p>}
+        {plan?.offered && <p className="craft-reach-head">Every round you knitted stays, with its saved time.</p>}
+        {plan?.offered && <ul className="craft-reach-lines">{plan.sections.map((section) => <li key={section.conversion_id}>{withPiece(section.part_name, ownName(section.name, section.part_name))}: {planSentence(section.summary, section.part_name, section.name)}</li>)}</ul>}
+        {plan && plan.completed.length > 0 && plan.offered && <p className="craft-clay-note">{plan.completed.map((entry) => `${entry.name}${entry.reached_count !== null ? ` (reached at ${repeatCountText(entry.reached_count, entry.repeat_rows ?? 1, entry.row_word === "round" ? "round" : "row")})` : ""}`).join(", ")} {plan.completed.length === 1 ? "is" : "are"} completed and {plan.completed.length === 1 ? "stays" : "stay"} as {plan.completed.length === 1 ? "it is" : "they are"}.</p>}
         {why && <p className="craft-clay-note">{why}</p>}
         <ErrorLine text={state.error} />
         <div className="craft-sheet-actions">
@@ -1240,7 +1244,7 @@ export function RaiseUndoSheet({ changeId, partName, word, send, onClose, onDone
       <form onSubmit={commit} className="craft-reach-sheet craft-raise-undo">
         {plan && <p className="craft-reach-head">Remove the {n} {many(n)} just added to {partName}?</p>}
         {plan && <ul className="craft-reach-lines">
-          {plan.rows.map((row) => <li key={row.id}>{row.text}</li>)}
+          {plan.rows.map((row) => <li key={row.id}>{row.text.replace(/[ \t]*\(est\.\)/gi, "")}</li>)}
           <li>The total goes back to {plan.previous_total} {many(plan.previous_total)}. Nothing else changes.</li>
         </ul>}
         {plan && !plan.offered && <p className="craft-clay-refusal" role="alert">{counterRefusalText({ reason: plan.reason ?? undefined }, word, "raise")}</p>}

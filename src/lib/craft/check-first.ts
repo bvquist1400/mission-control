@@ -54,7 +54,7 @@ export function checkFirstWords(view: CraftView): CheckFirstWords {
   const stitch = keepGoingWith(view);
   return {
     question: `Done ${one ? "it" : "them"}?`,
-    yes: `Yes ticks the ${one ? "step" : "steps"}, then ${word} ${n}.`,
+    yes: `Yes marks the ${one ? "step" : "steps"} done, then ${word} ${n}.`,
     notYet: stitch ? `Not yet counts nothing. Keep going with ${stitch} until ${one ? "it's" : "they're"} done; the extra ${word}s aren't counted.`
       : `Not yet counts nothing. Extra ${word}s you work first aren't counted.`,
     anyway: `Count ${word} ${n} anyway`,

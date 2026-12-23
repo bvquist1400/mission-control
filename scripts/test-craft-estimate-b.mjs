@@ -467,6 +467,18 @@ await test("pace fixes 4: Mom 58.4 due 12/18, Sophie 65.9 due 12/22, you 114.6: 
   assert.deepEqual(s.chip, { kind: "tight", label: "Tight" });
 });
 
+await test("slice 4: a Tight gift with its own open measured section says it isn't known yet; the numbers are the closed ones", () => {
+  const open = (e) => ({ ...e, until_measures: ["Hand: at least 1 more round, until it measures"] });
+  const gifts = (first, second) => share([entry("mom", "Mom's One Row Scarf", first), entry("sophie", "Sophie Hood", second)], "2026-12-01").projects;
+  const [m] = gifts(open(mom()), sophie()), [closed] = gifts(mom(), sophie());
+  assert.equal(m.line, "Tight with time shared; not known yet: open until it measures.");
+  assert.deepEqual([m.state, m.finish, m.given, m.needed, m.rows_text], [closed.state, closed.finish, closed.given, closed.needed, closed.rows_text]);
+});
+await test("slice 4: a Tight gift behind one with an open section names it", () => {
+  const open = (e) => ({ ...e, until_measures: ["Hand: at least 1 more round, until it measures"] });
+  const [, h] = share([entry("mom", "Mom's One Row Scarf", open(mom())), entry("sophie", "Sophie Hood", sophie())], "2026-12-01").projects;
+  assert.equal(h.line, "Tight with time shared; not known yet: Mom's One Row Scarf comes first and is open until it measures.");
+});
 await test("pace fixes 4: the check is by due date, not by a flat daily split (needed 124 vs 115 fits; the old split said short)", () => {
   // Cumulative, soonest due first: by Dec 18 Mom's 1,051 min ≤ 114.6 × 18; by Dec 22 both's 2,501 ≤ 114.6 × 22 = 2,521.
   const s = screen1201();
@@ -1147,7 +1159,7 @@ await test("E3 sheet plan: the first guess, what Save ticks and adds, and the re
   assert.deepEqual(early.earlier, range(11, 19));
   assert.equal(refusal("row", early, 20, 25), "Rows 11–19 before row 20 aren't ticked. Start at row 11.");
   assert.deepEqual(plan(states(385, range(1, 10)), 385, 5, 8).earlier, [], "all ticked: rows before them don't matter");
-  assert.equal(refusal("round", plan(states(10), 10, 11, 12), 11, 12), "There are no rounds 11–12 on this part.");
+  assert.equal(refusal("round", plan(states(10), 10, 11, 12), 11, 12), "There are no rounds 11–12 on this piece.");
   // A row partway (in progress) is added as finished.
   assert.deepEqual(plan(states(385, range(1, 30), [], [31]), 385, 31, 31).add, [31]);
   assert.equal(need(actions, "sittingRowsAddedText")("row", { added: range(1, 30), ticked: [], session_date: "2026-11-21", minutes: 90 }), "Added rows 1–30 to Sat 11/21, 90 min.");
@@ -1209,7 +1221,7 @@ await test("FR1 (Codex P2): a no-row sitting on a finished Cuff, screen on the H
   // The sheet itself (rendered): a part picker with the finished Cuff picked, and the Cuff's rounds in the preview.
   const sheets = await import("../src/components/craft/CraftSheets.tsx");
   const html = render(need(sheets, "AddRowsForm"), { view, part: view.active_part, send: async () => ({ ok: true }), sittings: e.sittings_without_rows, sittingParts: e.sitting_parts, onSaved: () => {} });
-  assert.match(html, /<legend>Part<\/legend>.*<input type="radio" name="craft-addrows-part" checked="" value="cuff"\/>Cuff<span>finished<\/span>.*value="hand"\/>Hand<span>on the screen<\/span>/);
+  assert.match(html, /<legend>Piece<\/legend>.*<input type="radio" name="craft-addrows-part" checked="" value="cuff"\/>Cuff<span>finished<\/span>.*value="hand"\/>Hand<span>on the screen<\/span>/);
   assert.match(html, /<label for="craft-addrows-to">To round<\/label>.*max="20" value="20"/);
   assert.match(html, /Adds Cuff rounds 1–20 to Sat 11\/21, 40 min\. Its 40 min stay as they are\./);
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
@@ -1261,7 +1273,7 @@ await test("E3 write: the function's refusals keep the sheet's words and codes (
   const cases = [
     [refuse("in_sitting", "3,4,5"), 409, "in_sitting", "Not saved: Rows 3–5 are already in another sitting. A row is finished in one sitting only."],
     [refuse("earlier", "11,12,13"), 409, "earlier", "Not saved: Rows 11–13 before row 1 aren't ticked. Start at row 11."],
-    [refuse("no_rows", ""), 400, "no_rows", "Not saved: There are no rows 1–30 on this part."],
+    [refuse("no_rows", ""), 400, "no_rows", "Not saved: There are no rows 1–30 on this piece."],
     [refuse("stale", "11"), 409, "stale", "Not saved: the count changed on another screen. The screen now shows the latest."],
     [() => ({ data: null, error: { code: "P0002", message: "CRAFT_SITTING_NOT_FOUND" } }), 404, "not_found", "Sitting not found in this project"],
     [() => ({ data: null, error: { code: "55P03", message: "lock timeout" } }), 409, "busy", "Not saved: the rows were busy. Try again."],

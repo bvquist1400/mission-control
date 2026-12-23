@@ -6,7 +6,7 @@ import type { RavelryState } from "@/lib/ravelry/types";
 import { counterWords, sectionNumbers, type ReachPlan, type SectionNo, type SectionStart } from "@/lib/craft/counter";
 import { lastChangeOf, type LoggedChange } from "@/lib/craft/last-change";
 import { needleChangeIn, needlesNow, type NeedleChange } from "@/lib/craft/needles";
-import { measuredProgressText, openMeasureSteps, openPlace, openSectionsOf, type CraftPosition, type CraftSections, type MeasuredSegment, type SectionFacts } from "@/lib/craft/measured";
+import { matchName, measuredProgressText, openMeasureSteps, openPlace, openSectionsOf, type CraftPosition, type CraftSections, type MeasuredSegment, type SectionFacts } from "@/lib/craft/measured";
 
 type Row<T extends keyof Database["public"]["Tables"]> = Database["public"]["Tables"][T]["Row"];
 export type CraftPart = Pick<Row<"craft_parts">, "id" | "name" | "sort_order" | "total_rows" | "row_word" | "quarters" | "quarter" | "quarter_row" | "ridges" | "stitch_count">
@@ -220,8 +220,8 @@ function pickActivePart<P extends { id: string; finished: boolean }>(parts: P[],
 /** 072's craft_remove_blockers keys in plain words, in its order. */
 export const CRAFT_REMOVE_BLOCKER_WORDS: Record<string, string> = {
   links: "links", instructions: "instructions", notes: "notes", yarn: "yarn", timer: "a timer", gear: "gear notes",
-  quarters: "quarter rows", ridges: "ridge counts", close_checks: "band checks",
-  sittings: "craft screen sittings", frogs: "ripped-back history",
+  quarters: "quarter rows", ridges: "ridge counts", close_checks: "count checks",
+  sittings: "saved sessions", frogs: "ripped-back history",
 };
 /** ["links", "notes"] → "links and notes"; unknown keys are named as "other craft details". */
 export function removeBlockersText(keys: string[]): string {
@@ -319,7 +319,7 @@ export const checkBeforeText = (check: Pick<CraftCheck, "row_word" | "row" | "ot
     : `Before ${check.row_word === "round" ? "Round" : "Row"} ${check.n ?? check.row}${check.other_part ? ` (${check.part_name})` : ""}:`;
 
 /** FR4: "1 earlier step not ticked", "3 earlier steps not ticked". */
-export const earlierStepsText = (n: number) => `${n} earlier ${n === 1 ? "step" : "steps"} not ticked`;
+export const earlierStepsText = (n: number) => `${n} earlier ${n === 1 ? "step" : "steps"} not done`;
 
 /**
  * FR4 (Fable 5): a part's rows from the view. The screen's part is sent once, as `row_states`; `part_rows` holds the
@@ -362,6 +362,8 @@ export function buildCraftView(input: CraftInput) {
   // 083: every part's rows numbered in their sections (craft_counter_rows' rule, incl. each section's stored numbering).
   const numbersOf = new Map(allParts.map((part) => [part.id, sectionNumbers({ ...part, row_word: part.part_row_word }, input.items, input.segments, titles, starts)]));
   const noNumbers = new Map<number, SectionNo>();
+  // Row or round follows the row's own section (a sock's heel is rows, its foot rounds); a row in no section, its piece.
+  const wordAt = (partId: string, row: number): RowWord => numbersOf.get(partId)?.get(row)?.word ?? allParts.find((part) => part.id === partId)?.part_row_word ?? "row";
   const parts = withRows(allParts);
   const hidden_parts = allParts.length - parts.length;
   const active_part = pickActivePart(parts, input.craft_project.active_part_id);
@@ -501,7 +503,7 @@ export function buildCraftView(input: CraftInput) {
     .filter((link) => link.session_id === sessionId && Boolean(link.in_progress) === inProgress).flatMap((link) => {
       const item = itemById.get(link.checklist_item_id);
       const part = parts.find((part) => part.id === item?.craft_part_id);
-      return item && part && item.craft_row !== null ? [{ part_id: part.id, part_name: part.name, row_word: part.row_word, row: item.craft_row, text: item.text }] : [];
+      return item && part && item.craft_row !== null ? [{ part_id: part.id, part_name: part.name, row_word: wordAt(part.id, item.craft_row), row: item.craft_row, text: item.text }] : [];
     }).sort((a, b) => a.part_name.localeCompare(b.part_name) || a.row - b.row);
   const detailOf = (sessionId: string) => input.sitting_details.find((detail) => detail.session_id === sessionId) ?? null;
   const recent_sittings = [...input.sessions].sort((a, b) => b.session_date.localeCompare(a.session_date)
@@ -560,7 +562,7 @@ export function buildCraftView(input: CraftInput) {
   const frogs = [...(input.frogs ?? [])].filter((frog) => partById.has(frog.part_id))
     .sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)).slice(0, 20).map((frog) => ({
       id: frog.id, part_id: frog.part_id, part_name: partById.get(frog.part_id)?.name ?? "",
-      row_word: partById.get(frog.part_id)?.row_word ?? "row", from_row: frog.from_row, to_row: frog.to_row,
+      row_word: wordAt(frog.part_id, frog.from_row), from_row: frog.from_row, to_row: frog.to_row,
       note: frog.note, created_at: frog.created_at, sittings_left_out: frog.session_ids.length,
     }));
   // Slice 2: the needle changes the pattern's words name (a round's own words, or a plain step before a round, ticked or not).
@@ -572,6 +574,9 @@ export function buildCraftView(input: CraftInput) {
     ...placeChecks(parts, input.items, (input.plain_items ?? []).filter((item) => needleChangeIn(item.text)).map((item) => ({ ...item, is_done: false })), input.segments)
       .filter((check) => !check.after_last).map((check) => ({ part_id: check.part_id, row: check.row, size: needleChangeIn(check.text)?.size ?? null })),
   ];
+  // The matched section's own repeat length, so its count reads in repeats and rows.
+  const facts = input.sections ? { ...input.sections, sections: input.sections.sections.map((entry) => (entry.match
+    ? { ...entry, match: { ...entry.match, repeat_rows: input.segments.find((segment) => segment.id === entry.match?.segment_id)?.repeat_rows ?? 1 } } : entry)) } : null;
   const last_change = lastChangeOf(input.recent_changes ?? [], {
     parts: allParts, active_part_id: active_part?.id ?? null, items: input.items, segments: input.segments, sessions: input.sessions,
   });
@@ -601,7 +606,8 @@ export function buildCraftView(input: CraftInput) {
         const moved = note.row === null ? movedById.get(note.id) : undefined;
         if (moved) return { ...note, section: moved.section, section_n: moved.n, segment_id: moved.segment_id };
         const gone = note.row !== null && note.part_id ? takenOutNote(note.part_id, note.row) : null;
-        return gone ? { ...note, section: gone.name, section_n: gone.n, segment_id: gone.segment_id } : note;
+        if (gone) return { ...note, section: gone.name, section_n: gone.n, segment_id: gone.segment_id };
+        return note.row !== null && note.part_id ? { ...note, row_word: wordAt(note.part_id, note.row) } : note;
       }),
     /** 084 fix round 1 (Fable P2-2): Undo rows… and Ripped back offer nothing at or below this number (the newest reached
      * measured section below the place; 0 = none), and the section's name for the sheet's line. */
@@ -619,8 +625,10 @@ export function buildCraftView(input: CraftInput) {
     reach: active_part && input.reach && input.reach.part_id === active_part.id && input.reach.offered ? input.reach : null,
     // 084: the screen part's sections as the database reads them (line in the repeat, shaping, stitches, measurement), the
     // facts of the current one, and the place a counter tap sends (the server's own when it was read).
-    structure: active_part && input.sections && input.sections.part_id === active_part.id ? input.sections : null,
-    current_facts: currentFactsOf(active_part, input.sections ?? null),
+    structure: active_part && facts && facts.part_id === active_part.id ? facts : null,
+    current_facts: currentFactsOf(active_part, facts),
+    /** F6: a project with nothing measured never talks about measuring. */
+    has_measured: input.segments.some((segment) => segment.kind === "measured"),
     place: placeOf(active_part, input.sections ?? null),
     /** 084: Switch back to listed rounds… is offered while any section of the project is open and was converted. */
     conversions_open: input.conversions_open ?? 0,
@@ -658,25 +666,42 @@ function upNextOf(part: NonNullable<ActivePart>, parts: NonNullable<ActivePart>[
 }
 
 /**
- * Slice 2 (rule 7): the measured section just marked reached, while the piece is at the first round after it: "Hand
- * complete · 20 repeats", and the other pieces' section of the same name that is still open. `matched` = the ones already
- * using this count as a guide (Undo match); `targets` = the ones that could. A reference only: no count changes.
+ * Rule 7, Match: another piece's reached count as a guide for the same section here. A reference only: no count changes.
+ * "from": the measured section just marked reached, while its piece is at the first round after it ("Hand complete · 20
+ * repeats"); `targets` = the other pieces' open section of the same name, `matched` = the ones already using this count.
+ * "to" (slice 4, F3): the screen's piece is on its own open measured section; `segment_id` is the reached one on the
+ * other piece, `targets` / `matched` hold this section. Sections are the same by name, without the piece's own name (F7).
+ * Never a guess: a piece with two sections of that name, or two reached ones to choose from, is offered nothing.
  */
-export interface MatchOffer { segment_id: string; name: string; count: number; repeat_rows: number; targets: { segment_id: string; part_name: string }[]; matched: { segment_id: string; part_name: string }[] }
+export interface MatchOffer {
+  side: "from" | "to"; segment_id: string; name: string; from_name: string; count: number; repeat_rows: number;
+  targets: { segment_id: string; part_name: string }[]; matched: { segment_id: string; part_name: string }[];
+}
 function matchOfferOf(part: ActivePart, parts: NonNullable<ActivePart>[], segments: CraftSegment[]): MatchOffer | null {
-  if (!part || part.finished || !part.section || part.section.pos !== 1) return null;
+  if (!part || part.finished) return null;
+  const partById = new Map(parts.map((entry) => [entry.id, entry]));
+  const nameOf = (segment: CraftSegment) => matchName(segment.name, partById.get(segment.part_id)?.name ?? "");
+  const alone = (segment: CraftSegment) => segments.filter((other) => other.part_id === segment.part_id && nameOf(other) === nameOf(segment)).length === 1;
+  const offerOf = (side: "from" | "to", from: CraftSegment, targets: MatchOffer["targets"], matched: MatchOffer["matched"]): MatchOffer => (
+    { side, segment_id: from.id, name: from.name, from_name: partById.get(from.part_id)?.name ?? "The other piece",
+      count: from.reached_count ?? 0, repeat_rows: Math.max(1, from.repeat_rows ?? 1), targets, matched });
+  const current = part.measure ? segments.find((segment) => segment.id === part.measure?.segment_id) : undefined;
+  if (current && !current.reached_at) {
+    const self = { segment_id: current.id, part_name: part.name };
+    const chosen = current.match_segment_id ? segments.find((segment) => segment.id === current.match_segment_id) : undefined;
+    if (chosen) return offerOf("to", chosen, [], [self]);
+    const sources = segments.filter((segment) => segment.part_id !== part.id && partById.has(segment.part_id) && segment.kind === "measured" && segment.reached_at && nameOf(segment) === nameOf(current));
+    if (sources.length === 1 && alone(sources[0]) && alone(current)) return offerOf("to", sources[0], [self], []);
+  }
+  if (!part.section || part.section.pos !== 1) return null;
   const before = segments.filter((segment) => segment.part_id === part.id && segment.to_row < part.current_row).sort((a, b) => b.to_row - a.to_row)[0];
   if (!before || before.kind !== "measured" || !before.reached_at) return null;
-  const same = (name: string) => name.trim().toLowerCase() === before.name.trim().toLowerCase();
-  const others = segments.filter((segment) => segment.part_id !== part.id && segment.kind === "measured" && !segment.reached_at && same(segment.name))
-    .flatMap((segment) => { const own = parts.find((entry) => entry.id === segment.part_id); return own ? [{ segment, part_name: own.name, sort: own.sort_order }] : []; })
-    .sort((a, b) => a.sort - b.sort);
-  const pick = (entry: (typeof others)[number]) => ({ segment_id: entry.segment.id, part_name: entry.part_name });
-  return {
-    segment_id: before.id, name: before.name, count: before.reached_count ?? 0, repeat_rows: Math.max(1, before.repeat_rows ?? 1),
-    targets: others.filter((entry) => !entry.segment.match_segment_id).map(pick),
-    matched: others.filter((entry) => entry.segment.match_segment_id === before.id).map(pick),
-  };
+  const others = segments.filter((segment) => segment.part_id !== part.id && partById.has(segment.part_id) && segment.kind === "measured" && !segment.reached_at && nameOf(segment) === nameOf(before))
+    .sort((a, b) => (partById.get(a.part_id)?.sort_order ?? 0) - (partById.get(b.part_id)?.sort_order ?? 0));
+  const pick = (segment: CraftSegment) => ({ segment_id: segment.id, part_name: partById.get(segment.part_id)?.name ?? "" });
+  return offerOf("from", before,
+    alone(before) ? others.filter((segment) => !segment.match_segment_id && alone(segment)).map(pick) : [],
+    others.filter((segment) => segment.match_segment_id === before.id).map(pick));
 }
 
 type ActivePart = ReturnType<typeof partProgress<CraftPart>> | null;

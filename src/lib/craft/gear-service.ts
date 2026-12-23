@@ -30,17 +30,17 @@ export class GearRefusal extends Error {
   constructor(status: number, reason: string, message: string) { super(message); this.status = status; this.reason = reason; }
 }
 export const GEAR_WORDS = {
-  changed: "The needles or yarn changed since the preview (or that preview was already used). Preview again.",
+  changed: "The yarn or tools changed since the preview (or that preview was already used). Preview again.",
   nothing: "That changes nothing.",
   no_yarn: "That yarn row isn't on this project.",
-  no_part: "That part isn't on this craft screen.",
+  no_part: "That piece isn't on this craft screen.",
   not_craft: "This project isn't on the craft screen.",
 } as const;
 
-interface GearState { project_id: string; project_name: string; gear: string | null; rev: number; yarns: GearYarnRow[]; parts: { id: string; name: string }[] }
+interface GearState { project_id: string; project_name: string; craft: string; gear: string | null; rev: number; yarns: GearYarnRow[]; parts: { id: string; name: string }[] }
 
 async function readState(supabase: Client, userId: string, projectId: string): Promise<GearState> {
-  const { data: craft, error } = await supabase.from("craft_projects").select("project_id, gear").eq("user_id", userId).eq("project_id", projectId).maybeSingle();
+  const { data: craft, error } = await supabase.from("craft_projects").select("project_id, craft, gear").eq("user_id", userId).eq("project_id", projectId).maybeSingle();
   if (error) throw error;
   if (!craft) throw new GearRefusal(404, "not_craft", GEAR_WORDS.not_craft);
   const [project, rev, yarns, parts] = await Promise.all([
@@ -51,7 +51,7 @@ async function readState(supabase: Client, userId: string, projectId: string): P
   ]);
   if (project.error) throw project.error;
   if (rev.error) throw rev.error;
-  return { project_id: projectId, project_name: (project.data as { name?: string } | null)?.name ?? "", gear: craft.gear ?? null, rev: Number(rev.data?.id ?? 0), yarns, parts };
+  return { project_id: projectId, project_name: (project.data as { name?: string } | null)?.name ?? "", craft: craft.craft, gear: craft.gear ?? null, rev: Number(rev.data?.id ?? 0), yarns, parts };
 }
 
 const field = (value: unknown) => (value === null || value === undefined ? "" : String(value));
@@ -77,7 +77,7 @@ function readView(state: GearState) {
   const partName = (id: string | null) => (id ? state.parts.find((p) => p.id === id)?.name ?? null : null);
   // The card's order: oldest first, then id (fix round 1: the sheet listed rows by id).
   const yarns = [...state.yarns].sort((a, b) => field(a.created_at).localeCompare(field(b.created_at)) || a.id.localeCompare(b.id)).map((y) => gearYarnView(y, partName(y.part_id)));
-  return { project_id: state.project_id, project: state.project_name, needles: state.gear?.trim() || null, yarns };
+  return { project_id: state.project_id, project: state.project_name, craft: state.craft, needles: state.gear?.trim() || null, yarns };
 }
 
 /** GET: the needles line and the yarn rows (typed and From Ravelry), with each row's id for edits. */
@@ -90,7 +90,7 @@ function checkChange(change: GearChange, state: GearState): string {
   if ((change.kind === "yarn_edit" || change.kind === "yarn_remove") && !state.yarns.some((y) => y.id === change.yarn_id)) throw new GearRefusal(404, "no_yarn", GEAR_WORDS.no_yarn);
   let summary: string | null;
   // An edit's colour + lot are only checked together against the row (e.g. longer than 60 together): a plain 400.
-  try { summary = gearChangeSummary(change, state); } catch (error) {
+  try { summary = gearChangeSummary(change, state, state.craft); } catch (error) {
     if (error instanceof GearInputError) throw new GearRefusal(400, "bad_input", error.message);
     throw error;
   }

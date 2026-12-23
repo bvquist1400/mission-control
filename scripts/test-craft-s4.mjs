@@ -219,11 +219,11 @@ await test("Reset words: carry counts, every piece that can't be matched and wha
   const carry = reset.resetCarry(rows, [{ id: "p", name: "Scarf", row_word: "row", total_rows: 385, row_count: 0 }]);
   assert.deepEqual(carry.carried, { sitting: 1, note: 1, frog: 0, instruction: 0, timer: 1, link: 0, yarn: 0 });
   assert.deepEqual(reset.resetCarryLines(carry), [
-    "Moves with its rows: 1 sitting, 1 note and 1 timer.",
-    "Can’t be matched to a row (1 sitting); each keeps its minutes and rows ticked, but no longer names a part on the craft screen: Nov 3 on Scarf, rows 5–9.",
-    "Can’t be matched to a row (1 rip-back); each is removed from the rip-back history (the sittings it left out stay left out): Ripped back on Scarf to row 12.",
+    "Moves with its rows: 1 session, 1 note and 1 timer.",
+    "Can’t be matched to a row (1 session); each keeps its minutes and rows done, but no longer names a piece on the craft screen: Nov 3 on Scarf, rows 5–9.",
+    "Can’t be matched to a row (1 rip-back); each is removed from the rip-back history (the sessions it left out stay left out): Ripped back on Scarf to row 12.",
   ]);
-  assert.deepEqual(reset.resetCarryLines(reset.resetCarry([], [])), ["No sittings, notes or rip-backs to move."]);
+  assert.deepEqual(reset.resetCarryLines(reset.resetCarry([], [])), ["No saved time, notes or rip-backs to move."]);
   assert.equal(reset.resetBlockerStop(["quarters", "ridges"]), "This project has quarter rows and ridge counts that a reset can’t make again, so it can’t be reset.");
   assert.deepEqual(reset.parseResetBody({ fingerprint: "a".repeat(64), names: [" Scarf "] }, 1), { ok: true, value: { fingerprint: "a".repeat(64), names: ["Scarf"] } });
   for (const [body, error] of [[{ fingerprint: "a".repeat(64), names: ["x"], craft: "knit" }, /Unknown field: craft/], [{ fingerprint: "x", names: ["x"] }, /fingerprint/], [{ fingerprint: "a".repeat(64), names: [] }, /one name per part/]]) {
@@ -336,7 +336,7 @@ await test("B: GET /api/craft/[id]/reset: the plan (reset mode), 075's fingerpri
   const body = await res.json();
   assert.equal(body.fingerprint, "f".repeat(64));
   assert.deepEqual([body.plan.ok, body.plan.parts.length, body.plan.parts[0].total_rows], [true, 1, 385]);
-  assert.match(body.carry_lines[1], /^Can’t be matched to a row \(1 sitting\)/);
+  assert.match(body.carry_lines[1], /^Can’t be matched to a row \(1 session\)/);
   assert.deepEqual(db.calls.rpc, [["craft_reset_preview", { p_user_id: UID, p_project_id: snap.project.id }]]);
   const moving = fakeClient({ tables, rpc: () => reply("0".repeat(64)) });
   const busy = await resetRoute.GET(req(moving, `/api/craft/${snap.project.id}/reset`), { params: Promise.resolve({ projectId: snap.project.id }) });
@@ -465,14 +465,14 @@ await test("Screens: Reset preview lists the old parts and what moves, and Reset
   assert.match(html, /<h1>Reset craft screen<\/h1>/);
   assert.match(html, /Preview · nothing changes until Reset/);
   assert.match(html, /<li><span>Body<\/span><small>empty \(its rows were deleted\)<\/small><\/li>/);
-  assert.match(html, /Can’t be matched to a row \(1 sitting\)/);
-  assert.match(html, /Your ticks, stitch counts and sittings stay on the rows\./);
+  assert.match(html, /Can’t be matched to a row \(1 session\)/);
+  assert.match(html, /Your progress, stitch counts and saved time stay on the rows\./);
   assert.match(html, />Reset to 1 part…<\/button>/);
   assert.doesNotMatch(html, /name="craft-kind"/, "Reset keeps the craft kind");
   assert.doesNotMatch(html, /Resetting…/, "the confirm sheet is closed until asked");
   const menu = renderToStaticMarkup(createElement(CraftScreenMenu, { projectId: "p1", projectName: "Scarf", canRemove: false, partCount: 1, blockers: [] }));
   assert.match(menu, /<a class="craft-menu-item[^"]*" href="\/craft\/setup\/p1\?reset=1"><span>Reset craft screen…<\/span>/);
-  assert.equal(hiddenPartsText(1), "One part has no rows left (they were deleted from the checklist), so it is hidden. Use Reset craft screen in the ⋯ menu to set the screen up again from the checklists.");
+  assert.equal(hiddenPartsText(1), "One piece has no rows left (they were deleted from the checklist), so it is hidden. Use Reset craft screen in the ⋯ menu to set the screen up again from the checklists.");
   let call; await sendReset("p9", { fingerprint: "f", names: ["A"] }, async (url, init) => { call = [url, init.method, JSON.parse(init.body)]; return new Response("{}"); });
   assert.deepEqual(call, ["/api/craft/p9/reset", "POST", { fingerprint: "f", names: ["A"] }]);
   assert.deepEqual(await sendReset("p", {}, async () => new Response(JSON.stringify({ error: "x", reason: "changed" }), { status: 409 })), { ok: false, changed: true, message: "x" });
@@ -485,7 +485,7 @@ await test("A (pick 3): an empty part (rows deleted, sittings kept) is hidden on
     segments: [], sessions: [], session_items: [], sitting_details: [], timer: null, server_now: "2026-11-20T00:00:00Z" });
   assert.deepEqual([view.parts.map((x) => x.name), view.hidden_parts, view.active_part.name], [["Scarf"], 1, "Scarf"]);
   const html = renderToStaticMarkup(createElement(CraftScreen, { view: { ...view, projects: [] } }));
-  assert.match(html, /One part has no rows left/);
+  assert.match(html, /One piece has no rows left/);
 });
 
 // ── 075's text ─────────────────────────────────────────────────────────

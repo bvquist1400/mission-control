@@ -63,7 +63,7 @@ export function AdjustTimeSheet({ target: opened, serverNow, offset, rows, today
   return (
     <CraftDialog title="Adjust time" onClose={close}>
       <p className="ck-adjust-what">{targetText(target, now)}</p>
-      <output className="ck-adjust-time" aria-live="polite"><strong>{minutesText(adjustedMinutes(target, delta, now))}</strong><small>{unread ? (state.text ? "" : "Reading this sitting…") : delta === 0 ? "No change yet" : `${delta > 0 ? "+" : "−"}${Math.abs(delta)} min`}{moved && ` · ${moved}`}</small></output>
+      <output className="ck-adjust-time" aria-live="polite"><strong>{minutesText(adjustedMinutes(target, delta, now))}</strong><small>{unread ? (state.text ? "" : "Reading this time…") : delta === 0 ? "No change yet" : `${delta > 0 ? "+" : "−"}${Math.abs(delta)} min`}{moved && ` · ${moved}`}</small></output>
       <div className="ck-adjust-steps" role="group" aria-label="Change the time">{ADJUST_STEPS.map((step) => (
         <button key={step} type="button" className="ck-outline" aria-label={stepLabel(step)} disabled={locked || !canAdjust(target, delta + step, now)} onClick={() => { setDelta(delta + step); if (state.text) setState({ ...state, text: null }); }}>{step < 0 ? "−" : "+"}{Math.abs(step)}</button>
       ))}</div>

@@ -436,7 +436,7 @@ await test("FR1 view model (F1): can_remove comes from the server's remove_block
 
 // Slice 2 redrew everything around the counter (the header, the front and the timer); the pattern side kept its contents.
 // Each of its sections must still render byte for byte as at ca00c76, apart from the changes since, listed below.
-// S3 FR3 adds the Parts button by the part's name and, in the inside Parts list, each part's "Work on this part" /
+// S3 FR3 adds the Parts button by the part's name and, in the inside Parts list, each part's "Work on this piece" /
 // "Change total…" buttons and "on the screen" (these fixtures have no checks, so nothing else may change).
 const s3fr3 = (html) => html
   .replace('<ul class="craft-parts craft-parts-act">', '<ul class="craft-parts">').replace(/<div class="craft-part-buttons">[\s\S]*?<\/div>/g, "")
@@ -489,7 +489,7 @@ await test("SSR menu: a labelled dialog (closed) with Remove from craft screen; 
   assert.match(html, /aria-label="Craft screen menu"[^>]* aria-haspopup="dialog" aria-expanded="false">/);
   assert.match(html, /<dialog class="ck-dialog" aria-labelledby="([^"]+)"><div[^>]*><div[^>]*><h2 id="\1">Counter options<\/h2>/); // no "open": closed until asked
   assert.match(html, REMOVE_ITEM);
-  assert.equal(REMOVE_KEEPS, "Your ticks, stitch counts and sittings stay.");
+  assert.equal(REMOVE_KEEPS, "Your progress, stitch counts and saved time stay.");
   const source = readFileSync(new URL("../src/components/craft/CraftScreenMenu.tsx", import.meta.url), "utf8");
   assert.match(source, /<Modal open=\{confirming\} onClose=\{close\} title="Remove from craft screen\?">/);
   assert.match(source, /<strong>\{REMOVE_KEEPS\}<\/strong>/);
@@ -498,9 +498,9 @@ await test("SSR menu: a labelled dialog (closed) with Remove from craft screen; 
 });
 await test("FR1 Remove (F1): the menu offers Remove only when the server allows it; the sheet says exactly what goes", async () => {
   const menu = await import("../src/components/craft/CraftScreenMenu.tsx");
-  assert.equal(menu.removeGoes(8), "Removes the craft screen setup for this project: 8 parts and their row links.");
-  assert.equal(menu.removeGoes(1), "Removes the craft screen setup for this project: 1 part and its row links.");
-  assert.equal(`${menu.removeGoes(8)} ${REMOVE_KEEPS}`, "Removes the craft screen setup for this project: 8 parts and their row links. Your ticks, stitch counts and sittings stay.");
+  assert.equal(menu.removeGoes(8), "Removes the craft screen setup for this project: 8 pieces and their row links.");
+  assert.equal(menu.removeGoes(1), "Removes the craft screen setup for this project: 1 piece and its row links.");
+  assert.equal(`${menu.removeGoes(8)} ${REMOVE_KEEPS}`, "Removes the craft screen setup for this project: 8 pieces and their row links. Your progress, stitch counts and saved time stay.");
   const kept = renderToStaticMarkup(createElement(CraftScreenMenu, { projectId: "p1", projectName: "Scarf", canRemove: false, partCount: 1, blockers: ["links", "instructions", "quarters", "ridges"] }));
   assert.doesNotMatch(kept, REMOVE_ITEM);
   assert.match(kept, /<p class="craft-menu-note">Remove from craft screen isn’t offered here: this project has links, instructions, quarter rows and ridge counts that Set up can’t make again\.<\/p>/);

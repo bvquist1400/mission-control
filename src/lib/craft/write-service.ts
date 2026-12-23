@@ -132,9 +132,9 @@ export async function writeRows(client: Client, userId: string, projectId: strin
   }
   const fresh = await view(client, userId, projectId);
   if (result.status === "stale") throw new CraftWriteError(409, mode === "undo_one"
-    ? "Not undone: rows after it were ticked since. Use Undo rows… to choose." : STALE_ROW, "stale", { result, view: fresh });
-  if (result.status === "finished") throw new CraftWriteError(409, "Not saved: every row of this part is already ticked.", "finished", { result, view: fresh });
-  if (result.status === "open_rows") throw new CraftWriteError(409, "Not closed: a row of this band isn't ticked any more.", "open_rows", { result, view: fresh });
+    ? "Not undone: rows after it were counted since. Use Undo rows… to choose." : STALE_ROW, "stale", { result, view: fresh });
+  if (result.status === "finished") throw new CraftWriteError(409, "Not saved: every row of this piece is already done.", "finished", { result, view: fresh });
+  if (result.status === "open_rows") throw new CraftWriteError(409, "Not closed: a row of this section isn't done any more.", "open_rows", { result, view: fresh });
   // 084 fix round 1: a round of a reached measured section is never unticked here (its Undo Mark reached comes first).
   if (result.status === "refused") throw new CraftWriteError(409, typeof result.message === "string" ? result.message : "Not changed. Nothing was changed.", String(result.reason ?? "refused"), { result, view: fresh });
   return { result, view: fresh };
@@ -178,7 +178,7 @@ async function writeCount(client: Client, userId: string, projectId: string, bod
   // Fix round 1 (Codex P2-4): the section's own word (the view's), else the piece's.
   const word: RowWord = (fresh.parts.find((entry) => entry.id === partId)?.row_word ?? part.row_word) === "round" ? "round" : "row";
   if (result.status === "stale") throw new CraftWriteError(409, STALE_ROW, "stale", { result, view: fresh });
-  if (result.status === "finished") throw new CraftWriteError(409, `Not saved: every ${word} of this piece is already ticked.`, "finished", { result, view: fresh });
+  if (result.status === "finished") throw new CraftWriteError(409, `Not saved: every ${word} of this piece is already done.`, "finished", { result, view: fresh });
   if (result.status === "refused" && result.reason === "past_end") {
     const rows = Number(result.rows ?? 0);
     throw new CraftWriteError(409, `Not saved: this section has ${rows} ${rows === 1 ? word : `${word}s`}. Fix count stays inside the section.`, "past_end", { result, view: fresh });
@@ -191,7 +191,7 @@ const TIMER_ACTIONS = ["start", "pause", "resume", "toggle", "discard", "adjust"
 const TIMER_WORDS: Record<string, string> = {
   stale: "Not saved: the timer changed on another screen. The screen now shows it.",
   conflict: "Another project's timer has time that isn't saved yet.",
-  new_day: "This sitting started on an earlier day.",
+  new_day: "This session started on an earlier day.",
   none: "There is no timer running on this project.",
   not_running: "The timer isn't running.",
 };
@@ -367,7 +367,7 @@ export async function writeFrog(client: Client, userId: string, projectId: strin
   if (result.status === "duplicate") return { result, view: fresh, duplicate: true };
   const words: Record<string, string> = {
     stale: STALE_ROW,
-    other_part: "Not saved: the screen moved to another part. Rip back on the part the screen shows.",
+    other_part: "Not saved: the screen moved to another piece. Rip back on the piece the screen shows.",
   };
   // 084 fix round 1: a rip into a reached measured section is refused with the database's own sentence.
   if (result.status === "refused") throw new CraftWriteError(409, typeof result.message === "string" ? result.message : "Not saved. Nothing was changed.", String(result.reason ?? "refused"), { result, view: fresh });
@@ -573,8 +573,8 @@ export async function writePart(client: Client, userId: string, projectId: strin
   const fresh = await view(client, userId, projectId);
   if (result.status === "ok") return { result, view: fresh };
   const words: Record<string, string> = {
-    stale: "Not saved: the screen's part changed on another screen. The screen now shows it.",
-    finished: "Every row of that part is ticked. Change total… adds rows to it.",
+    stale: "Not saved: the screen's piece changed on another screen. The screen now shows it.",
+    finished: "Every row of that piece is done. Change total… adds rows to it.",
   };
   throw new CraftWriteError(409, words[result.status] ?? "Not saved.", result.status, { result, view: fresh });
 }
@@ -775,6 +775,23 @@ export async function writeConvert(client: Client, userId: string, projectId: st
 }
 
 // ── 084: Switch back to listed rounds… ───────────────────────────────────────
+/** Each completed section with its repeat length and word, so its reached count reads in repeats and rows. */
+async function withRepeats(client: Client, userId: string, plan: RpcResult): Promise<RpcResult> {
+  const completed = (plan as { completed?: { segment_id?: string; part_id?: string }[] }).completed ?? [];
+  const ids = completed.flatMap((entry) => entry.segment_id ?? []);
+  if (!ids.length) return plan;
+  const [segments, parts] = await Promise.all([
+    client.from("craft_segments").select("id, repeat_rows, row_word").eq("user_id", userId).in("id", ids),
+    client.from("craft_parts").select("id, row_word").eq("user_id", userId).in("id", completed.flatMap((entry) => entry.part_id ?? [])),
+  ]);
+  if (segments.error) throw segments.error;
+  if (parts.error) throw parts.error;
+  return { ...plan, completed: completed.map((entry) => {
+    const own = segments.data.find((segment) => segment.id === entry.segment_id);
+    return { ...entry, repeat_rows: own?.repeat_rows ?? 1, row_word: own?.row_word ?? parts.data.find((part) => part.id === entry.part_id)?.row_word ?? null };
+  }) } as RpcResult;
+}
+
 /**
  * POST /api/craft/[id]/switch-back. `preview`: the open converted sections and the rounds that would be listed again after
  * the last knitted one; `commit` (fingerprint): exactly that, refused whole (409 stale) if anything changed; `undo`
@@ -787,7 +804,7 @@ export async function writeSwitchBack(client: Client, userId: string, projectId:
     await craftProjectIn(client, userId, projectId);
     const { data, error } = await client.rpc("craft_switch_back_preview", { p_user_id: userId, p_project_id: projectId });
     if (error) rpcFailure(error);
-    return { result: data as unknown as RpcResult };
+    return { result: await withRepeats(client, userId, data as unknown as RpcResult) };
   }
   if (body.action === "commit") {
     onlyKeys(body, ["action", "fingerprint"]);
@@ -886,9 +903,9 @@ export async function writeAddBack(client: Client, userId: string, projectId: st
   const result = data as RpcResult;
   if (result.status === "ok") return { result, view: await view(client, userId, projectId) };
   const words: Record<string, string> = {
-    not_cut: "Nothing to add back: the timer didn't cut this sitting.", already_added: "Those minutes were already added back.",
-    already_undone: "That was already undone.", sitting_gone: "That sitting was deleted since.", later_change: "A later change is still in effect. Undo that first.",
-    too_long: "With those minutes the sitting would be over 24 hours.", changed_since: "That sitting was changed since, so this can't be undone.",
+    not_cut: "Nothing to add back: the timer didn't cut this session.", already_added: "Those minutes were already added back.",
+    already_undone: "That was already undone.", sitting_gone: "That session was deleted since.", later_change: "A later change is still in effect. Undo that first.",
+    too_long: "With those minutes the session would be over 24 hours.", changed_since: "That session was changed since, so this can't be undone.",
   };
   throw new CraftWriteError(409, `${words[String(result.reason)] ?? "Not saved."} Nothing was changed.`, String(result.reason ?? "refused"), { result });
 }

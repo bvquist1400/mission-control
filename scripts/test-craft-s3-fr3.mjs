@@ -156,13 +156,13 @@ const send = async () => ({ ok: true, status: 200, body: null, error: null });
 
 await test("Screen: a check before the current round is the cue (\"Before this round\", its text, a Done button); the upcoming list shows checks; the part's name opens Parts", () => {
   const html = renderToStaticMarkup(createElement(CraftScreen, { view: C.buildCraftView(mittenOneNow()) }));
-  assert.deepEqual(counter(html).cue, { kind: "check", title: "Before this round", text: "Check: cuff 4 in from cast-on? Then switch to US 7", button: "Done" });
-  assert.match(html, /<div class="ck-section"><button type="button" aria-label="[^"]*: parts">/);
-  // Slice 2 Part C: the Parts list left the pattern pane; "Work on this part" and "Change total…" are in the Parts sheet (the piece's name, ⋯ Parts…).
+  assert.deepEqual(counter(html).cue, { kind: "check", title: "Before this round", text: "Cuff 4 in from cast-on? Then switch to US 7", button: "Done" });
+  assert.match(html, /<div class="ck-section"><button type="button" aria-label="[^"]*: pieces">/);
+  // Slice 2 Part C: the Parts list left the pattern pane; "Work on this piece" and "Change total…" are in the Parts sheet (the piece's name, ⋯ Parts…).
   const mitten1 = C.buildCraftView(mittenOneNow());
-  assert.match(renderToStaticMarkup(createElement(PartsSheet, { open: true, onClose() {}, view: mitten1, send, onChangeTotal() {} })), /aria-label="Work on this part: Cuff"|aria-label="Change total: Cuff"/);
+  assert.match(renderToStaticMarkup(createElement(PartsSheet, { open: true, onClose() {}, view: mitten1, send, onChangeTotal() {} })), /aria-label="Work on this piece: Cuff"|aria-label="Change total: Cuff"/);
   const at16 = renderToStaticMarkup(createElement(CraftScreen, { view: C.buildCraftView(mitten({ castOnDone: true, cuffDone: 31, gussetDone: 15, active: "gusset" })) }));
-  assert.match(at16, /<li class="craft-next-check">Before Round 17: Check: 48 sts, 13 between BOR and marker<\/li>/);
+  assert.match(at16, /<li class="craft-next-check">Before Round 17: 48 sts, 13 between BOR and marker<\/li>/);
   assert.doesNotMatch(html + at16, /Claude|Anthropic|OpenAI|ChatGPT/);
 });
 await test("Row done with a check showing asks first: \"Not done yet\" lists the check; Yes ticks it then the row; Not yet counts nothing (source + sheet)", () => {
@@ -172,11 +172,11 @@ await test("Row done with a check showing asks first: \"Not done yet\" lists the
   assert.match(src, /checkFirstActions\(\{ checkIds: view\.due_checks\.map\(\(entry\) => entry\.id\), close: \(\) => setSheet\(null\), next: nextRowNow,\n      tickChecks: async \(ids\) => \{ const reply = await send\("check", \{ item_ids: ids \}\);/);
   const view = C.buildCraftView(mittenOneNow());
   const html = renderToStaticMarkup(createElement(CheckFirstSheet, { view, onClose: () => {}, onYes: async () => null }));
-  assert.match(html, /<h2[^>]*>Not done yet<\/h2>[\s\S]*<small>Before Round 1 \(Thumb gusset\):<\/small><p>Check: cuff 4 in/);
+  assert.match(html, /<h2[^>]*>Not done yet<\/h2>[\s\S]*<small>Before Round 1 \(Thumb gusset\):<\/small><p>Cuff 4 in/);
   // Slice 2: Not yet counts nothing; counting the round without the step is its own, quieter button.
-  assert.match(html, /Done it\?[\s\S]*Yes ticks the step, then round 1\.[\s\S]*Not yet counts nothing\.[\s\S]*>Not yet<\/button>[\s\S]*>Yes, done<\/button>[\s\S]*>Count round 1 anyway<\/button>/);
+  assert.match(html, /Done it\?[\s\S]*Yes marks the step done, then round 1\.[\s\S]*Not yet counts nothing\.[\s\S]*>Not yet<\/button>[\s\S]*>Yes, done<\/button>[\s\S]*>Count round 1 anyway<\/button>/);
 });
-await test("Parts sheet: each part has Work on this part (unfinished, not on the screen) and Change total… (finished parts too)", () => {
+await test("Parts sheet: each part has Work on this piece (unfinished, not on the screen) and Change total… (finished parts too)", () => {
   const view = C.buildCraftView(mittenOneNow());
   const html = renderToStaticMarkup(createElement(PartsSheet, { open: true, onClose: () => {}, view, send, onChangeTotal: () => {} }));
   assert.match(html, /<li><strong>Cuff<\/strong><span>Finished<\/span><div class="craft-part-buttons"><button[^>]*aria-label="Change total: Cuff"[^>]*>Change total…<\/button><\/div><\/li>/);
@@ -184,7 +184,7 @@ await test("Parts sheet: each part has Work on this part (unfinished, not on the
   assert.match(html, /<li aria-current="true"><strong>Thumb gusset<\/strong><span>Mitten 1 · Thumb gusset · Round 1 of 20 · on the screen<\/span>/);
   const v = mittenOneNow(); v.craft_project.active_part_id = null; v.items.find((i) => i.id === "cuff-24").is_done = false;
   const two = renderToStaticMarkup(createElement(PartsSheet, { open: true, onClose: () => {}, view: C.buildCraftView(v), send, onChangeTotal: () => {} }));
-  assert.match(two, /aria-label="Work on this part: Thumb gusset"[^>]*>Work on this part</);
+  assert.match(two, /aria-label="Work on this piece: Thumb gusset"[^>]*>Work on this piece</);
 });
 // 083: the sheet is raise-only. No "Total rounds / Last (est.) round needed" toggle, no renumber line; the stepper's
 // minimum is the current total and a note points to Mark reached.
@@ -203,7 +203,7 @@ await test("Change total sheet on a finished part (Mitten 1's Cuff from the Part
   const view = C.buildCraftView(mittenOneNow());
   const cuff = view.parts.find((p) => p.id === "cuff");
   const html = renderToStaticMarkup(createElement(ChangeTotalSheet, { open: true, onClose: () => {}, view, part: cuff, send }));
-  assert.match(html, /Cuff: 24 rounds now, all ticked\. Change total adds rounds at the end\./); // 083
+  assert.match(html, /Cuff: 24 rounds now, all done\. Change total adds rounds at the end\./); // 083
   assert.match(html, /<label for="craft-total">Total rounds<\/label>/);
   assert.match(html, /Same as now\./);
   const src = readFileSync(new URL("../src/components/craft/CraftSheets.tsx", import.meta.url), "utf8");
@@ -217,7 +217,7 @@ await test("Change total sheet on a finished part (Mitten 1's Cuff from the Part
   assert.match(raise, /<label for="craft-total-text">Pattern text for the new rounds<\/label><input[^>]*id="craft-total-text"[^>]*value="knit \(US 7\)"/);
   assert.match(raise, /<select[^>]*id="craft-total-type"[\s\S]*<option value="stockinette" selected="">stockinette<\/option>/);
   // FR4: the US 7 check sits right after Rnd 24, so the line says the new rounds go after it (the repair's pick).
-  assert.match(raise, /<p class="craft-sheet-preview">Adds Rnd 25–27 · knit \(US 7\) at the end \(stockinette\), 36 stitches each\. The step “Check: cuff 4 in from cast-on\? Then switch to US 7” stays before Rnd 25\. The screen moves to this part\.<\/p>/);
+  assert.match(raise, /<p class="craft-sheet-preview">Adds Rnd 25–27 · knit \(US 7\) at the end \(stockinette\), 36 stitches each\. The step “Cuff 4 in from cast-on\? Then switch to US 7” stays before Rnd 25\. The screen moves to this piece\.<\/p>/);
 });
 await test("CSS (FR3): tokens only, nothing under 12px, the cue and its Done are full-size targets", () => {
   const css = readFileSync(new URL("../src/components/craft/craft.css", import.meta.url), "utf8");

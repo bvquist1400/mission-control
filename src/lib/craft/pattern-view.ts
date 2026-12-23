@@ -8,7 +8,7 @@ import type { CraftView } from "@/lib/craft";
 import { rowDescription, runsText, type RowWord } from "@/lib/craft/actions";
 import { measureRest, measureTarget, measureWords } from "@/lib/craft/counter";
 import { soFarText } from "@/lib/craft/counter-view";
-import { lineInRepeatText, roundWords, shapingText } from "@/lib/craft/measured";
+import { lineInRepeatText, repeatCountText, roundWords, shapingText } from "@/lib/craft/measured";
 
 export interface PatternSection {
   key: string; name: string; state: "done" | "now" | "later";
@@ -70,13 +70,14 @@ export function patternModel(view: CraftView): PatternModel | null {
     const small: string[] = [];
     if (segment.reached_at) {
       const n = segment.reached_count ?? 0, on = segment.matched_on;
-      small.push(`${count(n)} ${n === 1 ? "repeat" : "repeats"} worked${on.length ? ` · Match on ${on.join(" and ")}` : ""}`);
+      small.push(`${repeatCountText(n, segment.repeat_rows ?? 1, word)} worked${on.length ? ` · Match on ${on.join(" and ")}` : ""}`);
     } else {
       const rounds = segment.estimate_repeats ? segment.estimate_repeats * Math.max(1, segment.repeat_rows ?? 1) : null;
       small.push(rounds ? `About ${count(rounds)} ${many(word, rounds)} at your gauge. Go by length.` : "Go by length.");
       const far = soFarText(facts);
       if (far) small.push(`${sentence(far)} at your row gauge.`);
-      if (facts?.match && facts.match.reached_count !== null && facts.match.reached_count !== undefined) small.push(`${facts.match.part_name ?? "The other piece"} reached at ${facts.match.reached_count}.`);
+      const from = facts?.match;
+      if (from && from.reached_count !== null && from.reached_count !== undefined) small.push(`${from.part_name ?? "The other piece"} reached at ${(from.repeat_rows ?? 1) > 1 ? repeatCountText(from.reached_count, from.repeat_rows ?? 1, word) : from.reached_count}.`);
       const shaping = facts ? shapingText(facts, word) : null;
       if (shaping) small.push(shaping);
     }

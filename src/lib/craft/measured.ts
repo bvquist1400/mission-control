@@ -27,7 +27,8 @@ export interface SectionFacts {
   line: SectionLine | null; stitches: number | null; start_stitches: number | null; shaping: SectionShaping | null;
   measure: { text: string | null; amount: number | null; unit: string | null; estimate: number | null; so_far: number | null } | null;
   reached_at: string | null; reached_count: number | null; open: boolean; past_estimate: boolean;
-  match: { name?: string; part_name?: string; reached_count?: number | null } | null;
+  /** repeat_rows: the matched section's own (added by buildCraftView; 084's facts don't carry it). */
+  match: { segment_id?: string; name?: string; part_name?: string; reached_count?: number | null; repeat_rows?: number } | null;
   current: boolean; sort_order: number; from_row: number; to_row: number; numbering: string;
 }
 export interface CraftSections { part_id: string; position: CraftPosition; open: boolean; sections: SectionFacts[] }
@@ -150,7 +151,28 @@ export function fixCountSectionText(name: string, kind: "fixed" | "measured", wo
 }
 
 /** Mark reached's success words ("Hand reached at 20 repeats"), from the server, else built the same way. */
-export const reachedRepeatsText = (name: string, count: number) => `${name || "This section"} reached at ${count} ${count === 1 ? "repeat" : "repeats"}`;
+export const reachedRepeatsText = (name: string, rows: number, repeatRows: number, word: RowWord) => `${name || "This section"} reached at ${repeatCountText(rows, repeatRows, word)}`;
+
+/** A section's knitted rows as its counter counts them: "20 repeats"; "37 repeats and 1 row" when a repeat is partly knitted. */
+export function repeatCountText(rows: number, repeatRows: number, word: RowWord): string {
+  const size = Math.max(1, repeatRows || 1);
+  return repeatsAndOverText(Math.floor(rows / size), rows % size, word);
+}
+/** The same from whole repeats and the rows over, as 084's stored change keeps them. */
+export function repeatsAndOverText(repeats: number, extra: number, word: RowWord): string {
+  const text = `${repeats.toLocaleString("en-US")} ${repeats === 1 ? "repeat" : "repeats"}`;
+  return extra ? `${text} and ${extra} ${many(word, extra)}` : text;
+}
+
+/**
+ * A section's name for matching it across pieces: without its own piece's name in front ("Mitten 1 · Hand: …" is
+ * "hand: …"), no case. The same rule as craft_match (086).
+ */
+export function matchName(section: string, piece: string): string {
+  const name = section.trim().toLowerCase(), own = piece.trim().toLowerCase();
+  const rest = own && name.startsWith(own) ? name.slice(own.length).match(/^\s*[·:|–—-]\s*([\s\S]+)$/) : null;
+  return rest ? rest[1] : name;
+}
 
 /** craft_unreach / craft_switch_back_undo / craft_raise_undo refusals in plain words; nothing was changed in every case. */
 export function counterRefusalText(reply: { reason?: string; message?: string; count?: number; section_name?: string } | null | undefined, word: RowWord, what: "reached" | "switch_back" | "raise" | "convert"): string {
@@ -160,19 +182,19 @@ export function counterRefusalText(reply: { reason?: string; message?: string; c
     case "knitted_since": return reply.message ?? `You've knitted ${reply.count ?? 0} ${many(word, reply.count ?? 0)}${reply.section_name ? ` of ${reply.section_name}` : ""} since. Undo those first.`;
     case "later_change": return `A later change on this piece is still in effect. Undo that first. Nothing was changed.`;
     case "already_undone": return `${name} was already undone.`;
-    case "check_changed": return "The measuring step was changed, unticked or deleted since, so Mark reached can't be undone. Nothing was changed.";
-    case "rows_touched": return `A ${word} listed by Switch back was ticked, edited or saved in a sitting since, so it can't be undone. Nothing was changed.`;
+    case "check_changed": return "The measuring step was changed, reopened or deleted since, so Mark reached can't be undone. Nothing was changed.";
+    case "rows_touched": return `A ${word} listed by Switch back was done, edited or saved in a session since, so it can't be undone. Nothing was changed.`;
     case "rows_gone": return `A ${word} it added was deleted since, so it can't be undone. Nothing was changed.`;
-    case "ticked": return `A ${word} it added is ticked now, so it can't be undone. Untick it first. Nothing was changed.`;
-    case "sat": return `A ${word} it added is in a saved sitting, so it can't be undone. Nothing was changed.`;
+    case "ticked": return `A ${word} it added is done now, so it can't be undone. Undo it first. Nothing was changed.`;
+    case "sat": return `A ${word} it added is in a saved session, so it can't be undone. Nothing was changed.`;
     case "edited": return `A ${word} it added was edited since, so it can't be undone. Nothing was changed.`;
     case "changed_since": return `This piece changed since, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}. Nothing was changed.`;
     case "piece_gone": return `This piece was deleted since, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}.`;
     case "already_reached": return "This section was already marked reached. Nothing was changed.";
     case "not_measured": return "This section isn't measured, so it has no Mark reached. Nothing was changed.";
     // Fix round 1: Mark reached takes out the section's unticked rows and its Undo puts them back.
-    case "in_sitting": return reply.message ?? `A ${word} of this section isn't ticked but is in a saved sitting. Use Fix count to tick it again, or Ripped back to take it out of that sitting, then Mark reached. Nothing was changed.`;
-    case "task_gone": return `A task that held a ${word} of this section was deleted since, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}. Nothing was changed.`;
+    case "in_sitting": return reply.message ?? `A ${word} of this section isn't done but is in a saved session. Use Fix count to count it again, or Ripped back to take it out of that session, then Mark reached. Nothing was changed.`;
+    case "task_gone": return `The checklist that held a ${word} of this section was deleted since, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}. Nothing was changed.`;
     case "number_in_use": return `A ${word} was added where this section's ${word}s were, so ${undo.charAt(0).toLowerCase()}${undo.slice(1)}. Nothing was changed.`;
     case "reached": return reply.message ?? `This section was marked reached. Use Undo Mark reached… in the ⋯ menu first. Nothing was changed.`;
     default: return reply?.message ?? `${undo}. Nothing was changed.`;
@@ -201,7 +223,7 @@ export function inSittingText(view: RefusedView, reply: { part_id?: string; segm
   const n = (row: number) => view.row_numbers[row]?.n;
   if (!segment || !held.length || held.some((state) => n(state.row) === undefined)) {
     const said = /(?:Round|Row) (\d+) isn't ticked/.exec(reply.message ?? "")?.[1];
-    return `Not marked: ${said ? `${word} ${said}` : `a ${word}`} isn't ticked but is in a saved sitting. Tap Next until it is counted, then Mark reached. Nothing was changed.`;
+    return `Not marked: ${said ? `${word} ${said}` : `a ${word}`} isn't done but is in a saved session. Tap Next until it is counted, then Mark reached. Nothing was changed.`;
   }
   const from = view.active_part!.current_row, last = held[held.length - 1].row, taken = last - from + 1, many = held.length > 1;
   const which = many ? `${word}s ${runsText(held.map((state) => n(state.row)))}` : `${word} ${n(last)}`;
@@ -210,13 +232,13 @@ export function inSittingText(view: RefusedView, reply: { part_id?: string; segm
   const taps = ahead.filter((state) => !state.done && state.row <= last).length;
   const next = taps > 1 ? `tap Next ${taps} times` : "tap Next";
   if (!held.every((state) => state.linked)) {
-    return `Not marked: ${which} ${many ? "aren't" : "isn't"} finished but ${many ? "are" : "is"} in a saved sitting. When you've knitted ${many ? "them" : "it"}, ${next}, then Mark reached. Nothing was changed.`;
+    return `Not marked: ${which} ${many ? "aren't" : "isn't"} finished but ${many ? "are" : "is"} in a saved session. When you've knitted ${many ? "them" : "it"}, ${next}, then Mark reached. Nothing was changed.`;
   }
   const back = held.some((state) => state.in_progress || state.kept_partway) || taken - 1 > RIP_CHOICES
     || (taken > 1 && ahead.some((state) => state.done || state.in_progress || state.kept_partway)) ? null
     : taken > 1 ? `tap + ${taken === 2 ? "once" : `${taken - 1} times`}, then Ripped back in the ⋯ menu from ${word} ${n(from)}, Rip back, then Mark reached.`
     : from > segment.from_row ? "Ripped back in the ⋯ menu, Rip back, tap + once, then Mark reached." : null;
-  return `Not marked: ${which} ${many ? "were" : "was"} counted in a saved sitting, then taken off. If you knitted ${taken > 1 ? "that far" : "it"}, ${next}, then Mark reached.${back ? ` If not: ${back}` : ""} Nothing was changed.`;
+  return `Not marked: ${which} ${many ? "were" : "was"} counted in a saved session, then taken off. If you knitted ${taken > 1 ? "that far" : "it"}, ${next}, then Mark reached.${back ? ` If not: ${back}` : ""} Nothing was changed.`;
 }
 
 /** 083's craft_reach_measure in TypeScript: is this step a measuring step ("Check: hand 3 in above the thumb gap?")? */
@@ -258,4 +280,21 @@ export function openMeasureSteps(rows: StepRow[], plain: StepItem[], segments: M
     if (step) out.add(step.id);
   }
   return out;
+}
+
+/** A section's name without its own piece's name in front, as written ("Mitten 1 · Hand: …" → "Hand: …"). */
+export function ownName(section: string, piece: string): string {
+  const bare = matchName(section, piece);
+  return bare === section.trim().toLowerCase() ? section : section.trim().slice(-bare.length);
+}
+/**
+ * 084's Convert and Switch back sentences for a section, without the "piece · section:" in front (the screen has said it)
+ * and in the counter's words: no "Check:", no "est.".
+ */
+export function planSentence(summary: string, piece: string, name: string): string {
+  const head = `${piece} · ${name}: `;
+  return (summary.startsWith(head) ? summary.slice(head.length) : summary)
+    .replace(/'\s*check:\s*([^']*?)[\s?]*'/gi, "“$1”")
+    .replace(/(\d+) marked est\./g, "$1 estimated")
+    .replace(/listed again, marked est\./g, "listed again as estimates.");
 }
