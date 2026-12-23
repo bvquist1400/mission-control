@@ -92,7 +92,7 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
         <div className="ck-cue" data-kind={cue.kind} role="group" aria-label={cue.kind === "measure" ? "Measuring step" : "What's next"}>
           {cue.icon && <Icon name={cue.icon} />}
           <p><b>{cue.title}</b>{cue.text && <span>{cue.text}</span>}
-            {cue.also && <button type="button" className="ck-cue-also" onClick={() => on.cue(cue.also!.does)} disabled={locked}>{cue.also.label}</button>}</p>
+            {[cue.also, cue.then].map((link) => link && <button key={link.does} type="button" className="ck-cue-also" onClick={() => on.cue(link.does)} disabled={locked}>{link.label}</button>)}</p>
           {cue.action && <button type="button" className="ck-outline" onClick={() => on.cue(cue.action!.does)} disabled={locked} aria-busy={busy === "cue" || undefined}>{(cue.action.does === "reached" || cue.action.does === "reach") && <Icon name="check" />}{cue.action.label}</button>}
         </div>
         <div className="ck-actions">

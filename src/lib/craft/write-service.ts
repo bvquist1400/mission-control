@@ -554,12 +554,47 @@ export async function writeCheck(client: Client, userId: string, projectId: stri
   const ids = [...new Set((raws as unknown[]).map((v) => uuid(v, "item_ids[]")))];
   const craft = await client.from("craft_projects").select("project_id").eq("user_id", userId).eq("project_id", projectId).single();
   if (craft.error) throw craft.error;
-  const { data, error } = await client.rpc("craft_check", { p_user_id: userId, p_project_id: projectId, p_item_ids: ids });
-  if (error) rpcFailure(error);
-  const result = data as RpcResult;
+  const check = async (itemIds: string[]) => {
+    const { data, error } = await client.rpc("craft_check", { p_user_id: userId, p_project_id: projectId, p_item_ids: itemIds });
+    if (error) rpcFailure(error);
+    return data as RpcResult;
+  };
+  let result = await check(ids);
+  // 074 only takes a step on a task that already holds one of the project's rows. A measured section with no round saved
+  // yet has none, and the screen shows the step before it ("Cast on 60"): that one is ticked here.
+  const refused = result.status === "stale" && Array.isArray(result.not_checks) ? result.not_checks.map(String) : [];
+  if (refused.length && await stepsAwaitingRows(client, userId, projectId, refused)) {
+    const rest = ids.filter((id) => !refused.includes(id));
+    result = rest.length ? await check(rest) : { status: "ok", project_id: projectId, ticked: [], already: [] };
+    if (result.status === "ok") {
+      const ticked = await client.from("task_checklist_items").update({ is_done: true }).eq("user_id", userId).in("id", refused).eq("is_done", false).select("id");
+      if (ticked.error) throw ticked.error;
+      result = { ...result, ticked: [...(Array.isArray(result.ticked) ? result.ticked : []), ...ticked.data.map((item) => item.id)] };
+    }
+  }
   const fresh = await view(client, userId, projectId);
   if (result.status === "ok") return { result, view: fresh };
   throw new CraftWriteError(409, "Not saved: that check changed on another screen. The screen now shows the latest.", String(result.status), { result, view: fresh });
+}
+
+/** Every one is a plain step on a measured section's task of this project that holds no round yet. */
+async function stepsAwaitingRows(client: Client, userId: string, projectId: string, ids: string[]): Promise<boolean> {
+  const items = await client.from("task_checklist_items").select("id, task_id").eq("user_id", userId).in("id", ids).is("craft_part_id", null);
+  if (items.error) throw items.error;
+  if (items.data.length !== ids.length) return false;
+  const tasks = [...new Set(items.data.map((item) => item.task_id))];
+  const parts = await client.from("craft_parts").select("id").eq("user_id", userId).eq("project_id", projectId);
+  if (parts.error) throw parts.error;
+  const partIds = parts.data.map((part) => part.id);
+  if (!partIds.length) return false;
+  const [segments, rows] = await Promise.all([
+    client.from("craft_segments").select("task_id").eq("user_id", userId).eq("kind", "measured").in("task_id", tasks).in("part_id", partIds),
+    client.from("task_checklist_items").select("task_id").eq("user_id", userId).in("task_id", tasks).in("craft_part_id", partIds).limit(1),
+  ]);
+  if (segments.error) throw segments.error;
+  if (rows.error) throw rows.error;
+  const measured = new Set(segments.data.map((segment) => segment.task_id));
+  return !rows.data.length && tasks.every((task) => measured.has(task));
 }
 
 // ── Work on this part (S3 FR3) ──────────────────────────────────────────────

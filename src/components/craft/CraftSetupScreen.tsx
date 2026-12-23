@@ -31,7 +31,8 @@ export function stitchFacts(part: PlannedPart): string {
   const { rows_filled, cast_ons_filled, total_stitches } = part.stitches;
   const filled = rows_filled + cast_ons_filled === 0 ? "nothing to fill"
     : `fills ${fmt(rows_filled)} ${part.row_word}${rows_filled === 1 ? "" : "s"}${cast_ons_filled ? ` and ${cast_ons_filled} cast-on${cast_ons_filled === 1 ? "" : "s"}` : ""}`;
-  return `Stitch counts: ${filled} · ${fmt(total_stitches)} stitches in all`;
+  // No counts anywhere: the total is left out, never "0 stitches in all".
+  return `Stitch counts: ${filled}${total_stitches ? ` · ${fmt(total_stitches)} stitches in all` : ""}`;
 }
 /** S4 (C): said once per part whose labels restart ("Row 1 (rep 2)"), so the numbers on the screen aren't a surprise. */
 export const straightNote = (part: PlannedPart) =>

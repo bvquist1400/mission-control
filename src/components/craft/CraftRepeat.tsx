@@ -7,7 +7,7 @@ import { useState } from "react";
 import { Icon } from "@/components/craft/CraftChrome";
 import type { RowWord } from "@/lib/craft/actions";
 import {
-  LINE_WORDS_MAX, REPEAT_LINES_MAX, changeText, convertEstimate, convertLines, stitchName, stitchSlug,
+  LINE_WORDS_MAX, REPEAT_LINES_MAX, changeText, convertEstimate, convertLines, listedOnce, stitchName, stitchSlug,
   type ConvertEdit, type ConvertibleSection, type RepeatLine,
 } from "@/lib/craft/section-edit";
 import "./craft-edit.css";
@@ -110,7 +110,7 @@ export function ConvertRepeatFields({ section, edit, onEdit, disabled }: { secti
       <label className="ce-field">About how many repeats?
         <input inputMode="numeric" value={estimate} disabled={disabled} onChange={(event) => onEdit({ ...edit, estimate: event.target.value })} />
       </label>
-      <p className="ce-sub">The estimate helps Pace. You decide when to mark this section reached.</p>
+      <p className="ce-sub">{listedOnce(section, edit) ? "Leave it empty if you don’t know. " : ""}The estimate helps Pace. You decide when to mark this section reached.</p>
     </div>
   );
 }

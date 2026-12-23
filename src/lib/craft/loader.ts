@@ -131,9 +131,11 @@ async function loadOneCraftView(client: SupabaseClient<Database>, userId: string
     count_items.push(...checkItems.filter((item) => item.craft_part_id === null && /^\s*count/i.test(item.text))
       .map(({ id: itemId, task_id, text, is_done, sort_order }) => ({ id: itemId, task_id, text, is_done, sort_order })));
   }
-  // S3 FR3: the checks: plain items (no craft row) on the tasks that hold the project's rows.
+  // S3 FR3: the checks: plain items (no craft row) on the tasks that hold the project's rows, and on a measured section's
+  // task even before any of its rounds is saved (the step before it: "Cast on 60").
   const plain_items: NonNullable<CraftInput["plain_items"]> = [];
-  for (const ids of chunks([...new Set(items.map((item) => item.task_id).filter((id): id is string => Boolean(id)))])) {
+  const stepTasks = [...items.map((item) => item.task_id), ...segments.filter((segment) => (segment as MeasuredSegment).kind === "measured").map((segment) => segment.task_id)];
+  for (const ids of chunks([...new Set(stepTasks.filter((id): id is string => Boolean(id)))])) {
     const plain = await pagedSelect<NonNullable<CraftInput["plain_items"]>[number]>((from, to) => client.from("task_checklist_items")
       .select("id, task_id, text, is_done, sort_order").eq("user_id", userId).in("task_id", ids).is("craft_part_id", null).order("id").range(from, to));
     plain_items.push(...plain);

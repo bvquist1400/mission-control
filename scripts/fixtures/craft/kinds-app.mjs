@@ -41,7 +41,7 @@ const R = {
   checklist: await route("tasks/[id]/checklist"), setup: await route("craft/setup/[projectId]"), view: await route("craft/[projectId]"),
   pace: await route("craft/pace"), session: await route("work-sessions/[id]"),
 };
-for (const name of ["row", "section", "convert", "switch-back", "reached", "match", "quiet-timer", "timer", "sittings", "frog", "part", "break", "row-gauge", "reset", "add-back"]) R[name] = await route(`craft/[projectId]/${name}`);
+for (const name of ["row", "section", "convert", "switch-back", "reached", "check", "match", "quiet-timer", "timer", "sittings", "frog", "part", "break", "row-gauge", "reset", "add-back"]) R[name] = await route(`craft/[projectId]/${name}`);
 
 // ── People ───────────────────────────────────────────────────────────────────
 const admin = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: limitedFetch } });

@@ -62,7 +62,7 @@ export function suggestRepeat(rows: readonly { row: number; text: string }[], st
   return { first_row: stretch, lines: 1 };
 }
 
-/** The listed count as repeats (a part of a turn counts as one): the preview's starting estimate. */
+/** The listed count as repeats (a part of a turn counts as one): the preview's starting estimate, for a list. */
 export const listedRepeats = (rows: number, lines: number) => Math.max(1, Math.ceil(rows / Math.max(1, lines)));
 
 /** "Seed stitch" → "seed-stitch" (a row's stitch type as it is stored); "" or nothing usable → null. */
@@ -209,9 +209,11 @@ export interface ConvertibleSection {
 export interface ConvertEdit { lines?: RepeatLine[]; estimate?: string }
 
 export const convertLines = (section: ConvertibleSection, edit?: ConvertEdit) => edit?.lines ?? section.repeat?.lines ?? [];
+/** The list holds the repeat only once ("Round 1: knit", then "work until 7 in"): its length says nothing about how many. */
+export const listedOnce = (section: ConvertibleSection, edit?: ConvertEdit) => (section.repeat?.rows ?? 1) <= convertLines(section, edit).length;
 /** "About how many repeats?": what he typed, else the listed count. */
 export function convertEstimate(section: ConvertibleSection, edit?: ConvertEdit): number | null {
-  if (edit?.estimate === undefined) return listedRepeats(section.repeat?.rows ?? 1, convertLines(section, edit).length);
+  if (edit?.estimate === undefined) return listedOnce(section, edit) ? null : listedRepeats(section.repeat?.rows ?? 1, convertLines(section, edit).length);
   return edit.estimate.trim() === "" ? null : Number(edit.estimate);
 }
 

@@ -12,6 +12,7 @@ const { ConvertSheet, convertSentence } = await import("../src/components/craft/
 const { EditSection } = await import("../src/components/craft/CraftEdit.tsx");
 const { CraftSetupOffer, offerQuestion, offeredSections } = await import("../src/components/craft/CraftSetupOffer.tsx");
 const { writeConvert } = await import("../src/lib/craft/write-service.ts");
+const M = await import("../src/lib/craft/measured.ts");
 
 const line = (words, extra = {}) => ({ words, stitch_type: null, stitch_change: 0, ...extra });
 const SEED = [line("K1, p1 to end"), line("P1, k1 to end")];
@@ -64,9 +65,12 @@ const section = (over = {}) => ({ key: "t:11111111-1111-4111-8111-111111111111",
 const plan = (s) => ({ sections: [s], unchanged: [], completed: [], offered: true });
 
 await test("F2 · Convert sends both lines and an estimate; a one-row repeat left as it is sends neither", () => {
-  assert.deepEqual(E.convertChoice(section()), { part_id: section().part_id, key: section().key, fingerprint: section().fingerprint, first_row: 9, lines: SEED, estimate_repeats: 1 });
-  const one = section({ first_row: 10, suggested_first_row: 10, repeat: { lines: [line("p1, k1 to end")], rows: 1 } });
+  assert.deepEqual(E.convertChoice(section()), { part_id: section().part_id, key: section().key, fingerprint: section().fingerprint, first_row: 9, lines: SEED, estimate_repeats: null });
+  const one = section({ first_row: 10, suggested_first_row: 10, repeat: { lines: [line("p1, k1 to end")], rows: 3 } });
   assert.deepEqual(E.convertChoice(one), { part_id: one.part_id, key: one.key, fingerprint: one.fingerprint });
+  // Listed once, the database's own conversion would save "about 1": it is told there is no estimate instead.
+  const once = section({ first_row: 10, suggested_first_row: 10, repeat: { lines: [line("p1, k1 to end")], rows: 1 } });
+  assert.deepEqual([E.convertChoice(once).estimate_repeats, E.convertChoice(once).lines.length], [null, 1]);
   assert.equal(E.convertChoice(one, { estimate: "40" }).estimate_repeats, 40);
   assert.equal(E.convertChoice(one, { lines: [line("knit")] }).lines[0].words, "knit");
   assert.equal(E.convertProblem(section(), { lines: [] }), "The repeat needs at least one row.");
@@ -94,7 +98,7 @@ await test("new app without 087: a choice with lines is refused whole, in plain 
   const gone = await commit(E.convertChoice(section()), { data: null, error: { code: "PGRST202", message: "Could not find the function" } });
   assert.deepEqual(gone.calls.map((c) => c.name), ["craft_convert_lines"]);
   assert.deepEqual([gone.error.status, gone.error.message], [409, "Not converted: saving the repeat’s lines isn’t available yet. Nothing was changed; try again later."]);
-  const plain = await commit(E.convertChoice(section({ first_row: 10, repeat: { lines: [line("p1")], rows: 1 } })), { data: null, error: { code: "PGRST202", message: "x" } });
+  const plain = await commit(E.convertChoice(section({ first_row: 10, repeat: { lines: [line("p1")], rows: 5 } })), { data: null, error: { code: "PGRST202", message: "x" } });
   assert.deepEqual(plain.calls.map((c) => c.name), ["craft_convert"]);
 });
 await test("the route refuses lines and estimates the section tool would not take", async () => {
@@ -176,6 +180,83 @@ await test("Undo after Save returns to where the edit started, not to the pane t
 await test("on two screens the setup question and its preview keep to the left one, never across the fold", () => {
   const css = readFileSync(new URL("../src/components/craft/craft-setup.css", import.meta.url), "utf8");
   assert.match(css, /@media \(horizontal-viewport-segments: 2\) \{\s*\.craft-screen\.craft-setup \{[^}]*max-width: env\(viewport-segment-width 0 0, 50vw\);[^}]*margin-left: 0;/);
+});
+
+// ── Fix round 1 ──────────────────────────────────────────────────────────────
+const listed = (count, lines) => section({ repeat: { lines, rows: count } });
+await test("R1.1 · a list that holds the repeat only once gives no estimate; a real list keeps its count", () => {
+  const knit = [line("Knit")];
+  assert.equal(E.convertEstimate(listed(1, knit)), null, "Round 1: knit, then “work until 7 in”");
+  assert.equal(E.convertEstimate(listed(2, SEED)), null, "a 2-row repeat written once");
+  assert.equal(E.convertEstimate(listed(1, SEED)), null);
+  assert.equal(E.convertEstimate(listed(30, knit)), 30);
+  assert.equal(E.convertEstimate(listed(4, SEED)), 2);
+  assert.equal(E.convertEstimate(listed(2, knit)), 2);
+  assert.equal(E.convertEstimate(listed(30, knit), { lines: SEED }), 15, "follows the lines he changes");
+  assert.equal(E.convertEstimate(listed(1, knit), { estimate: "40" }), 40, "his own number is kept");
+  assert.equal(E.convertChoice(listed(1, knit)).estimate_repeats, null, "saved as no estimate, not as the listed 1");
+  assert.equal(E.convertProblem(listed(1, knit)), null);
+});
+await test("R1.1 · the preview leaves the field empty and says so, only when the repeat is listed once", () => {
+  const show = (s) => renderToStaticMarkup(createElement(ConvertSheet, { send: async () => ({ ok: false }), onClose() {}, onConverted() {}, initialPlan: plan(s) }));
+  const once = show(listed(1, [line("Knit")])), list = show(listed(30, [line("Knit")]));
+  const field = (html) => html.match(/About how many repeats\?<input[^>]*value="([^"]*)"/)?.[1];
+  assert.equal(field(once), "");
+  assert.match(wordsOf(once), /Leave it empty if you don’t know\./);
+  assert.equal(field(list), "30");
+  assert.doesNotMatch(wordsOf(list), /Leave it empty/);
+});
+const summaryText = (n) => `Scarf · Seed stitch: ${n} rounds knitted become ${n} repeats completed. Rounds 1–2 (2 plain, 0 marked est.) are no longer listed; their words are kept. 'Check: work until 7 in?' becomes the measurement.`;
+await test("R1.3 · a preview with nothing knitted says “Nothing knitted yet.”, never “0 rounds knitted become…”", () => {
+  const words = convertSentence(section({ knitted: 0, summary: summaryText(0) }), 1);
+  assert.match(words, /^Nothing knitted yet\. Rounds 1–2 /);
+  assert.doesNotMatch(words, /\b0 rounds? knitted|\b0 repeats/);
+  assert.match(convertSentence(section({ knitted: 5, summary: summaryText(5) }), 1), /^5 rounds knitted become 5 repeats completed\./);
+  assert.match(convertSentence(section({ knitted: 10, summary: summaryText(10) }), 1), /^10 rounds knitted become/, "10 is not 0");
+  // Switch back's preview is the same kind of sentence.
+  const back = (n) => M.planSentence(`Scarf · Seed stitch: ${n} rows knitted stay as they are. No rows are listed again (past the estimate).`, "Scarf", "Seed stitch");
+  assert.equal(back(0), "Nothing knitted yet. No rows are listed again (past the estimate).");
+  assert.match(back(20), /^20 rows knitted stay as they are\./);
+});
+await test("R1.3 · setup leaves the stitch total out when there are no counts", async () => {
+  const { stitchFacts } = await import("../src/components/craft/CraftSetupScreen.tsx");
+  const part = (stitches) => ({ stitches: { rows_filled: 0, cast_ons_filled: 0, total_stitches: 0, ...stitches } });
+  assert.equal(stitchFacts(part({})), "Stitch counts: nothing to fill");
+  assert.doesNotMatch(stitchFacts(part({})), /0 stitches/);
+  assert.match(stitchFacts(part({ total_stitches: 1200 })), /^Stitch counts: nothing to fill · 1,200 stitches in all$/);
+  assert.match(stitchFacts(part({ rows_filled: 3, total_stitches: 180 })), /· 180 stitches in all$/);
+});
+
+// ── Which steps come before a measured section ───────────────────────────────
+const C = await import("../src/lib/craft.ts");
+const part = { id: "p1", name: "Sleeve", row_word: "round", sort_order: 0, total_rows: 30 };
+const row = (n, task_id, sort_order) => ({ id: `r${n}`, task_id, craft_part_id: "p1", craft_row: n, sort_order, is_done: true });
+const plainStep = (id, task_id, sort_order, text) => ({ id, task_id, sort_order, text, is_done: false });
+const seg = (id, from_row, to_row, extra = {}) => ({ id, part_id: "p1", task_id: "t", from_row, to_row, kind: "measured", reached_at: null, ...extra });
+const placedAt = (rows, plain, segments) => {
+  const open = M.openMeasureSteps(rows, plain, segments);
+  return C.placeChecks([part], rows, plain.filter((item) => !open.has(item.id)), segments, M.stepsBeforeMeasured(rows, plain, segments))
+    .map((check) => [check.text, check.row, check.after_last]);
+};
+const CHECK = plainStep("c", "t", 2, "Check: sleeve 18 in long?"), CAST = plainStep("a", "t", 1, "Cast on 60");
+await test("R1.2 · a step before a measured section is due at its first round, saved rounds or not", () => {
+  assert.deepEqual(placedAt([], [CAST, CHECK], [seg("m", 1, 1)]), [["Cast on 60", 1, false]], "no round saved yet");
+  // A counted round is saved in front of the task's plain steps; the step still comes before round 1.
+  assert.deepEqual(placedAt([row(1, "t", 0), row(2, "t", 1)], [{ ...CAST, sort_order: 2 }, { ...CHECK, sort_order: 3 }], [seg("m", 1, 3)]), [["Cast on 60", 1, false]]);
+  assert.deepEqual(placedAt([], [CAST, CHECK], [seg("m", 7, 7)]), [["Cast on 60", 7, false]], "after other sections of the piece");
+  assert.deepEqual(placedAt([row(1, "t", 0), row(2, "t", 1)], [{ ...CAST, sort_order: 2 }, { ...CHECK, sort_order: 3, is_done: true }], [seg("m", 1, 3, { reached_at: "2026-12-01T00:00:00Z" })]),
+    [["Cast on 60", 1, false]], "marked reached: it does not move on to the next section");
+});
+await test("R1.2 · a step after the measuring step, or before other listed rows, keeps its own place", () => {
+  assert.deepEqual(placedAt([], [CHECK, plainStep("w", "t", 3, "Weave in the ends")], [seg("m", 1, 1)]), []);
+  // Listed rounds 1–2, then the measured section on the same task.
+  const listedRows = [row(1, "t", 1), row(2, "t", 2)];
+  const plain = [plainStep("a", "t", 0, "Cast on 60"), plainStep("d", "t", 3, "Place a marker"), plainStep("c", "t", 4, "Check: sleeve 18 in long?")];
+  assert.deepEqual(placedAt(listedRows, plain, [seg("m", 3, 3)]), [["Cast on 60", 1, false], ["Place a marker", 3, false]]);
+  // Two measured sections on one task, nothing knitted: each step before its own.
+  const two = [plainStep("a", "t", 0, "Cast on 60"), { ...plainStep("c1", "t", 1, "Check: cuff 2 in long?"), is_done: true }, plainStep("s", "t", 2, "Switch to US 7"), plainStep("c2", "t", 3, "Check: sleeve 18 in long?")];
+  const segments = [seg("m1", 1, 1, { reached_at: "2026-12-01T00:00:00Z" }), seg("m2", 2, 2)];
+  assert.deepEqual(placedAt([], two, segments), [["Cast on 60", 1, false], ["Switch to US 7", 2, false]]);
 });
 
 summary("Craft edit");

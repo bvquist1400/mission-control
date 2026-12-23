@@ -12,8 +12,9 @@ import { switchText } from "@/lib/craft/needles";
 export type CounterIcon = "ruler" | "check" | "pin" | "needle";
 export type CueAction = "reached" | "reach" | "match" | "unmatch" | "check" | "band";
 export interface CounterCue { kind: "measure" | "complete" | "check" | "band" | "next" | "finished"; icon: CounterIcon | null; title: string; text: string | null; action: { label: string; does: CueAction } | null;
-  /** A second, quieter thing the cue offers: Match on the piece's own open section, beside Mark reached. */
-  also?: { label: string; does: CueAction } }
+  /** A second, quieter thing the cue offers: Match on the piece's own open section, beside Mark reached; with a step due
+   * first, Mark reached itself. `then` is the third: Match, while a step is due. */
+  also?: { label: string; does: CueAction }; then?: { label: string; does: CueAction } }
 export interface CounterModel {
   finished: boolean; word: RowWord;
   /** "Round", "Row · Wrong side", "Repeats completed", "Finished". */
@@ -92,6 +93,19 @@ function measureCue(view: CraftView): CounterCue {
     action: { label: "Mark reached", does: "reached" }, ...(also ? { also } : {}) };
 }
 
+/** The first step due before this round, with Done. `named`: right after a section, it says which round it is before. */
+function stepCue(view: CraftView, word: RowWord, named: boolean): CounterCue {
+  const due = view.due_checks;
+  const before = named ? checkBeforeText(due[0]).replace(/:$/, "").replace(/(?:Round|Row)(?= \d+$)/, (name) => name.toLowerCase()) : `Before this ${word}`;
+  return { kind: "check", icon: "check", title: due.length > 1 ? `${before} · 1 of ${due.length}` : before, text: stepWords(due[0].text), action: { label: "Done", does: "check" } };
+}
+
+/** A listed section that ends in a measuring step: "Measure 3 in" with Mark reached. */
+function reachCue(text: string): CounterCue {
+  const { target, rest } = measureParts(text);
+  return { kind: "measure", icon: "ruler", title: `Measure ${target}`, text: rest ? capital(rest) : measureTarget(text) === measureWords(text) ? null : capital(measureWords(text)), action: { label: "Mark reached", does: "reach" } };
+}
+
 /** "4 more rounds after this one." or, on the last round, "Next · Thumb" / "Switch to 3.5 mm needles.". */
 function upNextCue(view: CraftView, word: RowWord, left: number): CounterCue {
   if (left > 0) return { kind: "next", icon: "pin", title: "Up next", text: `${left} more ${many(word, left)} after this one.`, action: null };
@@ -108,20 +122,18 @@ function cueOf(view: CraftView, word: RowWord): CounterCue {
     if (after) return { kind: "check", icon: "check", title: checkBeforeText(after, part?.id ?? null).replace(/:$/, ""), text: stepWords(after.text), action: { label: "Done", does: "check" } };
     return { kind: "finished", icon: null, title: part && part.row_count === 0 && part.reached_sections > 0 ? "Marked reached · nothing was knitted." : "All sections complete.", text: null, action: null };
   }
-  if (part.measure) return measureCue(view);
   // 083: a listed section that ends in a measuring step can be marked reached too (its preview names the rounds it takes out).
-  if (view.reach?.check) {
-    const text = view.reach.check.text, { target, rest } = measureParts(text);
-    return { kind: "measure", icon: "ruler", title: `Measure ${target}`, text: rest ? capital(rest) : measureTarget(text) === measureWords(text) ? null : capital(measureWords(text)), action: { label: "Mark reached", does: "reach" } };
+  const measuring = part.measure ? measureCue(view) : view.reach?.check ? reachCue(view.reach.check.text) : null;
+  if (measuring) {
+    // A step due before this round ("Cast on 60") comes first; Mark reached, and Match, stay one tap away under it.
+    if (!view.due_checks.length) return measuring;
+    return { ...stepCue(view, word, false), also: measuring.action as NonNullable<CounterCue["also"]>, ...(measuring.also ? { then: measuring.also } : {}) };
   }
   const section = part.section;
   const left = section ? Math.max(0, section.count - section.pos) : Math.max(0, part.total_rows - part.current_row);
   const done = view.match_offer?.side === "from" ? view.match_offer : null, due = view.due_checks;
   // A step due before this round comes first, even right after "Hand complete": Match waits until the steps are cleared.
-  if (due.length) {
-    const before = done ? checkBeforeText(due[0]).replace(/:$/, "").replace(/(?:Round|Row)(?= \d+$)/, (name) => name.toLowerCase()) : `Before this ${word}`;
-    return { kind: "check", icon: "check", title: due.length > 1 ? `${before} · 1 of ${due.length}` : before, text: stepWords(due[0].text), action: { label: "Done", does: "check" } };
-  }
+  if (due.length) return stepCue(view, word, Boolean(done));
   if (done) {
     const matched = done.matched[0], targets = done.targets;
     const text = matched ? `${done.matched.map((entry) => entry.part_name).join(" and ")} will use this as a guide.`

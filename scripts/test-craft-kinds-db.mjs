@@ -366,6 +366,9 @@ await test("F3 · Sweater · after the first sleeve, Match is offered on the sec
   const p = await oneSleeveReached();
   let v = await A.pickPart(p, "Right sleeve");
   assert.deepEqual(v.match_offer?.targets.map((t) => t.part_name), ["Right sleeve"]);
+  // Its "Cast on 60" is asked about first (fix round 1); done, the cue is the measurement's.
+  await A.posted(p, "check", { item_ids: [v.due_checks[0].id] });
+  v = await A.load(p);
   assert.deepEqual([onCounter(v).cue.button, onCounter(v).cue.also], ["Mark reached", "Match Left sleeve"]);
   await A.posted(p, "match", { action: "match", segment_id: v.match_offer.targets[0].segment_id, match_segment_id: v.match_offer.segment_id });
   v = await A.load(p);
@@ -600,6 +603,98 @@ await test("Blanket copy · “½ of this row done” and “Count is 195?” st
   c = onCounter(await A.load(p));
   assert.notEqual(c.cue.title, "Waffle 1 is finished");
   assert.match(c.of, /½ of this row done/);
+});
+
+// ── Fix round 1: a pattern written once, and the steps before a measured section ─────────────────
+/** A cuff written once ("Rnd 1 · knit" and "work until 7 in"), a step after it, and a short top. */
+const writtenOnce = () => ({ name: "Made-up short cuff", tags: ["knitting"], sections: ["1. Cuff"], tasks: [
+  { section: 0, title: "Cuff", items: ["Cast on 60", "Rnd 1 · knit", "Check: work until 7 in?", "Weave in the ends"] },
+  { section: 0, title: "Top", items: K.range(4, (n) => `Rnd ${n} · purl`) },
+] });
+const onceConverted = async () => { const p = await made(writtenOnce()); await A.convert(p, "Cuff"); return p; };
+const cuff = async (p) => (await A.segments(p)).find((s) => s.kind === "measured");
+/** Everything the screen says, and Pace's words for this project. */
+const said = async (p, v) => ({ screen: wordsOf(screenHtml(v)), pace: await A.pace(p) });
+const paceWords = (estimate) => JSON.stringify([estimate.today_line ?? null, estimate.sheet?.tiles, estimate.sheet?.facts, estimate.sheet?.warn, estimate.until_measures, estimate.chip]);
+const noGuess = async (p, v, label) => {
+  const { screen, pace } = await said(p, v);
+  assert.doesNotMatch(screen, /past the estimate|\b0 left\b|About \d+ rounds/i, `${label}: the screen`);
+  assert.doesNotMatch(paceWords(pace), /past the estimate|\b0 (?:rounds? )?left\b/i, `${label}: Pace`);
+  assert.equal(pace.until_measures?.length, 1, `${label}: Pace says it is open`);
+  assert.match(pace.until_measures[0], /until it measures/i, label);
+  assert.doesNotMatch(JSON.stringify(pace.sheet.facts.find((fact) => fact.key === "finish")), /"About /, `${label}: no finish date as if known`);
+};
+
+await test("Written once · Convert saves no estimate, and nothing says it is nearly done, at the start or after 5 repeats", async () => {
+  const p = await onceConverted();
+  assert.equal((await cuff(p)).estimate, null, "no estimate is saved");
+  let v = await A.load(p);
+  assert.equal(v.active_part.measure.past_estimate, false);
+  await noGuess(p, v, "right after Convert");
+  for (let i = 0; i < 5; i++) v = await A.next(p, v);
+  assert.equal(onCounter(v).number, "5");
+  assert.equal(v.active_part.measure.past_estimate, false);
+  await noGuess(p, v, "after 5 repeats");
+});
+
+await test("A due step before a measured section · “Cast on 60” shows with Done and Mark reached, then the measure cue", async () => {
+  const p = await onceConverted();
+  let v = await A.load(p);
+  let c = onCounter(v);
+  assert.deepEqual([c.cue.title, c.cue.text, c.cue.button, c.cue.also], ["Before this round", "Cast on 60", "Done", "Mark reached"]);
+  assert.deepEqual(v.due_checks.map((check) => [check.text, check.n]), [["Cast on 60", 1]], "only the step before it: not the measuring step, not the one after");
+  assert.match(wordsOf(rightPane(screenHtml(v))), /Before Round 1: Cast on 60/);
+  // Only a step the screen can show before a round is taken: not the measuring step, not another task's, not another project's.
+  const elsewhere = await onceConverted();
+  const other = (await A.load(elsewhere)).due_checks[0].id;
+  assert.equal((await A.post(p, "check", { item_ids: [other] })).status, 409, "another project's step");
+  await A.posted(p, "check", { item_ids: [v.due_checks[0].id] });
+  v = await A.load(p);
+  c = onCounter(v);
+  assert.deepEqual([c.cue.title, c.cue.button, c.cue.also, v.due_checks.length], ["Measure 7 in", "Mark reached", undefined, 0]);
+  v = await A.next(p, v);
+  assert.deepEqual([onCounter(v).number, onCounter(v).cue.button], ["1", "Mark reached"], "the step after the measuring step is not due here");
+});
+
+await test("A due step before a measured section · Next and Undo work; a step passed is an earlier step and Mark reached stays", async () => {
+  const p = await onceConverted();
+  let v = await A.load(p);
+  v = await A.next(p, v);
+  assert.deepEqual([onCounter(v).number, onCounter(v).cue.button, v.due_checks.length], ["1", "Mark reached", 0]);
+  assert.deepEqual(v.earlier_checks.map((check) => [check.text, check.n]), [["Cast on 60", 1]]);
+  v = await A.next(p, v);
+  assert.equal(onCounter(v).cue.button, "Mark reached", "an old step never hides it");
+  v = await A.undoLast(p);
+  v = await A.undoLast(p);
+  assert.deepEqual([onCounter(v).number, onCounter(v).cue.button, onCounter(v).cue.also], ["0", "Done", "Mark reached"], "back at the start it is due again");
+});
+
+await test("A due step before a measured section · Mark reached works while it is due; the step is kept, not lost", async () => {
+  const p = await onceConverted();
+  await reachedOk(p);
+  let v = await A.load(p);
+  assert.equal(v.active_part.measure ?? null, null, "moved on to the top");
+  assert.equal(onCounter(v).section, "Top");
+  assert.deepEqual(v.due_checks.map((check) => check.text).filter((text) => text === "Cast on 60"), [], "not asked again before the top");
+  assert.deepEqual(v.earlier_checks.map((check) => check.text), ["Cast on 60"], "kept with the earlier steps");
+  assert.match(wordsOf(screenHtml(v)), /1 earlier step not done/);
+  // And it can still be ticked there: its task holds no round.
+  await A.posted(p, "check", { item_ids: [v.earlier_checks[0].id] });
+  assert.deepEqual((await A.load(p)).earlier_checks, []);
+});
+
+await test("A due step before a measured section · the second sleeve's “Cast on 60” shows with Mark reached and Match, and Match works", async () => {
+  const p = await oneSleeveReached();
+  let v = await A.pickPart(p, "Right sleeve");
+  let c = onCounter(v);
+  assert.deepEqual([c.cue.text, c.cue.button, c.cue.also, c.cue.then], ["Cast on 60", "Done", "Mark reached", "Match Left sleeve"]);
+  await A.posted(p, "match", { action: "match", segment_id: v.match_offer.targets[0].segment_id, match_segment_id: v.match_offer.segment_id });
+  v = await A.load(p);
+  assert.deepEqual([onCounter(v).cue.button, onCounter(v).cue.also, onCounter(v).cue.then], ["Done", "Mark reached", "Undo match"]);
+  await A.posted(p, "match", { action: "unmatch", segment_id: v.match_offer.matched[0].segment_id });
+  await A.posted(p, "check", { item_ids: [v.due_checks[0].id] });
+  c = onCounter(await A.load(p));
+  assert.deepEqual([c.cue.button, c.cue.also, c.cue.then], ["Mark reached", "Match Left sleeve", undefined]);
 });
 
 A.dropPeople();

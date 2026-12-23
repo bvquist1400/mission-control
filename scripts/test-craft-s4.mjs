@@ -456,7 +456,7 @@ await test("Screens: the setup preview shows each part's stitch counts, the stra
   assert.match(html, /One task keeps its rows without stitch counts/);
   assert.match(html, /Create 3 pieces on the craft screen/);
   assert.doesNotMatch(html, /Claude|Anthropic|OpenAI|ChatGPT/);
-  assert.equal(stitchFacts({ ...p.parts[0], stitches: { rows_filled: 0, cast_ons_filled: 0, total_stitches: 0, skipped: [] } }), "Stitch counts: nothing to fill · 0 stitches in all");
+  assert.equal(stitchFacts({ ...p.parts[0], stitches: { rows_filled: 0, cast_ons_filled: 0, total_stitches: 0, skipped: [] } }), "Stitch counts: nothing to fill");
 });
 await test("Screens: Reset preview lists the old parts and what moves, and Reset waits for a confirm; the menu has Reset craft screen…", async () => {
   const p = planCraftSetup(snapshotOf(oneRowScarf()), { reset: true });

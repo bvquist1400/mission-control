@@ -282,6 +282,38 @@ export function openMeasureSteps(rows: StepRow[], plain: StepItem[], segments: M
   return out;
 }
 
+/** Where a step written ahead of a measured section comes: before that section's first round. */
+export interface MeasuredStart { part_id: string; row: number }
+/**
+ * The plain steps written ahead of a measured section ("Cast on 60"), by item id: on its task, before its measuring step,
+ * with no listed row of another section between. Convert takes the section's own rows away, and a counted round is saved
+ * in front of the task's plain steps, so neither the rows nor their order can place them: they come before the section's
+ * first round. A step after the measuring step keeps its place. Two measured sections on a task take theirs in turn.
+ */
+export function stepsBeforeMeasured(rows: StepRow[], plain: StepItem[], segments: MeasuredSegment[]): Map<string, MeasuredStart> {
+  const out = new Map<string, MeasuredStart>();
+  const key = (a: { sort_order?: number | null; id: string }, b: { sort_order?: number | null; id: string }) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id.localeCompare(b.id);
+  const taken = new Map<string, number>();
+  for (const segment of segments.filter(isMeasured).sort((a, b) => a.from_row - b.from_row)) {
+    if (!segment.task_id) continue;
+    const steps = plain.filter((item) => item.task_id === segment.task_id).sort(key);
+    const listed = rows.filter((row) => row.task_id === segment.task_id && row.craft_row !== null);
+    const own = (row: StepRow) => row.craft_part_id === segment.part_id && (row.craft_row as number) >= segment.from_row && (row.craft_row as number) <= segment.to_row;
+    // The row the measuring step must follow: the section's last, else the last one listed ahead of it.
+    const last = listed.filter((row) => row.craft_part_id === segment.part_id && (own(row) || (row.craft_row as number) < segment.from_row))
+      .sort((a, b) => (b.craft_row as number) - (a.craft_row as number))[0];
+    const from = taken.get(segment.task_id) ?? 0;
+    const measure = steps.findIndex((item, i) => i >= from && (!last || key(item, last) > 0) && isMeasureStepText(item.text));
+    if (measure < 0) continue;
+    taken.set(segment.task_id, measure + 1);
+    for (const step of steps.slice(from, measure)) {
+      if (listed.some((row) => !own(row) && key(step, row) < 0 && key(row, steps[measure]) < 0)) continue;
+      out.set(step.id, { part_id: segment.part_id, row: segment.from_row });
+    }
+  }
+  return out;
+}
+
 /** A section's name without its own piece's name in front, as written ("Mitten 1 · Hand: …" → "Hand: …"). */
 export function ownName(section: string, piece: string): string {
   const bare = matchName(section, piece);
@@ -289,11 +321,13 @@ export function ownName(section: string, piece: string): string {
 }
 /**
  * 084's Convert and Switch back sentences for a section, without the "piece · section:" in front (the screen has said it)
- * and in the counter's words: no "Check:", no "est.".
+ * and in the counter's words: no "Check:", no "est.", no "0 rounds knitted".
  */
 export function planSentence(summary: string, piece: string, name: string): string {
   const head = `${piece} · ${name}: `;
   return (summary.startsWith(head) ? summary.slice(head.length) : summary)
+    // With nothing knitted, both previews say that instead of counting to zero.
+    .replace(/^0 (?:rounds|rows) knitted (?:become 0 repeats completed|stay as they are)\./, "Nothing knitted yet.")
     .replace(/'\s*check:\s*([^']*?)[\s?]*'/gi, "“$1”")
     .replace(/(\d+) marked est\./g, "$1 estimated")
     .replace(/listed again, marked est\./g, "listed again as estimates.");

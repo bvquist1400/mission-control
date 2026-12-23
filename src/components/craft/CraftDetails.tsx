@@ -108,7 +108,7 @@ function NextRows({ view, section }: { view: CraftView; section: PatternSection 
   if (!all.length) return null;
   const starts = sectionStarts(all, part.section?.name ?? null);
   // Under a measured section a step's round is another section's, so its name comes with it ("Before Top decreases round 1:").
-  const before = (check: Parameters<typeof checkBeforeText>[0] & { part_id: string }) => (section.rows || check.after_last || check.part_id !== part.id ? checkBeforeText(check) : `Before ${namedRowText(check.row_word, check.row, view.row_numbers)}:`);
+  const before = (check: Parameters<typeof checkBeforeText>[0] & { part_id: string }) => (section.rows || check.after_last || check.part_id !== part.id || !view.row_numbers[check.row] ? checkBeforeText(check) : `Before ${namedRowText(check.row_word, check.row, view.row_numbers)}:`);
   return (
     <>
       <h3 className="ck-next-head">{section.rows ? `Next ${part.row_word}s` : "Steps coming up"}</h3>

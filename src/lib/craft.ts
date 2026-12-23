@@ -6,7 +6,7 @@ import type { RavelryState } from "@/lib/ravelry/types";
 import { counterWords, sectionNumbers, type ReachPlan, type SectionNo, type SectionStart } from "@/lib/craft/counter";
 import { lastChangeOf, type LoggedChange } from "@/lib/craft/last-change";
 import { needleChangeIn, needlesNow, type NeedleChange } from "@/lib/craft/needles";
-import { matchName, measuredProgressText, openMeasureSteps, openPlace, openSectionsOf, type CraftPosition, type CraftSections, type MeasuredSegment, type SectionFacts } from "@/lib/craft/measured";
+import { matchName, measuredProgressText, openMeasureSteps, openPlace, openSectionsOf, stepsBeforeMeasured, type MeasuredStart, type CraftPosition, type CraftSections, type MeasuredSegment, type SectionFacts } from "@/lib/craft/measured";
 
 type Row<T extends keyof Database["public"]["Tables"]> = Database["public"]["Tables"][T]["Row"];
 export type CraftPart = Pick<Row<"craft_parts">, "id" | "name" | "sort_order" | "total_rows" | "row_word" | "quarters" | "quarter" | "quarter_row" | "ridges" | "stitch_count">
@@ -252,10 +252,11 @@ export interface CraftCheck {
  * task's sort order: after the task's row just before it, so it comes before the next row in pattern order (parts by
  * sort order, rows by number; the next part's first row when that row was its part's last); with no row before it on
  * its task, before the task's first row after it. FR4: a check after the project's very last row ("Bind off") comes
- * after that row (`after_last`); checks at one place keep their own sort order (id only breaks a tie).
+ * after that row (`after_last`); checks at one place keep their own sort order (id only breaks a tie). A step ahead of a
+ * measured section (`starts`, stepsBeforeMeasured) comes before its first round, whether or not that round is saved.
  */
 export function placeChecks(parts: { id: string; name: string; row_word: string; sort_order: number; total_rows: number }[], items: CraftItem[],
-  plain: CraftPlainItem[], segments: Pick<CraftSegment, "task_id" | "close_check">[]): CraftCheck[] {
+  plain: CraftPlainItem[], segments: Pick<CraftSegment, "task_id" | "close_check">[], starts: ReadonlyMap<string, MeasuredStart> = new Map()): CraftCheck[] {
   const sortedParts = [...parts].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id));
   const partIndex = new Map(sortedParts.map((part, i) => [part.id, i]));
   const rows = items.filter((item) => item.craft_part_id && partIndex.has(item.craft_part_id) && item.craft_row !== null
@@ -270,6 +271,16 @@ export function placeChecks(parts: { id: string; name: string; row_word: string;
   const placed: { at: number; check: CraftCheck }[] = [];
   for (const check of plain) {
     if (check.is_done || (bandTasks.has(check.task_id) && isCountItemText(check.text))) continue;
+    const start = starts.get(check.id), index = start ? partIndex.get(start.part_id) : undefined;
+    if (start && index !== undefined) {
+      const found = rows.findIndex((item) => { const i = partIndex.get(item.craft_part_id as string) as number; return i > index || (i === index && (item.craft_row as number) >= start.row); });
+      const at = found < 0 ? rows.length : found, part = sortedParts[index];
+      const saved = rows[at]?.craft_part_id === start.part_id && rows[at]?.craft_row === start.row;
+      placed.push({ at: saved ? at : at - 0.5, check: { id: check.id, task_id: check.task_id, text: check.text, part_id: part.id, part_name: part.name,
+        row_word: part.row_word === "round" ? "round" : "row", row: start.row, other_part: false, sort_order: check.sort_order ?? 0,
+        after_part_id: null, after_row: null, after_last: false, ...(saved ? {} : { n: 1 }) } });
+      continue;
+    }
     const onTask = byTask.get(check.task_id);
     if (!onTask?.length) continue;
     const before = onTask.filter((item) => byKey(item, check) < 0).at(-1);
@@ -433,8 +444,9 @@ export function buildCraftView(input: CraftInput) {
   const rowsOfPart = (partId: string) => (partId === active_part?.id ? row_states : part_rows[partId] ?? []);
   // 084 (rule 8b): an open measured section's measuring step is its Mark reached cue, never a step to tick by hand.
   const measureSteps = openMeasureSteps(input.items, input.plain_items ?? [], input.segments as MeasuredSegment[]);
-  const checks = placeChecks(parts, input.items, (input.plain_items ?? []).filter((item) => !measureSteps.has(item.id)), input.segments)
-    .map((check) => ({ ...check, n: numbersOf.get(check.part_id)?.get(check.row)?.n ?? check.row }));
+  const measureStarts = stepsBeforeMeasured(input.items, input.plain_items ?? [], input.segments as MeasuredSegment[]);
+  const checks = placeChecks(parts, input.items, (input.plain_items ?? []).filter((item) => !measureSteps.has(item.id)), input.segments, measureStarts)
+    .map((check) => ({ ...check, n: numbersOf.get(check.part_id)?.get(check.row)?.n ?? check.n ?? check.row }));
   // FR4 (Fable 3): only a check at the current row is a card that Row done asks about; older ones passed unticked (Fix
   // count, "Count … anyway") are the quiet "N earlier steps not ticked" list; a step after the project's last row shows once
   // that row is ticked ("After the last round").
@@ -571,7 +583,7 @@ export function buildCraftView(input: CraftInput) {
       const change = item.craft_part_id && item.craft_row !== null ? needleChangeIn(item.text) : null;
       return change ? [{ part_id: item.craft_part_id as string, row: item.craft_row as number, size: change.size }] : [];
     }),
-    ...placeChecks(parts, input.items, (input.plain_items ?? []).filter((item) => needleChangeIn(item.text)).map((item) => ({ ...item, is_done: false })), input.segments)
+    ...placeChecks(parts, input.items, (input.plain_items ?? []).filter((item) => needleChangeIn(item.text)).map((item) => ({ ...item, is_done: false })), input.segments, measureStarts)
       .filter((check) => !check.after_last).map((check) => ({ part_id: check.part_id, row: check.row, size: needleChangeIn(check.text)?.size ?? null })),
   ];
   // The matched section's own repeat length, so its count reads in repeats and rows.

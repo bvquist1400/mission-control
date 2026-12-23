@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 
 const text = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, "").replace(/&#x27;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").trim();
 const pick = (html, re) => { const m = html.match(re); return m ? text(m[1]) : null; };
+/** The cue's quiet links: `also`, and `then` when there is a second one. */
+const alsos = (html) => Object.fromEntries([...html.matchAll(/<button[^>]*ck-cue-also[^>]*>([\s\S]*?)<\/button>/g)].map((m, i) => [i ? "then" : "also", text(m[1])]));
 
 /** The left pane's own HTML. */
 export function leftPane(html) { const m = html.match(/<section class="ck-pane ck-left"[\s\S]*?<aside class="ck-pane ck-right"/); assert.ok(m, "the counter pane is missing"); return m[0]; }
@@ -22,7 +24,7 @@ export function counter(html) {
     of: pick(left, /<div class="ck-of">([\s\S]*?)(?:<div|<\/div>)/), bar: left.match(/<i style="width:([\d.]+)%"/)?.[1] ?? null,
     instruction: pick(left, /<h1 class="ck-instruction"[^>]*>([\s\S]*?)<\/h1>/), notes: [...left.matchAll(/<ul class="ck-notes"[\s\S]*?<\/ul>/g)].flatMap((m) => [...m[0].matchAll(/<li>([\s\S]*?)<\/li>/g)].map((li) => text(li[1]))),
     meta: [...(left.match(/<div class="ck-meta">[\s\S]*?<\/div>/)?.[0] ?? "").matchAll(/<span[^>]*>([\s\S]*?)<\/span>/g)].map((m) => text(m[1])),
-    cue: { kind: cueHtml.match(/data-kind="([^"]*)"/)?.[1] ?? null, title: pick(cueHtml, /<b>([\s\S]*?)<\/b>/), text: pick(cueHtml, /<\/b><span>([\s\S]*?)<\/span>/), button: pick(cueHtml, /<button(?![^>]*ck-cue-also)[^>]*>([\s\S]*?)<\/button>/), ...(cueHtml.includes("ck-cue-also") ? { also: pick(cueHtml, /<button[^>]*ck-cue-also[^>]*>([\s\S]*?)<\/button>/) } : {}) },
+    cue: { kind: cueHtml.match(/data-kind="([^"]*)"/)?.[1] ?? null, title: pick(cueHtml, /<b>([\s\S]*?)<\/b>/), text: pick(cueHtml, /<\/b><span>([\s\S]*?)<\/span>/), button: pick(cueHtml, /<button(?![^>]*ck-cue-also)[^>]*>([\s\S]*?)<\/button>/), ...alsos(cueHtml) },
     primary: pick(actions, /<button type="button" class="ck-primary"[^>]*>([\s\S]*?)<\/button>/), primaryOff: /class="ck-primary"[^>]*disabled=""/.test(actions), minusOff: off("Correct count down"), plusOff: off("Correct count up"),
     footnote: pick(left, /<div class="ck-footnote">([\s\S]*?)(?:<aside|$)/),
   };
