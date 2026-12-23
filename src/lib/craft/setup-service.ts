@@ -13,6 +13,7 @@ import {
 } from "@/lib/craft/setup";
 import { craftSetupFingerprint } from "@/lib/craft/setup-fingerprint";
 import { removeBlockersText } from "@/lib/craft";
+import { SWITCH_BLOCKERS, blockersInUse, putBackSwitches, turnOffSwitches, turnOnSwitches } from "@/lib/craft/crochet-switches";
 import {
   parseResetBody, resetBlockerStop, resetCarry, resetCarryLines,
   type CraftResetPreview, type ResetCarryRow, type ResetOldPart,
@@ -90,6 +91,8 @@ export async function createCraftSetup(client: Client, userId: string, projectId
     if (error.code === "40P01" || error.code === "55P03") throw new CraftSetupRefusal(409, CRAFT_SETUP_CHANGED, "changed");
     throw error;
   }
+  // Crochet gets the half row and "Count is 195?" from the start.
+  await turnOnSwitches(client, userId, projectId);
   return data as { project_id: string; parts: number; segments: number; rows_linked: number; active_part_id: string | null; units_filled: number };
 }
 
@@ -115,7 +118,7 @@ export async function loadCraftResetPreview(client: Client, userId: string, proj
     if (attempt < 1) return loadCraftResetPreview(client, userId, projectId, attempt + 1);
     throw new CraftSetupRefusal(409, CRAFT_RESET_BUSY, "busy");
   }
-  const blockers = reply.blockers ?? [];
+  const blockers = await blockersInUse(client, userId, projectId, reply.blockers ?? []);
   const stops = blockers.length ? [resetBlockerStop(blockers), ...plan.stops] : plan.stops;
   const carry = resetCarry(reply.carry ?? [], reply.old_parts ?? []);
   return {
@@ -139,10 +142,23 @@ export async function resetCraftProject(client: Client, userId: string, projectI
   if (parsed.value.fingerprint !== preview.fingerprint) throw new CraftSetupRefusal(409, CRAFT_SETUP_CHANGED, "changed");
   const { craft: _craft, ...payload } = craftSetupPayload(plan, "other", parsed.value.names);
   void _craft;
+  // Unused crochet switches would make the database refuse; off, the fingerprint it compares is another one.
+  const off = await turnOffSwitches(client, userId, projectId);
+  let fingerprint = preview.fingerprint;
+  if (off) {
+    const { data: now, error: unread } = await client.rpc("craft_reset_preview", { p_user_id: userId, p_project_id: projectId });
+    const reply = now as unknown as { fingerprint: string; blockers: string[] | null } | null;
+    if (unread || !reply || reply.blockers?.some((key) => SWITCH_BLOCKERS.includes(key))) {
+      await putBackSwitches(client, userId, off);
+      throw unread ?? new CraftSetupRefusal(409, CRAFT_RESET_BUSY, "busy");
+    }
+    fingerprint = reply.fingerprint;
+  }
   const { data, error } = await client.rpc("craft_reset_project", {
-    p_user_id: userId, p_project_id: projectId, p_plan: payload as unknown as Json, p_fingerprint: preview.fingerprint,
+    p_user_id: userId, p_project_id: projectId, p_plan: payload as unknown as Json, p_fingerprint: fingerprint,
   });
   if (error) {
+    await putBackSwitches(client, userId, off);
     if (error.code === "MC072") throw new CraftSetupRefusal(409, CRAFT_SETUP_CHANGED, "changed");
     if (error.code === "P0002") throw new CraftSetupRefusal(409, CRAFT_RESET_NOT_ON_SCREEN, "not_on_screen");
     if (error.code === "MC75K") {
@@ -153,6 +169,8 @@ export async function resetCraftProject(client: Client, userId: string, projectI
     if (error.code === "40P01" || error.code === "55P03") throw new CraftSetupRefusal(409, CRAFT_RESET_BUSY, "busy");
     throw error;
   }
+  // The new parts start with the switches off.
+  await turnOnSwitches(client, userId, projectId);
   return data as { project_id: string; parts: number; segments: number; rows_linked: number; active_part_id: string | null; units_filled: number;
     old_parts: number; carried: Record<string, number>; lost: Record<string, number> };
 }
@@ -161,8 +179,10 @@ export async function resetCraftProject(client: Client, userId: string, projectI
 export async function removeCraftProject(client: Client, userId: string, projectId: string) {
   const found = await client.from("craft_projects").select("project_id").eq("user_id", userId).eq("project_id", projectId).single();
   if (found.error) throw found.error;
+  const off = await turnOffSwitches(client, userId, projectId);
   const { data, error } = await client.rpc("craft_remove_project", { p_user_id: userId, p_project_id: projectId });
   if (error) {
+    await putBackSwitches(client, userId, off);
     if (error.code === "P0002") throw new CraftSetupRefusal(409, "This project is no longer on the craft screen.", "gone");
     // 072 refuses when the project has things Set up can't make again (links, instructions, …): nothing changed.
     if (error.code === "MC72R") {

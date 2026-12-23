@@ -1,4 +1,5 @@
 /** Server-only reads using the caller's client, with RLS and explicit owner filters. */
+import { blockersInUse } from "@/lib/craft/crochet-switches";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
 import { buildCraftProjectList, buildCraftView, craftResumeOf, type CraftCounterChange, type CraftInput, type CraftProjectListInput, type CraftScreenView } from "@/lib/craft";
@@ -329,7 +330,7 @@ async function removeBlockers(client: SupabaseClient<Database>, userId: string, 
     if (error.code === "PGRST202" || error.code === "42883") { console.error("craft_remove_blockers is missing; Remove is hidden"); return null; }
     throw error;
   }
-  return Array.isArray(data) ? data.map(String) : null;
+  return Array.isArray(data) ? blockersInUse(client, userId, projectId, data.map(String)) : null;
 }
 
 /** Slice 2 Part C: what the task panel shows for a task holding a craft section or rows (nothing for any other task). */
