@@ -4,7 +4,7 @@
  * count (mock-craft-v4-editor #setup). Yes shows the same preview as Convert this project…; nothing is converted until
  * its Convert, and Keep the list opens the counter as it is.
  */
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { ConvertChoices, type ConvertPlan, type ConvertSection } from "@/components/craft/CraftSheets";
 import { CraftTextile } from "@/components/craft/CraftTextile";
 import { measureTarget, measureWords } from "@/lib/craft/counter";
@@ -81,7 +81,10 @@ export function CraftSetupOffer({ projectId, projectName, plan: initialPlan, onD
     void load({ ...first, [section.key]: section.first_row + by }).then((reply) => setState({ busy: false, error: reply.error }));
   };
 
-  if (!offered.length) return null;
+  // Converted on another screen meanwhile: nothing left to offer, so on to the counter rather than an empty screen.
+  const nothing = !offered.length;
+  useEffect(() => { if (nothing) onDone(); }, [nothing, onDone]);
+  if (nothing) return null;
   return (
     <main className="craft-screen craft-setup craft-offer">
       <div className="craft-offer-body">

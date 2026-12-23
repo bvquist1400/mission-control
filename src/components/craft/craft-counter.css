@@ -129,6 +129,10 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-announce[data-tone="fail"] { outline: 1px solid var(--clay-accent); outline-offset: -1px; }
 /* Two buttons (Adjust and Send): a narrow phone drops them under the words. */
 .ck-announce[data-two] { flex-wrap: wrap; row-gap: 0; }
+/* The same message at the foot of the Pattern pane, only where that pane is the one showing. */
+.ck-pane-note { position: sticky; bottom: max(8px, env(safe-area-inset-bottom)); z-index: 2; width: auto; margin: 0 8px 8px; }
+.ck-pane-note button { min-height: 44px; min-width: 44px; padding: 0 8px; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+@media (min-width: 600px), (horizontal-viewport-segments: 2) { .ck-pane-note { display: none; } }
 
 /* ── Dialogs: Your projects, Counter options, Match, Undo last change ── */
 .ck-dialog { width: min(440px, 94vw); max-height: 88dvh; margin: auto; padding: 0; overflow: auto; border: 1px solid var(--clay-rule); border-radius: 20px; background: var(--clay-base); color: var(--clay-ink); box-shadow: 0 20px 75px color-mix(in srgb, var(--clay-ink) 16%, transparent); font-size: 15px; }

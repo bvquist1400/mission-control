@@ -5,6 +5,7 @@
  * mounted, so a tab, an open section and the phone's × lose nothing.
  */
 import type { ReactNode, Ref } from "react";
+import type { Notice } from "@/components/craft/CraftCounter";
 import { Icon, type IconName } from "@/components/craft/CraftChrome";
 import { hiddenPartsText } from "@/components/craft/CraftScreenMenu";
 import { EarlierSteps } from "@/components/craft/CraftSheets";
@@ -47,8 +48,10 @@ export interface DetailsProps extends Omit<YarnToolsProps, "view" | "on"> {
   closeRef?: Ref<HTMLButtonElement>; paneRef?: Ref<HTMLElement>;
   /** Edit section, over the pane while it's open (the tabs wait behind it). */
   editing?: ReactNode;
+  /** On a phone the counter's message is behind this pane: "Section saved · Undo" is said here. */
+  notice?: Notice | null; onDismiss?: () => void;
 }
-export function CraftDetails({ view, busy, hidden, tab, on, closeRef, paneRef, editing, ...tools }: DetailsProps) {
+export function CraftDetails({ view, busy, hidden, tab, on, closeRef, paneRef, editing, notice, onDismiss, ...tools }: DetailsProps) {
   return (
     <aside className="ck-pane ck-right" aria-label="Pattern and notes" data-hidden={hidden ? "" : undefined} data-editing={editing ? "" : undefined} ref={paneRef}>
       {editing}
@@ -59,6 +62,9 @@ export function CraftDetails({ view, busy, hidden, tab, on, closeRef, paneRef, e
       <div className="ck-panel" data-tab="pattern" hidden={tab !== "pattern"}><PatternTab view={view} busy={busy} on={on} ravelry={tools.ravelryOpen} link={tools.ravelryLink} /></div>
       <div className="ck-panel" data-tab="notes" hidden={tab !== "notes"}><NotesTab view={view} busy={busy} onAdd={on.addNote} onDelete={on.deleteNote} /></div>
       <div className="ck-panel" data-tab="gear" hidden={tab !== "gear"}><CraftYarnTools view={view} on={on} {...tools} /></div>
+      {notice && !editing && <div className="ck-announce ck-pane-note" role="status"><span>{notice.text}</span>
+        {notice.button && <button type="button" onClick={notice.button.onClick}>{notice.button.label}</button>}
+        {notice.sticky && <button type="button" onClick={onDismiss} aria-label="Dismiss"><Icon name="close" /></button>}</div>}
     </aside>
   );
 }
@@ -85,7 +91,7 @@ function PatternTab({ view, busy, on, ravelry, link }: Pick<DetailsProps, "view"
             <div className="ck-sec-in">{section.text.map((line, i) => <p key={i}>{line}</p>)}{section.small.map((line, i) => <small key={i}>{line}</small>)}
               {section.state === "now" && <NextRows view={view} section={section} />}
               {on.editSection && view.segments.some((segment) => segment.id === section.key) && (
-                <button type="button" className="ck-outline ck-edit-sec" onClick={() => on.editSection!(section.key)}><Icon name="pen" />Edit section<span className="ck-sr">: {section.name}</span></button>
+                <button type="button" className="ck-outline ck-edit-sec" aria-label={`Edit section: ${section.name}`} onClick={() => on.editSection!(section.key)}><Icon name="pen" />Edit section</button>
               )}</div>
           </details>
         ))}</div> : view.parts.length ? <><p>All pieces finished.</p><ul className="ck-secs">{view.parts.map((entry) => <li key={entry.id} className="ck-sec ck-sec-flat"><span className="ck-status" data-state="done"><Icon name="check" /></span>{entry.name}</li>)}</ul></>
@@ -101,7 +107,7 @@ function NextRows({ view, section }: { view: CraftView; section: PatternSection 
   const part = view.active_part;
   if (!part) return null;
   const entries: UpcomingEntry[] = upcomingWithChecks(section.rows ? view.next_rows : [], [...view.due_checks.filter((check) => check.row === part.current_row), ...view.upcoming_checks]
-    .filter((check) => section.rows || check.part_id === part.id), part.id);
+    .filter((check) => section.rows || check.part_id === part.id), part.id, section.rows && view.next_rows.length < 5);
   // With no rows listed, the steps still show, in pattern order.
   const steps: UpcomingEntry[] = section.rows ? [] : [...view.due_checks, ...view.upcoming_checks].filter((check) => !entries.some((entry) => entry.kind === "check" && entry.check.id === check.id)).map((check) => ({ kind: "check" as const, check }));
   const all = [...steps, ...entries];

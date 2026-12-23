@@ -156,7 +156,8 @@ const send = async () => ({ ok: true, status: 200, body: null, error: null });
 
 await test("Screen: a check before the current round is the cue (\"Before this round\", its text, a Done button); the upcoming list shows checks; the part's name opens Parts", () => {
   const html = renderToStaticMarkup(createElement(CraftScreen, { view: C.buildCraftView(mittenOneNow()) }));
-  assert.deepEqual(counter(html).cue, { kind: "check", title: "Before this round", text: "Cuff 4 in from cast-on? Then switch to US 7", button: "Done" });
+  // Slice 4 fix round 2: a due step of another piece says its piece.
+  assert.deepEqual(counter(html).cue, { kind: "check", title: "Before this round", text: "Cuff 4 in from cast-on? Then switch to US 7 (Cuff)", button: "Done" });
   assert.match(html, /<div class="ck-section"><button type="button" aria-label="[^"]*: pieces">/);
   // Slice 2 Part C: the Parts list left the pattern pane; "Work on this piece" and "Change total…" are in the Parts sheet (the piece's name, ⋯ Parts…).
   const mitten1 = C.buildCraftView(mittenOneNow());

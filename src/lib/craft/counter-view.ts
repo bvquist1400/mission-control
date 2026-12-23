@@ -5,7 +5,7 @@
  */
 import { checkBeforeText, type CraftView } from "@/lib/craft";
 import { UNDO_TOAST_MS, type RowWord } from "@/lib/craft/actions";
-import { measureRest, measureTarget, measureWords, stepWords } from "@/lib/craft/counter";
+import { lengthWords, measureRest, measureTarget, measureWords, stepWords } from "@/lib/craft/counter";
 import { roundWords, lineInRepeatText, pastEstimateText, repeatCountText, repeatsLabel, sideText, type SectionFacts } from "@/lib/craft/measured";
 import { switchText } from "@/lib/craft/needles";
 
@@ -81,7 +81,9 @@ function measureParts(text: string): { target: string; rest: string } {
 /** A measured section's cue: "Measure 3 in" / "Above the thumb gap · Mitten 1 reached at 20". */
 function measureCue(view: CraftView): CounterCue {
   const facts = view.current_facts;
-  const text = facts?.measure?.text ?? view.segments.find((segment) => segment.id === view.active_part?.measure?.segment_id)?.measure_text ?? null;
+  const segment = view.segments.find((entry) => entry.id === view.active_part?.measure?.segment_id);
+  // The saved length (Edit section) is what the cue says; the step's words keep the rest.
+  const text = lengthWords(facts?.measure?.text ?? segment?.measure_text ?? null, facts?.measure ? facts.measure.amount : segment?.measure_amount, facts?.measure ? facts.measure.unit : segment?.measure_unit);
   const { target, rest } = text ? measureParts(text) : { target: "", rest: "" };
   const match = facts?.match;
   const rows = match?.repeat_rows ?? 1;
@@ -97,7 +99,9 @@ function measureCue(view: CraftView): CounterCue {
 function stepCue(view: CraftView, word: RowWord, named: boolean): CounterCue {
   const due = view.due_checks;
   const before = named ? checkBeforeText(due[0]).replace(/:$/, "").replace(/(?:Round|Row)(?= \d+$)/, (name) => name.toLowerCase()) : `Before this ${word}`;
-  return { kind: "check", icon: "check", title: due.length > 1 ? `${before} · 1 of ${due.length}` : before, text: stepWords(due[0].text), action: { label: "Done", does: "check" } };
+  // Another piece's step says whose it is.
+  const whose = due[0].other_part ? view.parts.find((entry) => entry.id === due[0].after_part_id)?.name : undefined;
+  return { kind: "check", icon: "check", title: due.length > 1 ? `${before} · 1 of ${due.length}` : before, text: `${stepWords(due[0].text)}${whose ? ` (${whose})` : ""}`, action: { label: "Done", does: "check" } };
 }
 
 /** A listed section that ends in a measuring step: "Measure 3 in" with Mark reached. */

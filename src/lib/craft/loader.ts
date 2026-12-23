@@ -160,9 +160,10 @@ async function loadOneCraftView(client: SupabaseClient<Database>, userId: string
   // 084: Switch back is offered while a converted section of the project is still open.
   const conversions_open = segments.filter((segment) => (segment as { kind?: string }).kind === "measured" && !(segment as { reached_at?: string | null }).reached_at).length;
   const moved_notes = await movedNotes(client, userId, id, segments, notes);
+  const measure_checks = await recordedChecks(client, userId, segments.filter((segment) => (segment as MeasuredSegment).kind === "measured" || (segment as { measure_amount?: number | null }).measure_amount).map((segment) => segment.id));
   const input = { project: projectResult.data, craft_project: craftResult.data, parts, segments, items,
     sessions, session_items, sitting_details, timer: timerResult.data, server_now: now.toISOString(), remove_blockers,
-    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts, conversions_open, moved_notes, corrected_ids, added_back, ...recent };
+    timer_project, band_tasks, count_items, notes, frogs, plain_items, task_titles, counter_changes, section_starts, conversions_open, moved_notes, measure_checks, corrected_ids, added_back, ...recent };
   const first = buildCraftView(input);
   if (!first.active_part || first.active_part.finished) return first;
   // 083: the Mark reached cue for the screen's part, from the database's own rule (craft_reach_preview); 084: its sections'
@@ -171,6 +172,24 @@ async function loadOneCraftView(client: SupabaseClient<Database>, userId: string
   const [reach, sections] = await Promise.all([reachPlan(client, userId, first.active_part.id),
     sectionFacts(client, userId, first.active_part.id)]);
   return reach || sections ? buildCraftView({ ...input, reach, sections }) : first;
+}
+
+/** Each section's measuring step as Convert recorded it, the newest per section (craft_measure_step's rule). Before 084: none. */
+export async function recordedChecks(client: SupabaseClient<Database>, userId: string, segmentIds: string[]): Promise<NonNullable<CraftInput["measure_checks"]>> {
+  const out: NonNullable<CraftInput["measure_checks"]> = [];
+  for (const ids of chunks(segmentIds)) {
+    const { data, error } = await client.from("craft_conversions").select("segment_id, check_item, created_at")
+      .eq("user_id", userId).in("segment_id", ids).order("created_at", { ascending: false });
+    if (error) {
+      if (["PGRST205", "42P01", "42703"].includes(error.code ?? "")) return [];
+      throw error;
+    }
+    for (const entry of data ?? []) {
+      const check = entry.check_item as { id?: string; text?: string } | null;
+      if (check?.id && entry.segment_id && !out.some((seen) => seen.segment_id === entry.segment_id)) out.push({ segment_id: entry.segment_id, item_id: check.id, text: check.text ?? null });
+    }
+  }
+  return out;
 }
 
 /**
@@ -382,6 +401,7 @@ export async function loadTaskCraft(client: SupabaseClient<Database>, userId: st
   const onTask = segments.filter((segment) => segment.task_id === taskId) as MeasuredSegment[];
   return {
     resume: craftResumeOf({ project: project.data, craft_project: craft.data, parts, segments, items, task_titles, section_starts }),
-    measure_step_ids: [...openMeasureSteps(items as Parameters<typeof openMeasureSteps>[0], plain, onTask)],
+    // The same rule as the counter's, so the project page and the counter name the same step as the cue's.
+    measure_step_ids: [...openMeasureSteps(items as Parameters<typeof openMeasureSteps>[0], plain, onTask, await recordedChecks(client, userId, onTask.map((segment) => segment.id)))],
   };
 }

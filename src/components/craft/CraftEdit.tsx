@@ -12,10 +12,11 @@ import { Icon } from "@/components/craft/CraftChrome";
 import { LineFace, LineForm, Stepper, lineSmall } from "@/components/craft/CraftRepeat";
 import type { Send } from "@/components/craft/CraftSheets";
 import type { RowWord } from "@/lib/craft/actions";
+import { lengthWords } from "@/lib/craft/counter";
 import { stepWords } from "@/lib/craft/label";
 import { ownName, repeatCountText, sideText } from "@/lib/craft/measured";
 import {
-  REPEAT_LINES_MAX, SHAPING_STEPS_MAX, MEASURE_TEXT_MAX, changeText, changesBetween, draftProblem, previewFacts, rebase, sameField, settled, shapingRounds, stitchName,
+  REPEAT_LINES_MAX, SHAPING_STEPS_MAX, MEASURE_TEXT_MAX, changeText, changesBetween, draftProblem, keepWordsOnly, previewFacts, rebase, sameField, settled, shapingRounds, stitchName,
   type RepeatLine, type ShapingStep, type Side, type Structure, type StructureField,
 } from "@/lib/craft/section-edit";
 import "./craft-edit.css";
@@ -73,7 +74,7 @@ export interface EditSectionProps {
   /** The message's Undo: the same screen, showing the way back. */
   undo?: SavedSection;
   /** For server rendering in tests and screenshots. */
-  initial?: { read: SectionRead; draft?: Structure; view?: View };
+  initial?: { read: SectionRead; draft?: Structure; view?: View; canConvert?: boolean };
 }
 
 export function EditSection({ segmentId, projectId, projectName, partCount, send, onClose, onSaved, onConvert, canSwitchBack, undo, initial }: EditSectionProps) {
@@ -83,6 +84,8 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fold, setFold] = useState(false);
+  // Whether Convert can take this listed section (it needs a measuring step after its rows).
+  const [canConvert, setCanConvert] = useState(initial?.canConvert ?? false);
   // The one row, step or field group open: a copy, taken into the draft by Done.
   const [item, setItem] = useState<Structure | null>(initial?.draft ?? initial?.read.structure ?? null);
   const body = useRef<HTMLDivElement>(null);
@@ -98,6 +101,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
   async function preview(next: Structure, base: SectionRead) {
     setError(null);
     const after = settled(next);
+    if (refusedShape(after, base)) return;
     const problem = draftProblem(after, after.row_word);
     if (problem) { setError(problem); return; }
     const changes = changesBetween(base.structure, after);
@@ -111,6 +115,22 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
     setView({ name: "preview" });
   }
 
+  /** A reached section takes words only. */
+  function wordsOnly(mine: Structure, base: Structure) {
+    const kept = keepWordsOnly(base, mine, base);
+    const left = kept.dropped.map((field) => FIELD_NAMES[field].toLowerCase()).join(", ");
+    return { draft: kept.draft, left: left ? ` Not kept: ${left}.` : "" };
+  }
+  /** Checked again before Preview and Save: anything but words in a reached section's draft is taken out, and said. */
+  function refusedShape(mine: Structure, base: SectionRead): boolean {
+    if (!base.facts.reached_at) return false;
+    const kept = wordsOnly(mine, base.structure);
+    if (!kept.left) return false;
+    setDraft(kept.draft); setItem(kept.draft); setView({ name: "edit" });
+    setError(`This section is marked reached, so only its words can change.${kept.left}`);
+    return true;
+  }
+
   /** The section is not as it was read. What differs is shown; what only the counter changed is taken silently. */
   async function changedSince(mine: Structure, base: SectionRead) {
     setBusy(true);
@@ -118,9 +138,15 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
     setBusy(false);
     if (!saved) return;
     if (undo) { setView({ name: "gone" }); return; }
-    const { changed } = rebase(base.structure, saved.structure, mine);
+    // Marked reached meanwhile: his words go on from what he started with; the rest of his draft is left out.
+    const kept = saved.facts.reached_at && !base.facts.reached_at ? wordsOnly(mine, base.structure) : null;
+    const next = kept?.draft ?? mine;
+    const said = kept ? `This section was marked reached on another screen, so only its words can change now.${kept.left}` : null;
+    if (kept) { setDraft(next); setItem(next); }
+    const { changed } = rebase(base.structure, saved.structure, next);
     setRead(saved);
-    if (!changed.length) { setError("Your count changed on another screen. Preview again."); setView({ name: "edit" }); return; }
+    if (!changed.length) { setError(said ?? "Your count changed on another screen. Preview again."); setView({ name: "edit" }); return; }
+    setError(said);
     setView({ name: "changed", base, saved });
   }
 
@@ -138,17 +164,31 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
     })();
   });
 
+  const convertible = Boolean(onConvert && read && !read.facts.reached_at && read.structure.kind !== "measured" && read.facts.rows > read.facts.done);
+  const asked = useRef(Boolean(initial));
+  useEffect(() => {
+    if (!convertible || asked.current) return;
+    asked.current = true;
+    void send("convert", { action: "preview" }).then((reply) => {
+      const sections = (reply.body?.result as { sections?: { segment_id?: string | null; offered?: boolean }[] } | undefined)?.sections;
+      setCanConvert(Boolean(reply.ok && sections?.some((entry) => entry.segment_id === segmentId && entry.offered)));
+    });
+  }, [convertible, segmentId, send]);
+
   async function save() {
-    if (!read || !draft) return;
+    if (!read || !draft || refusedShape(draft, read)) return;
     const changes = changesBetween(read.structure, draft);
     setBusy(true); setError(null);
-    const reply = await send("section", { action: "commit", segment_id: segmentId, changes, fingerprint: read.fingerprint });
+    const reply = await send("section", { action: "commit", segment_id: segmentId, changes, fingerprint: read.fingerprint, done: read.facts.done });
     if (reply.status === 409 && reply.body?.reason === "stale") { setBusy(false); await changedSince(draft, read); return; }
     if (!reply.ok) { setBusy(false); setError(reply.error ?? "Not saved. Try again."); return; }
     if (undo) { onSaved(null); return; }
-    // Where the section stands now, so Undo can tell whether anything changed since.
+    // Where the section stands now, so Undo can tell whether anything changed since. Undo is offered only while that is
+    // still exactly what this Save wrote: another screen's edit in between is not taken for ours.
+    const wrote = reply.body?.result as { after?: Structure; facts?: { done: number } } | undefined;
     const after = await fetchRead();
-    onSaved(after ? { segmentId, before: read.structure, fingerprint: after.fingerprint, done: after.facts.done } : null);
+    const ours = Boolean(after && wrote?.after && wrote.facts && !Object.keys(changesBetween(wrote.after, after.structure)).length && after.facts.done === wrote.facts.done);
+    onSaved(after && ours ? { segmentId, before: read.structure, fingerprint: after.fingerprint, done: after.facts.done } : null);
   }
 
   const title = view.name === "preview" ? "Preview changes" : view.name === "changed" ? "Review changes" : view.name === "basics" ? "How it’s worked"
@@ -203,7 +243,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
           <h3>Until it measures</h3>
           <button type="button" className="ce-line" onClick={() => open({ name: "measure" })}>
             <span className="ce-line-words">{draft.measure_amount !== null ? lengthText(draft) : draft.measure_text ? stepWords(draft.measure_text) : "No length given"}
-              <small>{[draft.measure_amount !== null && draft.measure_text ? stepWords(draft.measure_text) : null, estimateText(draft)].filter(Boolean).join(" · ")}</small></span>
+              <small>{[draft.measure_amount !== null && draft.measure_text ? stepWords(lengthWords(draft.measure_text, draft.measure_amount, draft.measure_unit ?? "in")!) : null, estimateText(draft)].filter(Boolean).join(" · ")}</small></span>
             <Icon name="pen" />
           </button>
         </section>
@@ -260,7 +300,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
             <p className="ce-pair"><span>{name}</span><b>{many(word, read.facts.rows)}</b></p>
             <p className="ce-sub">Edit individual {word}s on the project page.</p>
             <Link className="ce-text ce-add" href={`/projects/${projectId}`}><Icon name="book" />View listed {word}s</Link>
-            {onConvert && read.facts.rows > read.facts.done && <button type="button" className="ce-text ce-add" onClick={onConvert}><Icon name="ruler" />Count repeats instead (Convert)</button>}
+            {convertible && canConvert && <button type="button" className="ce-text ce-add" onClick={onConvert}><Icon name="ruler" />Count repeats instead (Convert)</button>}
           </section>
         </>
       );
@@ -358,7 +398,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
               {a.of !== b.of && <p>The repeat is now {many(after.row_word, after.repeat_rows)} long.</p>}
             </div>
           )}
-          {read.facts.done > 0 && <p className="ce-good"><Icon name="check" />All {many(after.row_word, read.facts.done)} you finished stay counted.</p>}
+          {read.facts.done > 0 && <p className="ce-good"><Icon name="check" />{read.facts.done === 1 ? `The 1 ${after.row_word} you finished stays counted.` : `All ${many(after.row_word, read.facts.done)} you finished stay counted.`}</p>}
           <section className="ce-group" aria-label="On the counter">
             <h3>On the counter</h3>
             {after.kind === "measured" && !reached && !moved && <Pair label="Repeats" value={String(b.repeats)} />}
@@ -374,7 +414,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
               {changed.map(([label, x, y]) => <Pair key={label} label={label} value={diff(x, y)} />)}
             </section>
           )}
-          <p className="ce-sub">{changes ? "Nothing changes until you save." : "You haven’t changed anything."}</p>
+          <p className="ce-sub">{changes ? (undo ? "Nothing changes until you tap Undo changes." : "Nothing changes until you save.") : "You haven’t changed anything."}</p>
         </>
       );
       foot = <>{quiet(undo ? "Keep the change" : "Back to edit", undo ? onClose : () => { setError(null); setView({ name: "edit" }); })}{action(busy ? "Saving…" : undo ? "Undo changes" : "Save", () => { void save(); }, !changes)}</>;

@@ -20,3 +20,5 @@
 @media (horizontal-viewport-segments: 2) {
   .craft-screen.craft-setup { max-width: env(viewport-segment-width 0 0, 50vw); margin-left: 0; }
 }
+/* Fix round 2 (Fable 7): the back link and the screen's buttons are a finger's size. */
+.craft-setup .craft-header a, .craft-setup .craft-setup-section :is(button, a) { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; }

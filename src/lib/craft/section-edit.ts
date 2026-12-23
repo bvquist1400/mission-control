@@ -173,6 +173,22 @@ export function rebase(before: Structure, saved: Structure, draft: Structure) {
   return { changed, clashes, merged };
 }
 
+/**
+ * A section marked reached while it was being edited keeps its shape: only words still go (where to measure, each row's
+ * instructions). The saved structure with his words, and the other fields he had changed, which are left out.
+ */
+export function keepWordsOnly(before: Structure, draft: Structure, saved: Structure) {
+  const kept: Structure = { ...saved, measure_text: draft.measure_text !== before.measure_text ? draft.measure_text : saved.measure_text,
+    lines: saved.lines.map((line, i) => (draft.lines[i] && draft.lines[i].words !== before.lines[i]?.words ? { ...line, words: draft.lines[i].words } : line)) };
+  const dropped = STRUCTURE_FIELDS.filter((field) => {
+    if (field === "measure_text" || sameField(before, draft, field) || sameField(saved, draft, field)) return false;
+    if (field !== "lines") return true;
+    return draft.lines.length !== before.lines.length || draft.lines.some((line, i) => line.stitch_type !== before.lines[i].stitch_type
+      || line.stitch_change !== before.lines[i].stitch_change || (line.words !== before.lines[i].words && !saved.lines[i]));
+  });
+  return { draft: kept, dropped: dropped.includes("lines") ? dropped.filter((field) => field !== "repeat_rows") : dropped };
+}
+
 /** Why a draft can't be previewed yet, in plain words, or null. */
 export function draftProblem(s: Structure, word: RowWord): string | null {
   const whole = (value: number, low: number, high: number) => Number.isInteger(value) && value >= low && value <= high;

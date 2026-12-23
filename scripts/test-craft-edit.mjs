@@ -140,7 +140,7 @@ await test("a section marked reached: only the words, and it says why", () => {
   assert.doesNotMatch(words, /About how many|Stitches at the start|Add row|Shaping/);
 });
 await test("a section that lists its rounds: fixed length, the project page for single rounds, and Convert", () => {
-  const words = wordsOf(editor({ read: read({ row_word: "round", flat: false, kind: "fixed", lines: [], repeat_rows: 1, measure_amount: null, measure_text: null, measure_unit: null }, { done: 3, rows: 24 }) }, { onConvert() {} }));
+  const words = wordsOf(editor({ read: read({ row_word: "round", flat: false, kind: "fixed", lines: [], repeat_rows: 1, measure_amount: null, measure_text: null, measure_unit: null }, { done: 3, rows: 24 }), canConvert: true }, { onConvert() {} }));
   assert.match(words, /Rounds · In the round 30 stitches at the start Fixed length Seed stitch 24 rounds Edit individual rounds on the project page\. View listed rounds Count repeats instead \(Convert\)/);
   assert.doesNotMatch(words, /Until it measures|The repeat/);
 });
@@ -234,8 +234,8 @@ const row = (n, task_id, sort_order) => ({ id: `r${n}`, task_id, craft_part_id: 
 const plainStep = (id, task_id, sort_order, text) => ({ id, task_id, sort_order, text, is_done: false });
 const seg = (id, from_row, to_row, extra = {}) => ({ id, part_id: "p1", task_id: "t", from_row, to_row, kind: "measured", reached_at: null, ...extra });
 const placedAt = (rows, plain, segments) => {
-  const open = M.openMeasureSteps(rows, plain, segments);
-  return C.placeChecks([part], rows, plain.filter((item) => !open.has(item.id)), segments, M.stepsBeforeMeasured(rows, plain, segments))
+  const places = M.measuredPlaces(rows, plain, segments);
+  return C.placeChecks([part], rows, plain.filter((item) => !places.hidden.has(item.id)), segments, places)
     .map((check) => [check.text, check.row, check.after_last]);
 };
 const CHECK = plainStep("c", "t", 2, "Check: sleeve 18 in long?"), CAST = plainStep("a", "t", 1, "Cast on 60");

@@ -6,7 +6,8 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, Json } from "@/types/supabase.generated";
-import { loadCraftView } from "@/lib/craft/loader";
+import { loadCraftView, recordedChecks } from "@/lib/craft/loader";
+import { stepWithLength } from "@/lib/craft/counter";
 import { CRAFT_CHECK_IDS_MAX, CRAFT_MAX_ROWS, LOWERING_RETIRED_TEXT, addRowsRefusal, raiseWhereText, setTotalRefusalText, type RowWord } from "@/lib/craft/actions";
 import { reachRefusalText, undoRefusalText, type ReachPlan } from "@/lib/craft/counter";
 import { counterRefusalText, inSittingText } from "@/lib/craft/measured";
@@ -453,7 +454,9 @@ export async function writeReach(client: Client, userId: string, projectId: stri
     await partIn(client, userId, projectId, partId);
     const { data, error } = await client.rpc("craft_reach_preview", { p_user_id: userId, p_part_id: partId });
     if (error) rpcFailure(error);
-    return { result: data as unknown as ReachPlan };
+    const plan = data as unknown as ReachPlan;
+    const said = await savedLengthWords(client, userId, [plan.section?.segment_id]);
+    return { result: plan.check ? { ...plan, check: { ...plan.check, text: said(plan.section?.segment_id, plan.check.text) } } : plan };
   }
   if (action === "commit") {
     onlyKeys(body, ["action", "part_id", "fingerprint"]);
@@ -563,13 +566,22 @@ export async function writeCheck(client: Client, userId: string, projectId: stri
   // 074 only takes a step on a task that already holds one of the project's rows. A measured section with no round saved
   // yet has none, and the screen shows the step before it ("Cast on 60"): that one is ticked here.
   const refused = result.status === "stale" && Array.isArray(result.not_checks) ? result.not_checks.map(String) : [];
-  if (refused.length && await stepsAwaitingRows(client, userId, projectId, refused)) {
+  const tasks = refused.length ? await stepsAwaitingRows(client, userId, projectId, refused) : null;
+  if (tasks) {
     const rest = ids.filter((id) => !refused.includes(id));
     result = rest.length ? await check(rest) : { status: "ok", project_id: projectId, ticked: [], already: [] };
     if (result.status === "ok") {
-      const ticked = await client.from("task_checklist_items").update({ is_done: true }).eq("user_id", userId).in("id", refused).eq("is_done", false).select("id");
+      // The write itself holds to what was checked: still a plain step, on one of those tasks.
+      const ticked = await client.from("task_checklist_items").update({ is_done: true }).eq("user_id", userId).in("id", refused).in("task_id", tasks)
+        .is("craft_part_id", null).eq("is_done", false).select("id");
       if (ticked.error) throw ticked.error;
       result = { ...result, ticked: [...(Array.isArray(result.ticked) ? result.ticked : []), ...ticked.data.map((item) => item.id)] };
+      if (ticked.data.length < refused.length) {
+        // Ticked already by someone else is fine; anything else changed under us.
+        const left = await client.from("task_checklist_items").select("id").eq("user_id", userId).in("id", refused).in("task_id", tasks).is("craft_part_id", null).eq("is_done", true);
+        if (left.error) throw left.error;
+        if (left.data.length < refused.length) result = { ...result, status: "stale" };
+      }
     }
   }
   const fresh = await view(client, userId, projectId);
@@ -577,24 +589,45 @@ export async function writeCheck(client: Client, userId: string, projectId: stri
   throw new CraftWriteError(409, "Not saved: that check changed on another screen. The screen now shows the latest.", String(result.status), { result, view: fresh });
 }
 
-/** Every one is a plain step on a measured section's task of this project that holds no round yet. */
-async function stepsAwaitingRows(client: Client, userId: string, projectId: string, ids: string[]): Promise<boolean> {
-  const items = await client.from("task_checklist_items").select("id, task_id").eq("user_id", userId).in("id", ids).is("craft_part_id", null);
+/**
+ * The tasks of these items when every one is a plain step on a measured section's task of this project that holds no round
+ * yet, and none is a count check's "Count …" (074 keeps that for the count's own Confirm); else null.
+ */
+async function stepsAwaitingRows(client: Client, userId: string, projectId: string, ids: string[]): Promise<string[] | null> {
+  const items = await client.from("task_checklist_items").select("id, task_id, text").eq("user_id", userId).in("id", ids).is("craft_part_id", null);
   if (items.error) throw items.error;
-  if (items.data.length !== ids.length) return false;
+  if (items.data.length !== ids.length) return null;
   const tasks = [...new Set(items.data.map((item) => item.task_id))];
   const parts = await client.from("craft_parts").select("id").eq("user_id", userId).eq("project_id", projectId);
   if (parts.error) throw parts.error;
   const partIds = parts.data.map((part) => part.id);
-  if (!partIds.length) return false;
-  const [segments, rows] = await Promise.all([
+  if (!partIds.length) return null;
+  const [segments, rows, counted] = await Promise.all([
     client.from("craft_segments").select("task_id").eq("user_id", userId).eq("kind", "measured").in("task_id", tasks).in("part_id", partIds),
     client.from("task_checklist_items").select("task_id").eq("user_id", userId).in("task_id", tasks).in("craft_part_id", partIds).limit(1),
+    client.from("craft_segments").select("task_id").eq("user_id", userId).eq("close_check", true).in("task_id", tasks),
   ]);
   if (segments.error) throw segments.error;
   if (rows.error) throw rows.error;
-  const measured = new Set(segments.data.map((segment) => segment.task_id));
-  return !rows.data.length && tasks.every((task) => measured.has(task));
+  if (counted.error) throw counted.error;
+  const measured = new Set(segments.data.map((segment) => segment.task_id)), checked = new Set(counted.data.map((segment) => segment.task_id));
+  if (items.data.some((item) => checked.has(item.task_id) && /^\s*count/i.test(item.text))) return null;
+  return !rows.data.length && tasks.every((task) => measured.has(task)) ? tasks : null;
+}
+
+/** A preview that quotes a section's measuring step says its saved length, as the counter does. Nothing is written. */
+async function savedLengthWords(client: Client, userId: string, segmentIds: (string | null | undefined)[]) {
+  const ids = segmentIds.filter((id): id is string => Boolean(id));
+  if (!ids.length) return (_: string | null | undefined, line: string) => line;
+  const [segments, recorded] = await Promise.all([
+    client.from("craft_segments").select("id, measure_text, measure_amount, measure_unit").eq("user_id", userId).in("id", ids),
+    recordedChecks(client, userId, ids),
+  ]);
+  if (segments.error && !["42703", "PGRST204"].includes(segments.error.code ?? "")) throw segments.error;
+  return (segmentId: string | null | undefined, line: string) => {
+    const segment = segments.data?.find((entry) => entry.id === segmentId);
+    return segment ? stepWithLength(line, recorded.find((entry) => entry.segment_id === segmentId)?.text, segment) : line;
+  };
 }
 
 // ── Work on this part (S3 FR3) ──────────────────────────────────────────────
@@ -721,7 +754,7 @@ export async function writeSection(client: Client, userId: string, projectId: st
   const body = record(raw);
   const action = body.action;
   if (action !== "read" && action !== "preview" && action !== "commit") return bad("action must be read, preview or commit");
-  onlyKeys(body, action === "read" ? ["action", "segment_id"] : action === "preview" ? ["action", "segment_id", "changes"] : ["action", "segment_id", "changes", "fingerprint"]);
+  onlyKeys(body, action === "read" ? ["action", "segment_id"] : action === "preview" ? ["action", "segment_id", "changes"] : ["action", "segment_id", "changes", "fingerprint", "done"]);
   const segmentId = uuid(body.segment_id, "segment_id");
   const { data: seg, error: segError } = await client.from("craft_segments").select("id, part_id").eq("id", segmentId).eq("user_id", userId).maybeSingle();
   if (segError) rpcFailure(segError);
@@ -730,6 +763,17 @@ export async function writeSection(client: Client, userId: string, projectId: st
   const changes = action === "read" ? null : body.changes;
   if (action !== "read" && (!changes || typeof changes !== "object" || Array.isArray(changes))) return bad("changes must be an object");
   const print = action === "commit" ? fingerprint(body.fingerprint) : null;
+  // The completed count the preview was drawn from. The fingerprint doesn't cover it (a round counted since adds a ticked
+  // row), so it is read again right before the commit.
+  const done = action === "commit" ? optional(body.done, (v) => int(v, "done", 0, 100_000)) : null;
+  if (done !== null && done !== undefined) {
+    const now = await client.rpc("craft_section_structure", { p_user_id: userId, p_segment_id: segmentId, p_action: "read", p_changes: null as unknown as Json, p_fingerprint: null as unknown as string });
+    if (now.error) rpcFailure(now.error);
+    const reading = now.data as RpcResult;
+    if (reading.status === "ok" && (reading.facts as { done?: number } | undefined)?.done !== done) {
+      throw new CraftWriteError(409, "Not saved: your count changed since the preview. Nothing was changed; preview again.", "stale", { result: { status: "stale", segment_id: segmentId } });
+    }
+  }
   const { data, error } = await client.rpc("craft_section_structure", {
     p_user_id: userId, p_segment_id: segmentId, p_action: action, p_changes: changes as Json, p_fingerprint: print as string,
   });
@@ -927,7 +971,15 @@ export async function writeSwitchBack(client: Client, userId: string, projectId:
     await craftProjectIn(client, userId, projectId);
     const { data, error } = await client.rpc("craft_switch_back_preview", { p_user_id: userId, p_project_id: projectId });
     if (error) rpcFailure(error);
-    return { result: await withRepeats(client, userId, data as unknown as RpcResult) };
+    const plan = await withRepeats(client, userId, data as unknown as RpcResult);
+    type Quoted = { segment_id?: string; check?: { id: string; text: string } | null; summary?: string };
+    const sections = ((plan as { sections?: Quoted[] }).sections ?? []);
+    const said = await savedLengthWords(client, userId, sections.map((section) => section.segment_id));
+    return { result: { ...plan, sections: sections.map((section) => {
+      if (!section.check) return section;
+      const text = said(section.segment_id, section.check.text);
+      return { ...section, check: { ...section.check, text }, ...(section.summary ? { summary: section.summary.replace(section.check.text, () => text) } : {}) };
+    }) } as RpcResult };
   }
   if (body.action === "commit") {
     onlyKeys(body, ["action", "fingerprint"]);

@@ -33,7 +33,11 @@ function LastTap({ view, offset }: { view: CraftView; offset: number }) {
 }
 
 /** The footnote's message: what happened, with its one button. `sticky` ones wait for a tap (a failure). */
-export interface Notice { id: number; text: string; tone?: "fail"; button?: { label: string; onClick: () => void }; also?: { label: string; onClick: () => void }; offerSend?: boolean; href?: string; sticky?: boolean }
+export interface Notice { id: number; text: string; tone?: "fail"; button?: { label: string; onClick: () => void }; also?: { label: string; onClick: () => void }; offerSend?: boolean; href?: string; sticky?: boolean;
+  /** Stays until the next tap that does something. */
+  untilTap?: boolean;
+  /** Said over the Pattern pane too, where it is the only one showing (a phone). */
+  inPane?: boolean }
 
 export interface CounterProps {
   model: CounterModel; view: CraftView; offset: number; carry: number; busy: string | null; offline: boolean; hidden: boolean;

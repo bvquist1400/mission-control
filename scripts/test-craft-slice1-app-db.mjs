@@ -50,6 +50,9 @@ const switchRoute = await soft("../src/app/api/craft/[projectId]/switch-back/rou
 const raiseUndoRoute = await soft("../src/app/api/craft/[projectId]/raise-undo/route.ts");
 const breakRoute = await soft("../src/app/api/craft/[projectId]/break/route.ts");
 const frogRoute = await import("../src/app/api/craft/[projectId]/frog/route.ts");
+const sectionRoute = await import("../src/app/api/craft/[projectId]/section/route.ts");
+const checkRoute = await import("../src/app/api/craft/[projectId]/check/route.ts");
+const { changesBetween } = await import("../src/lib/craft/section-edit.ts");
 const { getCraftPace } = await import("../src/lib/craft/pace-service.ts");
 const { getProjectForecast } = await import("../src/lib/work-sessions/service.ts");
 const { ravelryProgress } = await import("../src/lib/ravelry/progress.ts");
@@ -874,6 +877,102 @@ await test("S1R2 9 (Astra, rule 8b) an open measured section's remaining count r
   const m = seedMittens(a.id);
   const est2 = (await getCraftPace(a.client, a.id, m.projectId)).projects[0].estimate;
   assert.doesNotMatch(est2.sheet.facts.find((f) => f.key === "left").strong, /At least/i);
+});
+
+// ── Slice 4 fix round 2 ──────────────────────────────────────────────────────
+const section = (projectId, body) => post(sectionRoute, a, projectId, "section", body);
+await test("S4R2 2 ordinary saves: what the commit says it wrote is what the next read finds, so Undo is offered", async () => {
+  const p = await seedSleeve(a);
+  const seg = p.segs.Sleeve;
+  for (const changes of [{ measure_amount: 18 }, { measure_unit: "cm", measure_amount: 45 }, { lines: [{ words: " k2 " }, { words: "purl" }] }, { measure_text: "from the cuff edge " }, { estimate_repeats: null },
+    { start_stitches: 58 }, { steps: [{ every_rows: 8, times: 5, words: "dec", stitch_change: -2 }] }, { flat: true, start_side: "rs" }, { steps: [] }]) {
+    const read = (await section(p.projectId, { action: "read", segment_id: seg })).body.result;
+    const preview = (await section(p.projectId, { action: "preview", segment_id: seg, changes })).body.result;
+    const commit = await section(p.projectId, { action: "commit", segment_id: seg, changes, fingerprint: preview.fingerprint ?? read.fingerprint, done: read.facts.done });
+    assert.equal(commit.status, 200, `${JSON.stringify(changes)} ${JSON.stringify(commit.body).slice(0, 300)}`);
+    const after = (await section(p.projectId, { action: "read", segment_id: seg })).body.result;
+    assert.deepEqual(changesBetween(commit.body.result.after, after.structure), {}, JSON.stringify(changes));
+    assert.equal(commit.body.result.facts.done, after.facts.done);
+  }
+});
+await test("S4R2 4 a round counted after the preview refuses Save, and nothing is changed", async () => {
+  const p = await seedSleeve(a);
+  const seg = p.segs.Sleeve;
+  const read = (await section(p.projectId, { action: "read", segment_id: seg })).body.result;
+  const preview = (await section(p.projectId, { action: "preview", segment_id: seg, changes: { measure_amount: 19 } })).body.result;
+  const v = await getView(a, p.projectId);
+  assert.equal((await tap(a, p.projectId, p.part, v.place)).status, 200);
+  const stale = await section(p.projectId, { action: "commit", segment_id: seg, changes: { measure_amount: 19 }, fingerprint: preview.fingerprint, done: read.facts.done });
+  assert.deepEqual([stale.status, stale.body.reason], [409, "stale"], JSON.stringify(stale.body).slice(0, 300));
+  const now = (await section(p.projectId, { action: "read", segment_id: seg })).body.result;
+  assert.deepEqual([now.structure.measure_amount, now.facts.done], [17, read.facts.done + 1]);
+  const again = await section(p.projectId, { action: "commit", segment_id: seg, changes: { measure_amount: 19 }, fingerprint: now.fingerprint, done: now.facts.done });
+  assert.equal(again.status, 200, JSON.stringify(again.body).slice(0, 300));
+});
+/** A plain step on a section's task, at a place in the checklist. */
+function addStep(owner, taskId, text, sortOrder, done = false) {
+  const id = randomUUID();
+  psql(`INSERT INTO task_checklist_items (id, user_id, task_id, text, is_done, sort_order) VALUES ('${id}','${owner}','${taskId}','${text.replaceAll("'", "''")}',${done},${sortOrder});`);
+  return id;
+}
+const ticked = (id) => psql(`SELECT is_done FROM task_checklist_items WHERE id='${id}';`) === "t";
+await test("S4R2 5 the step before a measured section with no round saved is ticked; a count check's “Count …” is refused and nothing else is saved", async () => {
+  const p = seedPiece(a.id, { name: "Fake Band", stitches: 40, sections: [{ name: "Band", word: "round", rows: [], room: 10, check: "Check: band 2 in long?" }] });
+  const changes = { kind: "measured", measure_text: "band 2 in long", measure_amount: 2, measure_unit: "in" };
+  const pv = await rpc(a, "craft_section_structure", { p_segment_id: p.segs.Band, p_action: "preview", p_changes: changes });
+  await rpc(a, "craft_section_structure", { p_segment_id: p.segs.Band, p_action: "commit", p_changes: changes, p_fingerprint: pv.fingerprint });
+  psql(`UPDATE craft_segments SET close_check = true WHERE id='${p.segs.Band}';`);
+  const count = addStep(a.id, p.tasks.Band, "Count the stitches", 1), cast = addStep(a.id, p.tasks.Band, "Cast on 40", 2);
+  const refused = await post(checkRoute, a, p.projectId, "check", { item_ids: [count, cast] });
+  assert.equal(refused.status, 409, JSON.stringify(refused.body).slice(0, 300));
+  assert.deepEqual([ticked(count), ticked(cast)], [false, false]);
+  const ok = await post(checkRoute, a, p.projectId, "check", { item_ids: [cast] });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body).slice(0, 300));
+  assert.deepEqual([ticked(count), ticked(cast)], [false, true]);
+});
+/** Cuff (listed, its own check), then Sleeve, then Finish, all on ONE task: Codex's P2-5 layout. */
+function seedOneTask(owner, { sleeveRows }) {
+  const p = seedPiece(owner, { name: "Fake Sleeve", stitches: 40, sections: [
+    { name: "Cuff", word: "round", rows: ["Rnd 1 · k2, p2", "Rnd 2 · k2, p2"], ticked: 2 },
+    { name: "Sleeve", word: "round", rows: Array.from({ length: sleeveRows }, (_, i) => `Rnd ${i + 1} · knit`), room: 4 },
+    { name: "Finish", word: "round", rows: ["Rnd 1 · bind off"] }] });
+  const task = p.tasks.Cuff;
+  // The checklist in order: cuff's rounds, its check, "Switch", the sleeve's rounds, its check, the finish.
+  psql(`UPDATE task_checklist_items SET task_id='${task}', sort_order = sort_order + 10 WHERE task_id='${p.tasks.Sleeve}';
+UPDATE task_checklist_items SET task_id='${task}', sort_order = 30 WHERE task_id='${p.tasks.Finish}';
+UPDATE craft_segments SET task_id='${task}' WHERE part_id='${p.part}';`);
+  const cuffCheck = addStep(owner, task, "Check: cuff 2 in long?", 3, true), sw = addStep(owner, task, "Switch to US 7", 4), sleeveCheck = addStep(owner, task, "Check: sleeve 18 in long?", 20);
+  return { ...p, task, cuffCheck, sw, sleeveCheck };
+}
+/** Mark reached on the sleeve, with the cuff's check left unticked so either one could be taken: which got ticked. */
+async function reachSleeve(p) {
+  psql(`UPDATE task_checklist_items SET is_done = false WHERE id='${p.cuffCheck}';`);
+  const reply = await post(reachedRoute, a, p.projectId, "reached", { action: "mark", part_id: p.part, segment_id: p.segs.Sleeve });
+  assert.equal(reply.status, 200, JSON.stringify(reply.body).slice(0, 300));
+  return { cuff: ticked(p.cuffCheck), sleeve: ticked(p.sleeveCheck) };
+}
+await test("S4R2 1 a real Convert on one task: “Switch to US 7” comes before the sleeve, and Mark reached ticks the sleeve's check", async () => {
+  const p = seedOneTask(a.id, { sleeveRows: 3 });
+  await convertRouted(a, p.projectId, [p.segs.Sleeve]);
+  const v = await getView(a, p.projectId);
+  assert.deepEqual(v.checks.filter((check) => check.id === p.sw).map((check) => check.n), [1]);
+  assert.deepEqual(v.due_checks.map((check) => check.id), [p.sw]);
+  assert.deepEqual(await reachSleeve(p), { cuff: false, sleeve: true });
+});
+await test("S4R2 1 (report) the same layout measured by the editor, with no Convert record: what the database's rule ticks", async () => {
+  const p = seedOneTask(a.id, { sleeveRows: 0 });
+  const changes = { kind: "measured", measure_text: "sleeve 18 in long", measure_amount: 18, measure_unit: "in" };
+  const pv = await rpc(a, "craft_section_structure", { p_segment_id: p.segs.Sleeve, p_action: "preview", p_changes: changes });
+  await rpc(a, "craft_section_structure", { p_segment_id: p.segs.Sleeve, p_action: "commit", p_changes: changes, p_fingerprint: pv.fingerprint });
+  const v = await getView(a, p.projectId);
+  assert.deepEqual(v.due_checks.map((check) => check.id), [p.sw]);
+  assert.equal(v.checks.some((check) => check.id === p.sleeveCheck), false, "the app treats the sleeve's own check as its cue");
+  console.log(`     report: Mark reached with nothing counted ticked ${JSON.stringify(await reachSleeve(p))}`);
+  const q = seedOneTask(a.id, { sleeveRows: 0 });
+  const again = await rpc(a, "craft_section_structure", { p_segment_id: q.segs.Sleeve, p_action: "preview", p_changes: changes });
+  await rpc(a, "craft_section_structure", { p_segment_id: q.segs.Sleeve, p_action: "commit", p_changes: changes, p_fingerprint: again.fingerprint });
+  assert.equal((await tap(a, q.projectId, q.part, (await getView(a, q.projectId)).place)).status, 200);
+  console.log(`     report: Mark reached after one counted round ticked ${JSON.stringify(await reachSleeve(q))}`);
 });
 
 await dropUsers();

@@ -262,57 +262,99 @@ export function isMeasureStepText(text: string | null | undefined): boolean {
 }
 
 type StepRow = { id: string; task_id?: string | null; craft_part_id: string | null; craft_row: number | null; sort_order?: number | null };
-type StepItem = { id: string; task_id: string; text: string; sort_order?: number | null };
-/**
- * 084 (rule 8b): the measuring step of each OPEN measured section (craft_measure_step's rule: the first plain item on the
- * section's task after its last row that is a measuring step). While the section is open that step is the Mark reached
- * cue, never a "Check:" card or a step to tick by hand (ticking it would not reach the section).
- */
-export function openMeasureSteps(rows: StepRow[], plain: StepItem[], segments: MeasuredSegment[]): Set<string> {
-  const out = new Set<string>();
-  const key = (a: { sort_order?: number | null; id: string }, b: { sort_order?: number | null; id: string }) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id.localeCompare(b.id);
-  for (const segment of segments.filter(isOpen)) {
-    if (!segment.task_id) continue;
-    const last = rows.filter((row) => row.task_id === segment.task_id && row.craft_part_id === segment.part_id && row.craft_row !== null
-      && row.craft_row >= segment.from_row && row.craft_row <= segment.to_row).sort((a, b) => (b.craft_row as number) - (a.craft_row as number))[0];
-    const step = plain.filter((item) => item.task_id === segment.task_id && (!last || key(item, { id: last.id, sort_order: last.sort_order }) > 0) && isMeasureStepText(item.text))
-      .sort(key)[0];
-    if (step) out.add(step.id);
-  }
-  return out;
-}
-
+type StepItem = { id: string; task_id: string; text: string; sort_order?: number | null; is_done?: boolean | null };
+type PlaceSegment = MeasuredSegment & { measure_text?: string | null; row_word?: string | null };
+/** A section's measuring step as Convert recorded it (craft_conversions.check_item), the newest per section. */
+export interface RecordedCheck { segment_id: string; item_id: string; text: string | null }
 /** Where a step written ahead of a measured section comes: before that section's first round. */
 export interface MeasuredStart { part_id: string; row: number }
+/** A measured section's rows, saved or only reserved. */
+export interface MeasuredRange { part_id: string; from_row: number; to_row: number; row_word: string | null }
+export interface MeasuredPlaces {
+  /** Each measured section's own measuring step, by section id. */
+  own: Map<string, string>;
+  /** The open sections' measuring steps: the Mark reached cue, never a step to tick by hand. */
+  hidden: Set<string>;
+  /** Steps written ahead of a section's measuring step, by item id. */
+  starts: Map<string, MeasuredStart>;
+  /** Steps written after a section's measuring step on its task, by item id: they never come before that section. */
+  floors: Map<string, MeasuredRange[]>;
+  sections: MeasuredRange[];
+}
+
+/** A step's words without "Check:", spaces and case, to know a section's own step by what it says. */
+const stepKey = (text: string | null | undefined) => (text ?? "").replace(/^\s*check:\s*/i, "").replace(/\s+/g, " ").trim().slice(0, 300).toLowerCase();
+
 /**
- * The plain steps written ahead of a measured section ("Cast on 60"), by item id: on its task, before its measuring step,
- * with no listed row of another section between. Convert takes the section's own rows away, and a counted round is saved
- * in front of the task's plain steps, so neither the rows nor their order can place them: they come before the section's
- * first round. A step after the measuring step keeps its place. Two measured sections on a task take theirs in turn.
+ * Where each measured section's steps are (rule 8b). A section's OWN measuring step is the one its conversion recorded,
+ * else the one that says its measurement, else the first measuring step after its last row on its task (craft_measure_step's
+ * order), never one another section has. Convert takes the section's rows away, and a counted round is saved in front of
+ * the task's plain steps, so neither rows nor order alone can place the steps around it: a step before the own measuring
+ * step (with no listed row of another section between) comes before the section's first round, and a step after it never
+ * comes before the section.
  */
-export function stepsBeforeMeasured(rows: StepRow[], plain: StepItem[], segments: MeasuredSegment[]): Map<string, MeasuredStart> {
-  const out = new Map<string, MeasuredStart>();
+export function measuredPlaces(rows: StepRow[], plain: StepItem[], segments: PlaceSegment[], recorded: RecordedCheck[] = []): MeasuredPlaces {
   const key = (a: { sort_order?: number | null; id: string }, b: { sort_order?: number | null; id: string }) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id.localeCompare(b.id);
-  const taken = new Map<string, number>();
-  for (const segment of segments.filter(isMeasured).sort((a, b) => a.from_row - b.from_row)) {
-    if (!segment.task_id) continue;
-    const steps = plain.filter((item) => item.task_id === segment.task_id).sort(key);
-    const listed = rows.filter((row) => row.task_id === segment.task_id && row.craft_row !== null);
-    const own = (row: StepRow) => row.craft_part_id === segment.part_id && (row.craft_row as number) >= segment.from_row && (row.craft_row as number) <= segment.to_row;
-    // The row the measuring step must follow: the section's last, else the last one listed ahead of it.
-    const last = listed.filter((row) => row.craft_part_id === segment.part_id && (own(row) || (row.craft_row as number) < segment.from_row))
+  const measured = segments.filter(isMeasured).sort((a, b) => a.from_row - b.from_row) as PlaceSegment[];
+  const stepsOf = new Map<string, StepItem[]>();
+  for (const item of plain) stepsOf.set(item.task_id, [...(stepsOf.get(item.task_id) ?? []), item]);
+  for (const list of stepsOf.values()) list.sort(key);
+  const listed = rows.filter((row) => row.craft_row !== null);
+  const mine = (segment: PlaceSegment, row: StepRow) => row.task_id === segment.task_id && row.craft_part_id === segment.part_id
+    && (row.craft_row as number) >= segment.from_row && (row.craft_row as number) <= segment.to_row;
+
+  const ownStep = new Map<string, StepItem>(), claimed = new Set<string>();
+  const claim = (segment: PlaceSegment, step: StepItem | undefined) => { if (step) { ownStep.set(segment.id, step); claimed.add(step.id); } };
+  const waiting = () => measured.filter((segment) => segment.task_id && !ownStep.has(segment.id));
+  for (const segment of waiting()) {
+    const id = recorded.find((entry) => entry.segment_id === segment.id)?.item_id;
+    claim(segment, stepsOf.get(segment.task_id as string)?.find((step) => step.id === id && !claimed.has(step.id)));
+  }
+  for (const segment of waiting()) {
+    const said = stepKey(segment.measure_text);
+    if (said) claim(segment, stepsOf.get(segment.task_id as string)?.find((step) => !claimed.has(step.id) && stepKey(step.text) === said));
+  }
+  for (const segment of waiting()) {
+    // The row the step must follow: the section's last, else the last one listed ahead of it.
+    const last = listed.filter((row) => row.task_id === segment.task_id && row.craft_part_id === segment.part_id && (row.craft_row as number) <= segment.to_row)
       .sort((a, b) => (b.craft_row as number) - (a.craft_row as number))[0];
-    const from = taken.get(segment.task_id) ?? 0;
-    const measure = steps.findIndex((item, i) => i >= from && (!last || key(item, last) > 0) && isMeasureStepText(item.text));
-    if (measure < 0) continue;
-    taken.set(segment.task_id, measure + 1);
-    for (const step of steps.slice(from, measure)) {
-      if (listed.some((row) => !own(row) && key(step, row) < 0 && key(row, steps[measure]) < 0)) continue;
-      out.set(step.id, { part_id: segment.part_id, row: segment.from_row });
+    const earlier = measured.filter((other) => other.task_id === segment.task_id && other.from_row < segment.from_row)
+      .flatMap((other) => ownStep.get(other.id) ?? []).sort(key).at(-1);
+    const after = (stepsOf.get(segment.task_id as string) ?? []).filter((step) => !claimed.has(step.id) && (!last || key(step, last) > 0)
+      && (!earlier || key(step, earlier) > 0) && isMeasureStepText(step.text));
+    // An open section's step is still to do; a ticked one above it is a listed section's ("Check: cuff 2 in long?").
+    claim(segment, (isOpen(segment) ? after.find((step) => !step.is_done) : undefined) ?? after[0]);
+  }
+
+  const starts = new Map<string, MeasuredStart>(), floors = new Map<string, MeasuredRange[]>();
+  const range = (segment: PlaceSegment): MeasuredRange => ({ part_id: segment.part_id, from_row: segment.from_row, to_row: segment.to_row, row_word: segment.row_word ?? null });
+  for (const segment of measured) {
+    const end = ownStep.get(segment.id);
+    if (!end) continue;
+    const onTask = stepsOf.get(segment.task_id as string) ?? [];
+    const others = measured.filter((other) => other.id !== segment.id && other.task_id === segment.task_id).flatMap((other) => ownStep.get(other.id) ?? []);
+    const from = others.filter((step) => key(step, end) < 0).sort(key).at(-1);
+    for (const step of onTask) {
+      if (claimed.has(step.id)) continue;
+      if (key(step, end) > 0) { floors.set(step.id, [...(floors.get(step.id) ?? []), range(segment)]); continue; }
+      if (from && key(step, from) <= 0) continue;
+      if (listed.some((row) => row.task_id === segment.task_id && !mine(segment, row) && key(step, row) < 0 && key(row, end) < 0)) continue;
+      starts.set(step.id, { part_id: segment.part_id, row: segment.from_row });
     }
   }
-  return out;
+  return {
+    own: new Map([...ownStep].map(([id, step]) => [id, step.id])),
+    hidden: new Set(measured.filter(isOpen).flatMap((segment) => ownStep.get(segment.id)?.id ?? [])),
+    starts, floors, sections: measured.map(range),
+  };
 }
+
+/** 084 (rule 8b): the measuring step of each OPEN measured section (measuredPlaces). */
+export const openMeasureSteps = (rows: StepRow[], plain: StepItem[], segments: PlaceSegment[], recorded: RecordedCheck[] = []) =>
+  measuredPlaces(rows, plain, segments, recorded).hidden;
+/** The steps written ahead of a measured section ("Cast on 60"), by item id (measuredPlaces). */
+export const stepsBeforeMeasured = (rows: StepRow[], plain: StepItem[], segments: PlaceSegment[], recorded: RecordedCheck[] = []) =>
+  measuredPlaces(rows, plain, segments, recorded).starts;
 
 /** A section's name without its own piece's name in front, as written ("Mitten 1 · Hand: …" → "Hand: …"). */
 export function ownName(section: string, piece: string): string {

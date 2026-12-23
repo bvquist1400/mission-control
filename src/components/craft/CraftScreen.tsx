@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import type { CraftProjectOption, CraftView } from "@/lib/craft";
 import { CraftScreenMenu, type CraftMenuAction } from "@/components/craft/CraftScreenMenu";
 import { CraftDialog, CraftHeader, LastChangeDialog, MatchDialog, ProjectsDialog, type CraftMode } from "@/components/craft/CraftChrome";
@@ -658,8 +658,9 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     const back = Boolean(editing?.back);
     closeEditor();
     void refresh();
-    if (undone) say("Change undone");
-    else say("Section saved", saved && segmentId ? { button: { label: "Undo", onClick: () => editSection(segmentId, saved, back) } } : {});
+    // Said where the knitter lands (the counter, or Pattern on a phone); Undo waits for the next thing he taps.
+    if (undone) say("Change undone", { inPane: true });
+    else say("Section saved", saved && segmentId ? { inPane: true, sticky: true, untilTap: true, button: { label: "Undo", onClick: () => editSection(segmentId, saved, back) } } : { inPane: true });
   };
   const setup: CraftMenuAction[] = !part ? [] : [
     ...(currentSection ? [{ label: "Edit section…", onSelect: () => editSection(currentSection.id) }] : []),
@@ -673,12 +674,18 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     ...(view.counter_undo?.raise ? [{ label: `Undo added ${word}s…`, onSelect: () => { const raise = view.counter_undo.raise!; setRaiseUndo({ changeId: raise.id, partName: view.parts.find((p) => p.id === raise.part_id)?.name ?? "" }); setSheet("undo-raise"); } }] : []),
   ];
 
+  // A message kept until the next tap: a tap on anything that does something (its own buttons aside) takes it away.
+  const hushOnTap = (event: MouseEvent<HTMLElement>) => {
+    if (!notice?.untilTap) return;
+    const tapped = event.target instanceof Element ? event.target.closest("button, a, summary, input, select, textarea, label, [role^=menuitem]") : null;
+    if (tapped && !tapped.closest(".ck-announce")) hush();
+  };
   // A tap that got no answer can go again only while the screen still shows the place it was made from.
   const retry = unsent && (!unsent.position || (view.place?.section_key === unsent.position.section_key && view.place.done === unsent.position.done)) ? unsent.retry : null;
   const close = () => setSheet(null);
 
   return (
-    <main className="ck craft-main" data-view={mode} data-reading={reading ? "" : undefined}>
+    <main className="ck craft-main" data-view={mode} data-reading={reading ? "" : undefined} onClickCapture={hushOnTap}>
       <CraftHeader mode={mode} onMode={showMode} onProjects={() => setSheet("projects")}
         menu={mode === "pace" ? null : <CraftScreenMenu projectId={view.project.id} projectName={view.project.name} canRemove={view.can_remove} partCount={view.parts.length} blockers={view.remove_blockers} actions={actions} setup={setup} />} />
       {mode === "pace" ? (
@@ -693,7 +700,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
             onDismiss={() => { hush(); setUnsent(null); }} onRetry={retry} awake={screenOn} ravelry={ravelryOpen} notes={rowNotes} undoFinish={Boolean(finishing || reachedUndo || hasRows)} patternRef={patternButton}
             on={{ projects: () => setSheet("projects"), parts: () => setSheet("parts"), timer: () => { void toggleTimer(); }, elsewhere: () => { void pauseElsewhere(); }, adjust: openAdjust, pace: () => showMode("pace"), awake: toggleAwake, cue, next: nextRow, undo: undoFinish, count: setCount,
               note: () => setSheet("note"), pattern: () => showTab("pattern"), ravelry: openRavelry }} />
-          <CraftDetails view={view} busy={busy} hidden={!reading} tab={tab} ravelryLink={ravelryLink} ravelryOpen={ravelryOpen} lastSend={lastSend} offline={offline} send={send} closeRef={closeButton} paneRef={patternPane}
+          <CraftDetails view={view} busy={busy} hidden={!reading} notice={notice?.inPane ? notice : null} onDismiss={() => { hush(); setUnsent(null); }} tab={tab} ravelryLink={ravelryLink} ravelryOpen={ravelryOpen} lastSend={lastSend} offline={offline} send={send} closeRef={closeButton} paneRef={patternPane}
             editing={editing && <EditSection key={`${editing.segmentId}:${editing.undo ? "undo" : "edit"}`} segmentId={editing.segmentId} undo={editing.undo} projectId={projectId}
               projectName={view.project.name} partCount={view.parts.length} send={send} onClose={closeEditor} onSaved={sectionSaved}
               onConvert={() => { closeEditor(); setSheet("convert"); }} canSwitchBack={view.conversions_open > 0} />}

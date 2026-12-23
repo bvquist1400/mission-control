@@ -95,6 +95,45 @@ export function measureTarget(text: string): string {
   const m = text.match(/[0-9½¼¾⅓⅔⅛⅜⅝⅞](?:[.,/0-9½¼¾⅓⅔⅛⅜⅝⅞]|[ \t]+[0-9]+\/[0-9]+)*[ \t]*(?:inches|inch|cm|mm|["”″]|in(?![A-Za-z]))/i);
   return m ? m[0].trim() : measureWords(text);
 }
+const LENGTH = /(?:[0-9]+(?:\.[0-9]+)?[ \t]*(?:-|–|to)[ \t]*)?[0-9½¼¾⅓⅔⅛⅜⅝⅞](?:[.,/0-9½¼¾⅓⅔⅛⅜⅝⅞]|[ \t]+[0-9]+\/[0-9]+)*[ \t]*(?:inches|inch|cm|mm|["”″]|in(?![A-Za-z]))/i;
+/** Whether the words name a length ("8 in"). */
+export const hasLength = (text: string) => LENGTH.test(text);
+const FRACTIONS: Record<string, number> = { "½": 0.5, "¼": 0.25, "¾": 0.75, "⅓": 1 / 3, "⅔": 2 / 3, "⅛": 0.125, "⅜": 0.375, "⅝": 0.625, "⅞": 0.875 };
+const unitName = (unit: string) => (/^cm$/i.test(unit) ? "cm" : /^mm$/i.test(unit) ? "mm" : "in");
+/** The number a matched length says: "2 1/2", "2½" and "2.5" are 2.5; a range is its upper end. */
+function lengthValue(found: string): number {
+  const number = found.replace(/[ \t]*(?:inches|inch|cm|mm|in|["”″])$/i, "").split(/[ \t]*(?:-|–|to)[ \t]*/i).at(-1) ?? "";
+  return (number.match(/[0-9]+\/[0-9]+|[0-9]+(?:[.,][0-9]+)?|[½¼¾⅓⅔⅛⅜⅝⅞]/g) ?? []).reduce((sum, part) => {
+    const [over, under] = part.split("/");
+    return sum + (FRACTIONS[part] ?? (under ? Number(over) / Number(under) : Number(part.replace(",", "."))));
+  }, 0);
+}
+/**
+ * A measuring step's words with the section's SAVED length in place of the one written in them ("hand 8 in" → "hand 10 in");
+ * the rest of the words stay. Kept as written when there is no saved length, when they already say it, and when the saved
+ * one is only what Convert read from them ("2 1/2 in" was saved as 2).
+ */
+export function lengthWords(text: string | null, amount: number | null | undefined, unit: string | null | undefined): string | null {
+  if (amount === null || amount === undefined || !unit) return text;
+  const says = `${Number(amount)} ${unit}`, words = text ? measureWords(text) : "";
+  if (!text || !words) return says;
+  const found = LENGTH.exec(text);
+  if (!found) return `${says} ${words.replace(/^[A-Z](?=[a-z ])/, (first) => first.toLowerCase())}`;
+  // 084's Convert reads the number right before a unit.
+  const read = /([0-9]+(?:\.[0-9]+)?)[ \t]*(inches|inch|in|"|”|″|cm)(?![A-Za-z])/i.exec(text);
+  const same = (value: number, written: string) => value === Number(amount) && unitName(written) === unit;
+  if (same(lengthValue(found[0]), found[0].match(/(?:inches|inch|cm|mm|in|["”″])$/i)?.[0] ?? "in") || (read && same(Number(read[1]), read[2]))) return text;
+  return `${text.slice(0, found.index)}${says}${text.slice(found.index + found[0].length)}`;
+}
+/**
+ * The same for a listed checklist line (a section switched back to listed rounds): only while the line still reads as it
+ * did when Convert took it (`was`); a line edited on the project page since says its own number.
+ */
+export function stepWithLength(line: string, was: string | null | undefined, section: { measure_text?: string | null; measure_amount?: number | null; measure_unit?: string | null }): string {
+  const key = (text: string) => measureWords(text).replace(/\s+/g, " ").toLowerCase();
+  const before = was ?? section.measure_text;
+  return before && key(before) === key(line) ? lengthWords(line, section.measure_amount, section.measure_unit) ?? line : line;
+}
 /** The words after the measurement ("above the thumb gap"), or "" when it is the whole step. */
 export function measureRest(text: string): string {
   const words = measureWords(text);

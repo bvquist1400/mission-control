@@ -3,17 +3,17 @@ import { etDateOf } from "@/lib/work-sessions/parse";
 import { LONG_RUN_MINUTES, RIP_CHOICES, SITTING_MAX_MINUTES, countFromCheckText, isCountItemText, timerElapsedAt, type OtherPartRows, type RowState, type RowWord } from "@/lib/craft/actions";
 import type { Database } from "@/types/supabase.generated";
 import type { RavelryState } from "@/lib/ravelry/types";
-import { counterWords, sectionNumbers, type ReachPlan, type SectionNo, type SectionStart } from "@/lib/craft/counter";
+import { counterWords, sectionNumbers, stepWithLength, type ReachPlan, type SectionNo, type SectionStart } from "@/lib/craft/counter";
 import { lastChangeOf, type LoggedChange } from "@/lib/craft/last-change";
 import { needleChangeIn, needlesNow, type NeedleChange } from "@/lib/craft/needles";
-import { matchName, measuredProgressText, openMeasureSteps, openPlace, openSectionsOf, stepsBeforeMeasured, type MeasuredStart, type CraftPosition, type CraftSections, type MeasuredSegment, type SectionFacts } from "@/lib/craft/measured";
+import { matchName, measuredProgressText, measuredPlaces, openPlace, openSectionsOf, type MeasuredPlaces, type RecordedCheck, type CraftPosition, type CraftSections, type MeasuredSegment, type SectionFacts } from "@/lib/craft/measured";
 
 type Row<T extends keyof Database["public"]["Tables"]> = Database["public"]["Tables"][T]["Row"];
 export type CraftPart = Pick<Row<"craft_parts">, "id" | "name" | "sort_order" | "total_rows" | "row_word" | "quarters" | "quarter" | "quarter_row" | "ridges" | "stitch_count">
   & Partial<Pick<Row<"craft_parts">, "created_at" | "row_numbering">>;
 export type CraftSegment = Pick<Row<"craft_segments">, "id" | "part_id" | "task_id" | "name" | "from_row" | "to_row" | "sort_order" | "close_check">
   /** 084: fixed or measured, reached, the estimate and the repeat's rows. Absent (before 084, old fixtures) = fixed. */
-  & Partial<Pick<Row<"craft_segments">, "kind" | "reached_at" | "reached_count" | "estimate_repeats" | "repeat_rows" | "measure_text" | "flat" | "row_word" | "match_segment_id">>;
+  & Partial<Pick<Row<"craft_segments">, "kind" | "reached_at" | "reached_count" | "estimate_repeats" | "repeat_rows" | "measure_text" | "measure_amount" | "measure_unit" | "flat" | "row_word" | "match_segment_id">>;
 export type CraftItem = Pick<Row<"task_checklist_items">, "id" | "craft_part_id" | "craft_row" | "text" | "is_done" | "completed_at">
   & Partial<Pick<Row<"task_checklist_items">, "unit_count" | "work_type" | "task_id" | "sort_order" | "created_at">>;
 /** S3 FR3: a plain checklist item (no craft row) on a task that holds rows of the project's parts. */
@@ -61,6 +61,8 @@ export interface CraftInput {
   sections?: CraftSections | null;
   /** 084: the project's open measured sections on other pieces too (Switch back to listed rounds… is offered while any is). */
   conversions_open?: number;
+  /** 084: each converted section's measuring step as Convert recorded it (craft_conversions), newest per section. */
+  measure_checks?: RecordedCheck[];
   /** 084 fix round 1: notes Convert moved off rounds no longer listed (row cleared): each with its section and its round's number. */
   moved_notes?: MovedNote[];
   /** Slice 2: the newest counter changes, undone ones too, newest first (Undo last change…); absent = before 084. */
@@ -252,48 +254,62 @@ export interface CraftCheck {
  * task's sort order: after the task's row just before it, so it comes before the next row in pattern order (parts by
  * sort order, rows by number; the next part's first row when that row was its part's last); with no row before it on
  * its task, before the task's first row after it. FR4: a check after the project's very last row ("Bind off") comes
- * after that row (`after_last`); checks at one place keep their own sort order (id only breaks a tie). A step ahead of a
- * measured section (`starts`, stepsBeforeMeasured) comes before its first round, whether or not that round is saved.
+ * after that row (`after_last`); checks at one place keep their own sort order (id only breaks a tie). A measured section
+ * holds its place in pattern order with or without a saved round (`places`, measuredPlaces): a step after a listed section
+ * comes before it, one written ahead of it comes before its first round, and one written after it comes after it.
  */
 export function placeChecks(parts: { id: string; name: string; row_word: string; sort_order: number; total_rows: number }[], items: CraftItem[],
-  plain: CraftPlainItem[], segments: Pick<CraftSegment, "task_id" | "close_check">[], starts: ReadonlyMap<string, MeasuredStart> = new Map()): CraftCheck[] {
+  plain: CraftPlainItem[], segments: Pick<CraftSegment, "task_id" | "close_check">[], places: MeasuredPlaces | null = null): CraftCheck[] {
   const sortedParts = [...parts].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id));
   const partIndex = new Map(sortedParts.map((part, i) => [part.id, i]));
   const rows = items.filter((item) => item.craft_part_id && partIndex.has(item.craft_part_id) && item.craft_row !== null
     && item.craft_row <= (sortedParts[partIndex.get(item.craft_part_id) as number].total_rows))
     .sort((a, b) => (partIndex.get(a.craft_part_id as string) as number) - (partIndex.get(b.craft_part_id as string) as number) || (a.craft_row as number) - (b.craft_row as number));
-  const order = new Map(rows.map((item, i) => [item.id, i]));
   const byKey = (a: { sort_order?: number | null; id: string }, b: { sort_order?: number | null; id: string }) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id.localeCompare(b.id);
   const byTask = new Map<string, CraftItem[]>();
   for (const item of rows) if (item.task_id) byTask.set(item.task_id, [...(byTask.get(item.task_id) ?? []), item]);
   for (const list of byTask.values()) list.sort(byKey);
+  // Every place a step can come before, in pattern order: the rows, and a measured section with no round saved at its start.
+  const stops: { part: number; row: number; item: CraftItem | null; row_word: string | null }[] = rows.map((item) => ({ part: partIndex.get(item.craft_part_id as string) as number, row: item.craft_row as number, item, row_word: null }));
+  for (const section of places?.sections ?? []) {
+    const index = partIndex.get(section.part_id);
+    if (index !== undefined && !stops.some((stop) => stop.part === index && stop.row === section.from_row)) stops.push({ part: index, row: section.from_row, item: null, row_word: section.row_word });
+  }
+  stops.sort((a, b) => a.part - b.part || a.row - b.row);
+  const order = new Map(stops.flatMap((stop, i) => (stop.item ? [[stop.item.id, i] as const] : [])));
   const bandTasks = new Set(segments.filter((segment) => segment.close_check && segment.task_id).map((segment) => segment.task_id as string));
   const placed: { at: number; check: CraftCheck }[] = [];
   for (const check of plain) {
     if (check.is_done || (bandTasks.has(check.task_id) && isCountItemText(check.text))) continue;
-    const start = starts.get(check.id), index = start ? partIndex.get(start.part_id) : undefined;
-    if (start && index !== undefined) {
-      const found = rows.findIndex((item) => { const i = partIndex.get(item.craft_part_id as string) as number; return i > index || (i === index && (item.craft_row as number) >= start.row); });
-      const at = found < 0 ? rows.length : found, part = sortedParts[index];
-      const saved = rows[at]?.craft_part_id === start.part_id && rows[at]?.craft_row === start.row;
-      placed.push({ at: saved ? at : at - 0.5, check: { id: check.id, task_id: check.task_id, text: check.text, part_id: part.id, part_name: part.name,
-        row_word: part.row_word === "round" ? "round" : "row", row: start.row, other_part: false, sort_order: check.sort_order ?? 0,
-        after_part_id: null, after_row: null, after_last: false, ...(saved ? {} : { n: 1 }) } });
-      continue;
+    const start = places?.starts.get(check.id), startPart = start ? partIndex.get(start.part_id) : undefined;
+    let at = start && startPart !== undefined ? stops.findIndex((stop) => stop.part === startPart && stop.row === start.row) : -1;
+    let before: CraftItem | undefined, afterLast = false;
+    if (at < 0) {
+      const onTask = byTask.get(check.task_id);
+      if (!onTask?.length) continue;
+      before = onTask.filter((item) => byKey(item, check) < 0).at(-1);
+      if (before) {
+        let last = order.get(before.id) as number;
+        for (const floor of places?.floors.get(check.id) ?? []) {
+          const index = partIndex.get(floor.part_id);
+          stops.forEach((stop, i) => { if (stop.part === index && stop.row >= floor.from_row && stop.row <= floor.to_row && i > last) last = i; });
+        }
+        // FR4 (Astra 2): after the project's very last row there is no row to come before: it comes after that row.
+        afterLast = last + 1 >= stops.length;
+        at = afterLast ? last : last + 1;
+      } else {
+        const next = onTask.find((item) => byKey(item, check) > 0);
+        if (!next) continue;
+        at = order.get(next.id) as number;
+      }
     }
-    const onTask = byTask.get(check.task_id);
-    if (!onTask?.length) continue;
-    const before = onTask.filter((item) => byKey(item, check) < 0).at(-1);
-    const next = before ? rows[(order.get(before.id) as number) + 1] : onTask.find((item) => byKey(item, check) > 0);
-    // FR4 (Astra 2): after the project's very last row there is no row to come before: it comes after that row.
-    const anchor = next ?? before;
-    if (!anchor) continue;
-    const afterLast = !next;
-    const own = (before ?? anchor).craft_part_id as string;
-    const part = sortedParts[partIndex.get(anchor.craft_part_id as string) as number];
-    placed.push({ at: afterLast ? rows.length : order.get(anchor.id) as number, check: { id: check.id, task_id: check.task_id, text: check.text, part_id: part.id, part_name: part.name,
-      row_word: part.row_word === "round" ? "round" : "row", row: anchor.craft_row as number, other_part: own !== part.id, sort_order: check.sort_order ?? 0,
-      after_part_id: before?.craft_part_id ?? null, after_row: before?.craft_row ?? null, after_last: afterLast } });
+    const stop = stops[at], part = sortedParts[stop.part];
+    const own = (before ?? stop.item)?.craft_part_id ?? part.id;
+    const word = stop.item ? part.row_word : stop.row_word ?? part.row_word;
+    placed.push({ at: afterLast ? stops.length : at, check: { id: check.id, task_id: check.task_id, text: check.text, part_id: part.id, part_name: part.name,
+      row_word: word === "round" ? "round" : "row", row: stop.row, other_part: own !== part.id, sort_order: check.sort_order ?? 0,
+      after_part_id: start ? null : before?.craft_part_id ?? null, after_row: start ? null : before?.craft_row ?? null, after_last: afterLast,
+      ...(stop.item ? {} : { n: 1 }) } });
   }
   // FR4 (Astra 1): at one place, a step from the previous part's task first, then by the check's own sort order, id last.
   return placed.sort((a, b) => a.at - b.at || (a.check.other_part === b.check.other_part ? 0 : a.check.other_part ? -1 : 1)
@@ -308,12 +324,17 @@ export function placeChecks(parts: { id: string; name: string; row_word: string;
 /** 083: a row carries its section number (`n`), its section's name and its words without a second number. */
 type UpcomingRow = { id: string; row: number; text: string; n?: number; of?: number; section?: string; words?: string; word?: RowWord };
 export type UpcomingEntry = ({ kind: "row" } & UpcomingRow) | { kind: "check"; check: CraftCheck };
-export function upcomingWithChecks(rows: UpcomingRow[], checks: CraftCheck[], partId: string): UpcomingEntry[] {
+export function upcomingWithChecks(rows: UpcomingRow[], checks: CraftCheck[], partId: string, complete = false): UpcomingEntry[] {
   const out: UpcomingEntry[] = [];
+  let listed = -Infinity;
   for (const row of rows) {
-    for (const check of checks) if (check.part_id === partId && check.row === row.row && !check.after_last) out.push({ kind: "check", check });
+    // A step before a measured section with no round saved ("Turn the heel") comes before the next row listed after it.
+    for (const check of checks) if (check.part_id === partId && check.row <= row.row && check.row > listed && !check.after_last) out.push({ kind: "check", check });
     out.push({ kind: "row", ...row });
+    listed = row.row;
   }
+  // `complete`: the list holds every row the piece has left, so a step further on has no row to wait for.
+  if (complete) for (const check of checks) if (check.part_id === partId && check.row > listed && !check.after_last) out.push({ kind: "check", check });
   // FR4: a step after the part's (and project's) last row comes after its rows.
   for (const check of checks) if (check.part_id === partId && check.after_last) out.push({ kind: "check", check });
   for (const check of checks) if (check.part_id !== partId) out.push({ kind: "check", check });
@@ -443,23 +464,44 @@ export function buildCraftView(input: CraftInput) {
   const part_rows: Record<string, RowState[]> = Object.fromEntries(parts.filter((part) => part.id !== active_part?.id).map((part) => [part.id, rowStatesOf(part.id)]));
   const rowsOfPart = (partId: string) => (partId === active_part?.id ? row_states : part_rows[partId] ?? []);
   // 084 (rule 8b): an open measured section's measuring step is its Mark reached cue, never a step to tick by hand.
-  const measureSteps = openMeasureSteps(input.items, input.plain_items ?? [], input.segments as MeasuredSegment[]);
-  const measureStarts = stepsBeforeMeasured(input.items, input.plain_items ?? [], input.segments as MeasuredSegment[]);
-  const checks = placeChecks(parts, input.items, (input.plain_items ?? []).filter((item) => !measureSteps.has(item.id)), input.segments, measureStarts)
-    .map((check) => ({ ...check, n: numbersOf.get(check.part_id)?.get(check.row)?.n ?? check.n ?? check.row }));
+  const places = measuredPlaces(input.items, input.plain_items ?? [], input.segments as MeasuredSegment[], input.measure_checks ?? []);
+  // A measuring step still in the checklist (a section switched back to listed rounds) says the section's saved length.
+  const lengthOf = new Map((input.segments as MeasuredSegment[]).flatMap((segment) => {
+    const found = input.segments.find((entry) => entry.id === segment.id) as CraftSegment, was = input.measure_checks?.find((entry) => entry.segment_id === segment.id);
+    const itemId = places.own.get(segment.id) ?? was?.item_id;
+    return itemId && found.measure_amount ? [[itemId, { segment: found, was: was?.text ?? null }] as const] : [];
+  }));
+  const said = (itemId: string, text: string) => { const entry = lengthOf.get(itemId); return entry ? stepWithLength(text, entry.was, entry.segment) : text; };
+  const saidChange = (change: CraftCounterChange | null) => {
+    const segment = change?.check_text ? input.segments.find((entry) => `s:${entry.id}` === change.section_key) : undefined;
+    return change && segment ? { ...change, check_text: stepWithLength(change.check_text as string, input.measure_checks?.find((entry) => entry.segment_id === segment.id)?.text, segment) } : change;
+  };
+  const checks = placeChecks(parts, input.items, (input.plain_items ?? []).filter((item) => !places.hidden.has(item.id)), input.segments, places)
+    .map((check) => ({ ...check, text: said(check.id, check.text), n: numbersOf.get(check.part_id)?.get(check.row)?.n ?? check.n ?? check.row }));
   // FR4 (Fable 3): only a check at the current row is a card that Row done asks about; older ones passed unticked (Fix
   // count, "Count … anyway") are the quiet "N earlier steps not ticked" list; a step after the project's last row shows once
   // that row is ticked ("After the last round").
   const onScreen = (check: CraftCheck) => active_part !== null && check.part_id === active_part.id && !check.after_last;
   const due_checks = active_part && !active_part.finished ? checks.filter((check) => onScreen(check) && check.row === active_part.current_row) : [];
   const earlier_checks = active_part ? checks.filter((check) => onScreen(check) && check.row < active_part.current_row) : [];
-  const after_last_checks = checks.filter((check) => check.after_last && rowsOfPart(check.part_id).some((state) => state.row === check.row && state.done));
+  // "After the last round" is not yet while the measured section there is still being knitted, whatever rounds are counted
+  // in it. One reached with no round saved has no row to tick: its step after it is due once it is reached.
+  const measuredAt = (check: CraftCheck) => (input.segments as MeasuredSegment[]).find((segment) => segment.kind === "measured" && segment.part_id === check.part_id
+    && check.row >= segment.from_row && check.row <= segment.to_row);
+  const after_last_checks = checks.filter((check) => {
+    if (!check.after_last) return false;
+    const measured = measuredAt(check);
+    if (measured && !measured.reached_at) return false;
+    return rowsOfPart(check.part_id).some((state) => state.row === check.row && state.done) || measured?.from_row === check.row;
+  });
   // Checks coming up: on rows after the current one, and before the next part's first row once this part's last few rows are left.
-  const nextPart = active_part ? parts.slice(parts.findIndex((part) => part.id === active_part.id) + 1).find((part) => part.row_count > 0) : undefined;
+  const nextPart = active_part ? parts.slice(parts.findIndex((part) => part.id === active_part.id) + 1)
+    .find((part) => part.row_count > 0 || places.sections.some((section) => section.part_id === part.id)) : undefined;
   const rowsLeft = active_part ? row_states.filter((state) => !state.done && state.row <= active_part.total_rows).length : 0;
   const upcoming_checks = active_part && !active_part.finished ? checks.filter((check) => (onScreen(check) && check.row > active_part.current_row)
     || (check.after_last && check.part_id === active_part.id && rowsLeft <= 3)
-    || (nextPart !== undefined && rowsLeft <= 3 && check.part_id === nextPart.id && !check.after_last && check.row === Math.min(...rowsOfPart(nextPart.id).map((state) => state.row)))) : [];
+    || (nextPart !== undefined && rowsLeft <= 3 && check.part_id === nextPart.id && !check.after_last
+      && check.row === Math.min(...rowsOfPart(nextPart.id).map((state) => state.row), ...places.sections.filter((section) => section.part_id === nextPart.id).map((section) => section.from_row)))) : [];
   const work_types = [...new Set(input.items.filter((item) => item.craft_part_id && partIds.has(item.craft_part_id) && item.work_type).map((item) => item.work_type as string))].sort();
   const nowMs = Date.parse(input.server_now);
   const elapsed = timerRow ? timerElapsedAt(timerRow, nowMs) : 0;
@@ -583,7 +625,7 @@ export function buildCraftView(input: CraftInput) {
       const change = item.craft_part_id && item.craft_row !== null ? needleChangeIn(item.text) : null;
       return change ? [{ part_id: item.craft_part_id as string, row: item.craft_row as number, size: change.size }] : [];
     }),
-    ...placeChecks(parts, input.items, (input.plain_items ?? []).filter((item) => needleChangeIn(item.text)).map((item) => ({ ...item, is_done: false })), input.segments, measureStarts)
+    ...placeChecks(parts, input.items, (input.plain_items ?? []).filter((item) => needleChangeIn(item.text)).map((item) => ({ ...item, is_done: false })), input.segments, places)
       .filter((check) => !check.after_last).map((check) => ({ part_id: check.part_id, row: check.row, size: needleChangeIn(check.text)?.size ?? null })),
   ];
   // The matched section's own repeat length, so its count reads in repeats and rows.
@@ -634,7 +676,8 @@ export function buildCraftView(input: CraftInput) {
     // Fix round 2: the OTHER parts' numbers (the active part's are row_numbers), so a sheet naming another part's rows shows the
     // same numbers as that part's Now card. Empty for a one-part project: the reply carries its rows once.
     row_numbers_by_part: Object.fromEntries(parts.filter((part) => part.id !== active_part?.id).map((part) => [part.id, rowNumbersOf(numbersOf.get(part.id) ?? noNumbers)])) as Record<string, Record<number, RowNumber>>,
-    reach: active_part && input.reach && input.reach.part_id === active_part.id && input.reach.offered ? input.reach : null,
+    reach: active_part && input.reach && input.reach.part_id === active_part.id && input.reach.offered
+      ? { ...input.reach, ...(input.reach.check ? { check: { ...input.reach.check, text: said(input.reach.check.id, input.reach.check.text) } } : {}) } : null,
     // 084: the screen part's sections as the database reads them (line in the repeat, shaping, stitches, measurement), the
     // facts of the current one, and the place a counter tap sends (the server's own when it was read).
     structure: active_part && facts && facts.part_id === active_part.id ? facts : null,
@@ -645,9 +688,9 @@ export function buildCraftView(input: CraftInput) {
     /** 084: Switch back to listed rounds… is offered while any section of the project is open and was converted. */
     conversions_open: input.conversions_open ?? 0,
     counter_undo: {
-      reached: (input.counter_changes ?? []).find((change) => change.kind === "reached") ?? null,
+      reached: saidChange((input.counter_changes ?? []).find((change) => change.kind === "reached") ?? null),
       // 084: the newest Mark reached on a measured section, raise (Change total… adding rows) and Switch back, each undone on its own.
-      mark_reached: (input.counter_changes ?? []).find((change) => change.kind === "mark_reached") ?? null,
+      mark_reached: saidChange((input.counter_changes ?? []).find((change) => change.kind === "mark_reached") ?? null),
       raise: (input.counter_changes ?? []).find((change) => change.kind === "raise") ?? null,
       switch_back: (input.counter_changes ?? []).find((change) => change.kind === "switch_back") ?? null,
       // Per section: each label fix and each kept numbering is undone on its own, newest first.
