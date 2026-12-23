@@ -267,8 +267,8 @@ try {
     const lines = K.reachPreviewLines(plan, "Top decreases");
     assert.deepEqual(lines, [
       "15 rounds recorded. Remove rounds 16–21?",
-      "Hand: they were never knitted (1 plain, 5 marked est.). Their numbers stay free, so nothing after them moves.",
-      "Ticks ‘hand 3 in above the thumb gap’.",
+      "Hand: they were never knitted (1 plain, 5 estimated). Their numbers stay free, so nothing after them moves.",
+      "Marks ‘hand 3 in above the thumb gap’ done.",
       "Top decreases and every other section are unchanged.",
     ]);
     const other = snapshot(m, `NOT (i.id = ANY (ARRAY['${handRows(m).slice(15).join("','")}','${m.items.check}']::uuid[]))`), f = facts(m), m2 = rowsOf(m.m2);
@@ -323,7 +323,7 @@ try {
     const lines = K.reachPreviewLines(plan, "Top decreases");
     assert.equal(lines[0], "15 rounds recorded. Keep Round 16 in progress and remove rounds 17–21?");
     assert.equal(lines[1], "Round 16 is partly knitted, kept: it stays your place.");
-    assert.equal(lines[2], "Hand: they were never knitted (5 marked est.). Their numbers stay free, so nothing after them moves.");
+    assert.equal(lines[2], "Hand: they were never knitted (5 estimated). Their numbers stay free, so nothing after them moves.");
     const c = await reach(a, m, { action: "commit", part_id: m.m1, fingerprint: plan.fingerprint });
     assert.equal(c.status, 200, JSON.stringify(c.body).slice(0, 300));
     assert.equal(psql(`SELECT count(*) FROM task_checklist_items WHERE id='${m.items["m1:43"]}' AND NOT is_done;`), "1", "round 16 stays, unticked");
@@ -778,7 +778,7 @@ try {
     // The Mark reached preview, its numbers and its commit: one numbering again.
     const rp = (await reach(a, m, { action: "preview", part_id: m.m1 })).body.result;
     assert.deepEqual([rp.current.n, rp.current.of, rp.rows.map((r) => r.n), rp.section.ticked], [33, 38, [33, 34, 35, 36, 37, 38], 15]);
-    assert.deepEqual(K.reachPreviewLines(rp, "Top decreases").slice(0, 2), ["15 rounds recorded. Remove rounds 33–38?", "Hand: they were never knitted (1 plain, 5 marked est.). Their numbers stay free, so nothing after them moves."]);
+    assert.deepEqual(K.reachPreviewLines(rp, "Top decreases").slice(0, 2), ["15 rounds recorded. Remove rounds 33–38?", "Hand: they were never knitted (1 plain, 5 estimated). Their numbers stay free, so nothing after them moves."]);
     const rc = await reach(a, m, { action: "commit", part_id: m.m1, fingerprint: rp.fingerprint });
     assert.equal(rc.status, 200, JSON.stringify(rc.body).slice(0, 300));
     assert.equal(rc.body.view.active_part.row_label, "Top decreases · Round 1 of 6");

@@ -382,7 +382,7 @@ INSERT INTO craft_yarns (user_id, project_id, part_id, name) VALUES ('${a.id}','
     assert.deepEqual(preview.plan.parts.map((p) => [p.name, p.total_rows, p.numbering]), [["Mitten 1", 99, "straight"]]);
     assert.deepEqual(preview.old_parts.map((p) => p.name), ["Mitten 1 · Cuff", "Mitten 1 · Hand", "Mitten 1 · Top decreases", "Mitten 1 · Thumb"]);
     assert.deepEqual(preview.carry.lost.map((l) => l.kind).sort(), ["frog", "note"]);
-    assert.match(preview.carry_lines.join("\n"), /Moves with its rows: 1 sitting, 1 note, 1 rip-back, 1 instruction, 1 timer, 1 link and 1 yarn\./);
+    assert.match(preview.carry_lines.join("\n"), /Moves with its rows: 1 session, 1 note, 1 rip-back, 1 instruction, 1 timer, 1 link and 1 yarn\./);
     assert.deepEqual([body.parts, body.old_parts, body.carried, body.lost], [1, 4, { sitting: 1, note: 1, frog: 1, instruction: 1, timer: 1, link: 1, yarn: 1 }, { note: 1, frog: 1 }]);
     const part = psql(`SELECT id FROM craft_parts WHERE project_id='${m.projectId}';`);
     assert.ok(!Object.values(parts).includes(part), "a new part");
@@ -443,7 +443,7 @@ INSERT INTO task_checklist_items (user_id, task_id, text, sort_order) VALUES ('$
     const { preview, status, body } = await doReset(a, p.projectId);
     assert.equal(status, 200, JSON.stringify(body));
     assert.deepEqual(preview.old_parts.map((x) => [x.name, x.row_count]), [["Body", 0]]);
-    assert.match(preview.carry_lines[1], /^Can’t be matched to a row \(1 sitting\); each keeps its minutes and rows ticked, but no longer names a part on the craft screen: Nov 9 on Body, rows 1–10\.$/);
+    assert.match(preview.carry_lines[1], /^Can’t be matched to a row \(1 session\); each keeps its minutes and rows done, but no longer names a piece on the craft screen: Nov 9 on Body, rows 1–10\.$/);
     assert.deepEqual([body.parts, body.rows_linked, body.lost], [1, 385, { sitting: 1 }]);
     assert.equal(psql(`SELECT name || '|' || total_rows FROM craft_parts WHERE project_id='${p.projectId}';`), "Scarf|385");
     assert.equal(psql(`SELECT coalesce(part_id::text, 'none') FROM craft_sitting_details WHERE session_id='${s}'; SELECT minutes FROM work_sessions WHERE id='${s}';`), "none\n30", "the sitting stays, without a part");

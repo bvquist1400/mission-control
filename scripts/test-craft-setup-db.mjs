@@ -614,7 +614,7 @@ try {
     const stateBefore = craftState(m1.projectId);
     const refused = await remove(a, m1.projectId);
     assert.equal(refused.status, 409);
-    assert.deepEqual(await refused.json(), { error: "This project can’t be removed from the craft screen: it has links, notes and craft screen sittings that Set up can’t make again.", reason: "keeps" });
+    assert.deepEqual(await refused.json(), { error: "This project can’t be removed from the craft screen: it has links, notes and saved sessions that Set up can’t make again.", reason: "keeps" });
     assert.equal(craftState(m1.projectId), stateBefore);
     const kept = await (await detailRoute.GET(routeReq(a, "GET", `/api/craft/${m1.projectId}`), ctx(m1.projectId))).json();
     assert.deepEqual([kept.can_remove, kept.remove_blockers], [false, ["links", "notes", "sittings"]]);
@@ -622,7 +622,7 @@ try {
     // S2 carry-over a (073): a craft sitting detail on one of the parts still blocks Remove, which would clear its part.
     const beforeSitting = craftState(m1.projectId);
     const sittingKept = await remove(a, m1.projectId);
-    assert.deepEqual([sittingKept.status, (await sittingKept.json()).error], [409, "This project can’t be removed from the craft screen: it has craft screen sittings that Set up can’t make again."]);
+    assert.deepEqual([sittingKept.status, (await sittingKept.json()).error], [409, "This project can’t be removed from the craft screen: it has saved sessions that Set up can’t make again."]);
     assert.equal(craftState(m1.projectId), beforeSitting, "nothing changed");
     assert.equal(psql(`SELECT part_id FROM craft_sitting_details WHERE session_id='${s.data.session_id}';`), parts[0].id);
     psql(`DELETE FROM craft_sitting_details WHERE session_id='${s.data.session_id}';`);
@@ -680,7 +680,7 @@ try {
     psql(`UPDATE craft_segments SET close_check=true WHERE part_id IN (SELECT id FROM craft_parts WHERE project_id='${pid}'); UPDATE craft_projects SET gear='5 mm hook' WHERE project_id='${pid}'; ${blockers.links[0]};`);
     let before = craftState(pid), res = await remove(a, pid);
     assert.equal(res.status, 409);
-    assert.deepEqual(await res.json(), { error: "This project can’t be removed from the craft screen: it has links, gear notes and band checks that Set up can’t make again.", reason: "keeps" });
+    assert.deepEqual(await res.json(), { error: "This project can’t be removed from the craft screen: it has links, gear notes and count checks that Set up can’t make again.", reason: "keeps" });
     assert.equal(craftState(pid), before);
     psql(`UPDATE craft_segments SET close_check=false WHERE part_id IN (SELECT id FROM craft_parts WHERE project_id='${pid}'); UPDATE craft_projects SET gear=NULL WHERE project_id='${pid}';`);
     psql(`UPDATE craft_parts SET quarters=true, ridges=true, quarter=1, quarter_row=15 WHERE id='${part0}'; ${blockers.instructions[0]};`);

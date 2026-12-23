@@ -399,7 +399,7 @@ try {
     set(minutes() + 5);
     assert.match(cutLine(await getView(m.projectId)), /added back Adjust time Delete$/);
     const undo = await post(m.projectId, "add-back", { action: "undo", change_id: added.result.change_id });
-    assert.deepEqual([undo.status, undo.body.reason, undo.body.error], [409, "changed_since", "That sitting was changed since, so this can't be undone. Nothing was changed."]);
+    assert.deepEqual([undo.status, undo.body.reason, undo.body.error], [409, "changed_since", "That session was changed since, so this can't be undone. Nothing was changed."]);
   });
 
   await test("S2C db 3 the row gauge typed in Yarn & tools comes back on the view, and the Pattern tab's 'so far' line comes and goes with it", async () => {

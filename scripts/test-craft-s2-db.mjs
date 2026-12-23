@@ -891,7 +891,7 @@ try {
     const res = await detailRoute.DELETE(req(a, "DELETE", `/api/craft/${s.projectId}`), ctx(s.projectId));
     const body = await res.json();
     assert.deepEqual([res.status, body.reason], [409, "keeps"]);
-    assert.match(body.error, /craft screen sittings/);
+    assert.match(body.error, /saved sessions/);
     assert.equal(psql(`SELECT part_id FROM craft_sitting_details WHERE session_id='${sit.body.result.session_id}';`), s.parts[0]);
     assert.equal(psql(`SELECT count(*) FROM craft_projects WHERE project_id='${s.projectId}';`), "1");
   });

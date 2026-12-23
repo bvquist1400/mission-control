@@ -182,7 +182,7 @@ try {
     const before = itemsHash(m);
     const r = await post(totalRoute, a, m.projectId, "total", { part_id: m.cuff, total: 27, expected_total: 24, text: "knit (US 7)", work_type: "stockinette" });
     assert.deepEqual([r.status, r.body.reason, r.body.result.steps, r.body.result.after_row], [409, "where", [CHECK], 24]);
-    assert.equal(r.body.error, `Not saved: the step “${CHECK}” comes after round 24. Say whether the new rounds go before or after the step.`);
+    assert.equal(r.body.error, `Not saved: the step “${CHECK.replace("Check: cuff", "Cuff")}” comes after round 24. Say whether the new rounds go before or after the step.`);
     const s2 = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: m.cuff, p_total: 27, p_expected_total: 24 });
     assert.deepEqual([s2.error, s2.data?.status, s2.data?.reason], [null, "refused", "where"]);
     const six = await a.client.rpc("craft_set_total", { p_user_id: a.id, p_part_id: m.cuff, p_total: 27, p_expected_total: 24, p_text: "knit (US 7)", p_work_type: "stockinette" });

@@ -175,7 +175,7 @@ await test("S1B 3 Convert through the route: the preview names exactly the stret
   const sheet = renderToStaticMarkup(createElement(Sheets.ConvertSheet, { send: async () => ({ ok: true }), onClose: () => {}, onConverted: () => {}, initialPlan: plan }));
   assert.match(sheet, /Convert Hand/);
   assert.match(text(sheet), /15 rounds knitted become 15 repeats completed/);
-  assert.match(text(sheet), /No longer listed: Rnd 16, Rnd 17 /);
+  assert.match(text(sheet), /No longer listed: Rnd 16, Rnd 17, /);
 });
 
 await test("S1B 4 Mark reached through the route keeps the count, ticks the step and moves on; its Undo (toast or menu) opens the section again with nothing else changed", async () => {
