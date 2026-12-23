@@ -26,13 +26,13 @@ export async function getCraftPace(client: SupabaseClient<Database>, userId: str
   const projects: CraftPaceEntry[] = [];
   for (const craft of crafts) {
     try {
-      const [{ project, input, openSections }, parts] = await Promise.all([
+      const [{ project, input, openSections }, pieces] = await Promise.all([
         loadProjectPaceInput(client as unknown as SupabaseClient, userId, craft.project_id, today),
         pagedSelect<EstimatePart>((from, to) => client.from("craft_parts").select("id, name, sort_order, row_word, total_rows, stitch_count")
           .eq("user_id", userId).eq("project_id", craft.project_id).order("id").range(from, to)),
       ]);
       const rows: EstimateRow[] = [];
-      for (const ids of chunks(parts.map((part) => part.id))) {
+      for (const ids of chunks(pieces.map((part) => part.id))) {
         const items = await pagedSelect<{ id: string; craft_part_id: string | null; craft_row: number | null; is_done: boolean; completed_at: string | null }>((from, to) => client
           .from("task_checklist_items").select("id, craft_part_id, craft_row, is_done, completed_at").eq("user_id", userId).in("craft_part_id", ids).order("id").range(from, to));
         for (const item of items) {
@@ -44,6 +44,7 @@ export async function getCraftPace(client: SupabaseClient<Database>, userId: str
         if (!item.id.startsWith(OPEN_ROW_ID_PREFIX) || !item.craft_part_id || typeof item.craft_row !== "number") continue;
         rows.push({ item_id: item.id, part_id: item.craft_part_id, row: item.craft_row, is_done: false, completed_at: null });
       }
+      const parts = await withSectionWords(client, userId, pieces, rows);
       // Slice 2 (Pace P3): open sections come from openSectionsOf (left ≥ 1), not from the "open:" rows, which a section
       // whose rows left are all saved but unticked doesn't have ("8 estimated, knit 8, Undo the 8th" is still "At least").
       const openRows = new Map(openSections.map((open) => [open.segment_id, open.left]));
@@ -65,6 +66,25 @@ export async function getCraftPace(client: SupabaseClient<Database>, userId: str
   }
   const shared = buildSharedTime(projects.map((entry) => ({ ...entry, stage: stages.get(entry.project_id) ?? null })), today);
   return { today, projects, shared };
+}
+
+/**
+ * Rule 4: rows or rounds follow the section, so each piece is worded by the section its next row is in (a sock is worked
+ * in rounds, its heel flap in rows).
+ */
+async function withSectionWords(client: SupabaseClient<Database>, userId: string, parts: EstimatePart[], rows: EstimateRow[]): Promise<EstimatePart[]> {
+  const segments: { part_id: string; from_row: number; to_row: number; row_word: string | null }[] = [];
+  for (const ids of chunks(parts.map((part) => part.id))) {
+    segments.push(...await pagedSelect<(typeof segments)[number]>((from, to) => client.from("craft_segments")
+      .select("part_id, from_row, to_row, row_word").eq("user_id", userId).in("part_id", ids).order("id").range(from, to)));
+  }
+  return parts.map((part) => {
+    const own = rows.filter((row) => row.part_id === part.id);
+    const unticked = own.filter((row) => !row.is_done).map((row) => row.row);
+    const next = unticked.length ? Math.min(...unticked) : own.reduce((last, row) => Math.max(last, row.row), 0) + 1;
+    const at = (row: number) => segments.find((segment) => segment.part_id === part.id && segment.from_row <= row && segment.to_row >= row);
+    return { ...part, row_word: (at(next) ?? at(next - 1))?.row_word ?? part.row_word };
+  });
 }
 
 /**
