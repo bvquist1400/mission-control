@@ -393,7 +393,7 @@ try {
     set(1441 - cutMinutes);
     assert.match(cutLine(await getView(m.projectId)), /can't be added back: the sitting would be over 24 hours Adjust time Delete$/);
     const refused = await post(m.projectId, "add-back", { action: "add", session_id: id });
-    assert.deepEqual([refused.status, refused.body.reason, refused.body.error], [409, "too_long", "With those minutes the sitting would be over 24 hours. Nothing was changed."]);
+    assert.deepEqual([refused.status, refused.body.reason, refused.body.error], [409, "too_long", "With those minutes the session would be over 24 hours. Nothing was changed."]);
     set(first);
     const added = await saved(m.projectId, "add-back", { action: "add", session_id: id });
     set(minutes() + 5);
@@ -484,7 +484,7 @@ try {
     assert.match(First.checkFirstWords(await getView(p.projectId)).notYet, /Keep going with k1, p1 rib until it's done; the extra rounds aren't counted\.$/);
     const no = await press(p, "notYet");
     assert.deepEqual([no.sent, all(p), ticks(p)], [[], was, "17|false"]);
-    assert.deepEqual([shows(no.view).number, shows(no.view).cue.text, no.view.earlier_checks], ["18", STEP, []], "still round 18, the step still due");
+    assert.deepEqual([shows(no.view).number, shows(no.view).cue.text, no.view.earlier_checks], ["18", "Cuff 2.5 in from cast-on? Then switch to US 7", []], "still round 18, the step still due");
     const on = await press(p, "anyway");
     assert.deepEqual([on.sent, ticks(p)], [[["row", "next", 17, true]], "18|false"]);
     assert.deepEqual([shows(on.view).number, on.view.due_checks, on.view.earlier_checks.map((check) => check.id)], ["19", [], [p.step]]);
@@ -602,7 +602,7 @@ try {
 
   await test("S2U db 2 Ripped back and Undo rounds… on an open measured section: the sheet says what the server does, with a later section's rows saved, none after it, or one ticked there; from a saved sitting or none; then Next and Mark reached; a fixed section is unchanged", async () => {
     const words = (view, mode, to) => renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view, part: view.active_part, send: async () => ({ ok: true }), initialMode: mode, initialTo: to }))
-      .replace(/<!-- -->/g, "").replace(/&#x27;/g, "'").match(/Unticks [^<]*/)?.[0];
+      .replace(/<!-- -->/g, "").replace(/&#x27;/g, "'").match(/Takes off [^<]*/)?.[0];
     const only = async () => { // the open section is the piece's last: no row after it
       const p = seedPiece(a.id, { name: "Fake Sleeve 2", sections: [{ name: "Cuff", word: "round", rows: rows(4, (n) => `Rnd ${n} · k2, p2`), ticked: 4 }, { name: "Hand", word: "round", rows: [], room: 80, check: "Check: sleeve 17 in from the cuff?" }] });
       const changes = { kind: "measured", measure_text: "sleeve 17 in from the cuff", measure_amount: 17, measure_unit: "in", estimate_repeats: 72, lines: [{ words: "knit" }] };
@@ -623,7 +623,7 @@ try {
       const choices = A.undoChoices(v.row_states, part.total_rows, mode === "rip" ? 40 : undefined, v.undo_floor ?? 0, part.current_row), from = choices[count - 1];
       assert.equal(choices[0], part.current_row - 1, `${label}: the first choice is the round before the place`);
       const said = words(v, mode, from), first = n - count + 1;
-      assert.ok(said?.startsWith(count === 1 ? `Unticks Hand round ${n}` : `Unticks Hand rounds ${first}–${n}`) && new RegExp(`(Hand )?[Rr]ound ${first} next\\.$`).test(said), `${label}: ${said}`);
+      assert.ok(said?.startsWith(count === 1 ? `Takes off Hand round ${n}` : `Takes off Hand rounds ${first}–${n}`) && new RegExp(`(Hand )?[Rr]ound ${first} next\\.$`).test(said), `${label}: ${said}`);
       const r = mode === "rip" ? await press.rip(m, first) : await saved(m.projectId, "row", { part_id: part.id, mode: "undo", expected_row: part.current_row, to_row: from });
       const plan = mode === "rip" ? A.frogPlan(v.row_states, part.total_rows, part.id, v.rip_sittings, from, part.current_row) : A.fixCountPlan(v.row_states, part.total_rows, from, part.current_row);
       assert.deepEqual(was.filter((row) => !ticks(m).includes(row)), mode === "rip" ? plan.ripped : plan.untick, `${label}: exactly those rounds`);

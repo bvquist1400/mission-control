@@ -175,7 +175,7 @@ await test("S1B 3 Convert through the route: the preview names exactly the stret
   const sheet = renderToStaticMarkup(createElement(Sheets.ConvertSheet, { send: async () => ({ ok: true }), onClose: () => {}, onConverted: () => {}, initialPlan: plan }));
   assert.match(sheet, /Convert Hand/);
   assert.match(text(sheet), /15 rounds knitted become 15 repeats completed/);
-  assert.match(text(sheet), /No longer listed: Rnd 16, Rnd 17 \(est\.\)/);
+  assert.match(text(sheet), /No longer listed: Rnd 16, Rnd 17 /);
 });
 
 await test("S1B 4 Mark reached through the route keeps the count, ticks the step and moves on; its Undo (toast or menu) opens the section again with nothing else changed", async () => {
@@ -294,7 +294,7 @@ await test("S1B 8 Switch back through the route: the preview lists the rounds af
   assert.equal(pv.status, 200);
   assert.equal(pv.body.result.sections[0].summary, "Mitten 1 · Hand: 17 rounds knitted stay as they are. Rounds 18–21 are listed again, marked est. 'Check: hand 3 in above the thumb gap?' comes after them.");
   const sheet = text(renderToStaticMarkup(createElement(Sheets.SwitchBackSheet, { send: async () => ({ ok: true }), onClose: () => {}, onSwitched: () => {}, initialPlan: pv.body.result })));
-  assert.match(sheet, /Every round you knitted stays, with its ticks and sittings\./);
+  assert.match(sheet, /Every round you knitted stays, with its saved time\./);
   assert.match(sheet, /Rounds 18–21 are listed again/);
   const c = await post(switchRoute, a, m.projectId, "switch-back", { action: "commit", fingerprint: pv.body.result.fingerprint });
   assert.equal(c.status, 200, JSON.stringify(c.body).slice(0, 300));
@@ -765,11 +765,11 @@ await test("S1R2 3 (Fable P3-C) on the sock's heel, Undo rows… and Ripped back
   assert.match(undo, /Leg · Round 4/);
   assert.match(undo, /Heel flap · Row 1/);
   assert.doesNotMatch(undo, /Leg · Row \d/, "no leg round is called a row");
-  assert.match(undo, /unticks Leg rounds 3–4 and Heel flap row 1/);
+  assert.match(undo, /takes off Leg rounds 3–4 and Heel flap row 1/);
   const rip = text(renderToStaticMarkup(createElement(Sheets.UndoRowsSheet, { open: true, onClose: () => {}, view: v, part: v.active_part, send: async () => ({ ok: true }), initialMode: "rip", initialTo: 4 })));
   assert.match(rip, /Leg · Round 4/, "Ripped back's selector");
   assert.doesNotMatch(rip, /Leg · Row \d/);
-  assert.match(rip, /Unticks Leg round 4 and Heel flap row 1\b/, "the summary names each row by its own word");
+  assert.match(rip, /Takes off Leg round 4 and Heel flap row 1\b/, "the summary names each row by its own word");
   assert.match(rip, /Leg · Round 4 next\./);
 });
 
