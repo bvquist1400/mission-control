@@ -5,20 +5,23 @@ import { Button, buttonClasses } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { CRAFT_NAME_MAX, CRAFT_SETUP_CHANGED, type CraftKind, type CraftSetupPlan, type PlannedPart } from "@/lib/craft/setup";
 import { RESET_KEEPS, resetGoes, type CraftResetPreview } from "@/lib/craft/reset";
+import { CraftSetupOffer, convertCall, offeredSections } from "@/components/craft/CraftSetupOffer";
+import type { ConvertPlan } from "@/components/craft/CraftSheets";
 import "./craft.css";
+import "./craft-setup.css";
 
 const KINDS: { value: CraftKind; label: string }[] = [{ value: "knit", label: "Knitting" }, { value: "crochet", label: "Crochet" }, { value: "other", label: "Other" }];
 const plural = (part: Pick<PlannedPart, "row_word">, n: number) => `${n} ${part.row_word}${n === 1 ? "" : "s"}`;
-export const nameProblem = (name: string) => !name.trim() ? "Each part needs a name." : Array.from(name.trim()).length > CRAFT_NAME_MAX ? `Names can be at most ${CRAFT_NAME_MAX} characters.` : null;
+export const nameProblem = (name: string) => !name.trim() ? "Each piece needs a name." : Array.from(name.trim()).length > CRAFT_NAME_MAX ? `Names can be at most ${CRAFT_NAME_MAX} characters.` : null;
 
 /** The facts line under a part name: "Rounds · 31 · now round 15 · 36 stitches · 14 of 31 ticked". */
 export function partFacts(part: PlannedPart) {
   return [
     part.row_word === "round" ? "Rounds" : "Rows",
     `${part.total_rows} in all`,
-    part.current_row === null ? "all ticked" : `now ${part.row_word} ${part.current_row}`,
+    part.current_row === null ? "all done" : `now ${part.row_word} ${part.current_row}`,
     part.stitch_count === null ? "stitches change" : `${part.stitch_count} stitches`,
-    `${part.done_count} of ${plural(part, part.row_count)} ticked`,
+    `${part.done_count} of ${plural(part, part.row_count)} done`,
   ].join(" · ");
 }
 
@@ -32,7 +35,7 @@ export function stitchFacts(part: PlannedPart): string {
 }
 /** S4 (C): said once per part whose labels restart ("Row 1 (rep 2)"), so the numbers on the screen aren't a surprise. */
 export const straightNote = (part: PlannedPart) =>
-  `The ${part.row_word} numbers start again inside this part, so the screen counts its ${part.row_word}s straight through, 1 to ${fmt(part.total_rows)}. Each ${part.row_word} keeps its pattern text.`;
+  `The ${part.row_word} numbers start again inside this piece, so the screen counts its ${part.row_word}s straight through, 1 to ${fmt(part.total_rows)}. Each ${part.row_word} keeps its pattern text.`;
 
 export type CreateResult = { ok: true } | { ok: false; changed: boolean; message: string };
 /** POST the Create body; plain words back for any refusal. */
@@ -64,6 +67,8 @@ export function CraftSetupScreen({ projectId, plan, fingerprint, reset }: { proj
   const [confirming, setConfirming] = useState(false);
   const [craft, setCraft] = useState<CraftKind>(plan.default_craft);
   const [state, setState] = useState<{ busy: boolean; error: string | null; changed: boolean }>({ busy: false, error: null, changed: false });
+  // Part 3: after Create, a section that goes until it measures is offered as a repeat to count.
+  const [offer, setOffer] = useState<ConvertPlan | null>(null);
   const problems = names.map(nameProblem);
   const blocked = problems.some(Boolean);
   const swatches = plan.plain_items.filter((item) => item.swatch).length;
@@ -73,11 +78,19 @@ export function CraftSetupScreen({ projectId, plan, fingerprint, reset }: { proj
     setState({ busy: true, error: null, changed: false });
     const trimmed = names.map((name) => name.trim());
     const result = reset ? await sendReset(projectId, { fingerprint, names: trimmed }) : await sendCreate(projectId, { fingerprint, craft, names: trimmed });
-    if (result.ok) { window.location.assign(`/craft/${projectId}`); return; }
+    if (result.ok) {
+      // The offer is extra: with no answer, or nothing to offer, the counter opens as it is.
+      const preview = reset ? null : await convertCall(projectId, { action: "preview" });
+      if (preview?.ok && offeredSections(preview.result).length) { setOffer(preview.result); return; }
+      window.location.assign(`/craft/${projectId}`);
+      return;
+    }
     setConfirming(false);
     setState({ busy: false, error: result.message, changed: result.changed });
   }
   const skipped = plan.parts.flatMap((part) => part.stitches.skipped);
+
+  if (offer) return <CraftSetupOffer projectId={projectId} projectName={plan.project.name} plan={offer} onDone={() => window.location.assign(`/craft/${projectId}`)} />;
 
   return (
     <main className="craft-screen craft-setup">
@@ -105,20 +118,20 @@ export function CraftSetupScreen({ projectId, plan, fingerprint, reset }: { proj
             <ul className="craft-setup-near">{reset.old_parts.map((part) => (
               <li key={part.id}><span>{part.name}</span><small>{part.row_count === 0 ? `empty (its ${part.row_word}s were deleted)` : `${part.row_count} ${part.row_word}${part.row_count === 1 ? "" : "s"}`}</small></li>
             ))}</ul>
-            <h3>What moves to the new parts</h3>
+            <h3>What moves to the new pieces</h3>
             <ul className="craft-setup-carry">{reset.carry_lines.map((line) => <li key={line}>{line}</li>)}</ul>
             <p className="craft-setup-hint">{RESET_KEEPS}</p>
           </section>
         )}
         {plan.parts.length > 0 && (
           <section className="craft-setup-section" aria-labelledby="craft-setup-parts">
-            <h2 id="craft-setup-parts">Parts <span className="craft-setup-count">{plan.parts.length}</span></h2>
-            <p className="craft-setup-hint">Each part keeps its own count. Rename a part here if you like.</p>
+            <h2 id="craft-setup-parts">Pieces <span className="craft-setup-count">{plan.parts.length}</span></h2>
+            <p className="craft-setup-hint">Each piece keeps its own count. Rename a piece here if you like.</p>
             <ol className="craft-setup-parts">
               {plan.parts.map((part, index) => (
                 <li key={part.segments[0]?.task_id ?? index} data-active={index === plan.active_part_index ? "true" : undefined}>
                   <label className="craft-setup-name">
-                    <span>Part {index + 1} name</span>
+                    <span>Piece {index + 1} name</span>
                     <input value={names[index]} maxLength={CRAFT_NAME_MAX + 20} disabled={!plan.ok}
                       aria-invalid={problems[index] ? true : undefined} aria-describedby={problems[index] ? `craft-setup-name-${index}` : undefined}
                       onChange={(event) => { const next = [...names]; next[index] = event.target.value; setNames(next); }} />
@@ -128,7 +141,7 @@ export function CraftSetupScreen({ projectId, plan, fingerprint, reset }: { proj
                   <p className="craft-setup-facts">{stitchFacts(part)}</p>
                   {part.numbering === "straight" && <p className="craft-setup-gap">{straightNote(part)}</p>}
                   {part.stitches.skipped.map((skip) => <p key={skip.task_id} className="craft-setup-gap">Stitch counts not filled on “{skip.task_title}”: {skip.reason}</p>)}
-                  {index === plan.active_part_index && <p className="craft-setup-active">The craft screen opens on this part</p>}
+                  {index === plan.active_part_index && <p className="craft-setup-active">The craft screen opens on this piece</p>}
                   {part.gap_notes.map((note) => <p key={note} className="craft-setup-gap">{note}</p>)}
                   <ol className="craft-setup-segs" aria-label={`Tasks in ${names[index] || part.name}`}>
                     {part.segments.map((segment) => (
@@ -164,7 +177,7 @@ export function CraftSetupScreen({ projectId, plan, fingerprint, reset }: { proj
         {plan.ok && (
           <section className="craft-setup-section" aria-labelledby="craft-setup-create">
             <h2 id="craft-setup-create">{reset ? "Reset" : "Create"}</h2>
-            {skipped.length > 0 && <p className="craft-setup-hint">{skipped.length === 1 ? "One task keeps" : `${skipped.length} tasks keep`} its rows without stitch counts (listed under its part); the rest get theirs.</p>}
+            {skipped.length > 0 && <p className="craft-setup-hint">{skipped.length === 1 ? "One task keeps its" : `${skipped.length} tasks keep their`} rows without stitch counts (listed under its piece); the rest get theirs.</p>}
             {!reset && <fieldset className="craft-setup-kind">
               <legend>Craft</legend>
               {KINDS.map((kind) => (
@@ -179,16 +192,16 @@ export function CraftSetupScreen({ projectId, plan, fingerprint, reset }: { proj
             )}
             {reset ? (
               <Button variant="danger" size="md" onClick={() => setConfirming(true)} disabled={blocked || state.busy || state.changed}>
-                {`Reset to ${plan.parts.length} part${plan.parts.length === 1 ? "" : "s"}…`}
+                {`Reset to ${plan.parts.length} piece${plan.parts.length === 1 ? "" : "s"}…`}
               </Button>
             ) : (
               <Button variant="primary" size="md" onClick={create} disabled={blocked || state.busy || state.changed} aria-busy={state.busy || undefined}>
-                {state.busy ? "Creating…" : `Create ${plan.parts.length} part${plan.parts.length === 1 ? "" : "s"} on the craft screen`}
+                {state.busy ? "Creating…" : `Create ${plan.parts.length} piece${plan.parts.length === 1 ? "" : "s"} on the craft screen`}
               </Button>
             )}
             <p className="craft-setup-hint">{reset
-              ? "Ticks stay on the rows. Empty stitch counts are filled as shown; counts already there are never changed."
-              : "Ticks and sittings are not changed; empty stitch counts are filled as shown. You can remove it from the craft screen later."}</p>
+              ? "What you’ve done stays on the rows. Empty stitch counts are filled as shown; counts already there are never changed."
+              : "Nothing you’ve done or timed changes; empty stitch counts are filled as shown. You can remove it from the craft screen later."}</p>
           </section>
         )}
         {reset && plan.ok && (

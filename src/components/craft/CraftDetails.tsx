@@ -4,7 +4,7 @@
  * textile band, then the piece's sections, the current one open), Notes, and Yarn & tools (CraftYarnTools). All three stay
  * mounted, so a tab, an open section and the phone's × lose nothing.
  */
-import type { Ref } from "react";
+import type { ReactNode, Ref } from "react";
 import { Icon, type IconName } from "@/components/craft/CraftChrome";
 import { hiddenPartsText } from "@/components/craft/CraftScreenMenu";
 import { EarlierSteps } from "@/components/craft/CraftSheets";
@@ -43,12 +43,15 @@ export const tabButtonId = (tab: DetailsTab) => `ck-tab-${tab}`;
 
 export interface DetailsProps extends Omit<YarnToolsProps, "view" | "on"> {
   view: CraftView & { ravelry?: RavelryState | null }; busy: string | null; hidden: boolean; tab: DetailsTab;
-  on: YarnToolsProps["on"] & { close: () => void; tab: (tab: DetailsTab) => void; checks: (label: string, ids: string[]) => void; addNote: () => void; deleteNote: (id: string) => void };
+  on: YarnToolsProps["on"] & { close: () => void; tab: (tab: DetailsTab) => void; checks: (label: string, ids: string[]) => void; addNote: () => void; deleteNote: (id: string) => void; editSection?: (segmentId: string) => void };
   closeRef?: Ref<HTMLButtonElement>; paneRef?: Ref<HTMLElement>;
+  /** Edit section, over the pane while it's open (the tabs wait behind it). */
+  editing?: ReactNode;
 }
-export function CraftDetails({ view, busy, hidden, tab, on, closeRef, paneRef, ...tools }: DetailsProps) {
+export function CraftDetails({ view, busy, hidden, tab, on, closeRef, paneRef, editing, ...tools }: DetailsProps) {
   return (
-    <aside className="ck-pane ck-right" aria-label="Pattern and notes" data-hidden={hidden ? "" : undefined} ref={paneRef}>
+    <aside className="ck-pane ck-right" aria-label="Pattern and notes" data-hidden={hidden ? "" : undefined} data-editing={editing ? "" : undefined} ref={paneRef}>
+      {editing}
       <nav className="ck-tabs" aria-label="Pattern, notes and yarn">
         {TABS.map((entry) => <button key={entry.id} type="button" id={tabButtonId(entry.id)} aria-pressed={tab === entry.id} onClick={() => on.tab(entry.id)}><Icon name={entry.icon} />{entry.label}</button>)}
         <button type="button" className="ck-ico" onClick={on.close} aria-label="Back to counter" ref={closeRef}><Icon name="close" /></button>
@@ -80,7 +83,10 @@ function PatternTab({ view, busy, on, ravelry, link }: Pick<DetailsProps, "view"
               {section.state === "now" && <span className="ck-tag">Now</span>}<span className="ck-arrow"><Icon name="down" /></span>
             </summary>
             <div className="ck-sec-in">{section.text.map((line, i) => <p key={i}>{line}</p>)}{section.small.map((line, i) => <small key={i}>{line}</small>)}
-              {section.state === "now" && <NextRows view={view} section={section} />}</div>
+              {section.state === "now" && <NextRows view={view} section={section} />}
+              {on.editSection && view.segments.some((segment) => segment.id === section.key) && (
+                <button type="button" className="ck-outline ck-edit-sec" onClick={() => on.editSection!(section.key)}><Icon name="pen" />Edit section<span className="ck-sr">: {section.name}</span></button>
+              )}</div>
           </details>
         ))}</div> : view.parts.length ? <><p>All pieces finished.</p><ul className="ck-secs">{view.parts.map((entry) => <li key={entry.id} className="ck-sec ck-sec-flat"><span className="ck-status" data-state="done"><Icon name="check" /></span>{entry.name}</li>)}</ul></>
           : <p>This project has no pieces yet.</p>}

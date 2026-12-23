@@ -235,7 +235,7 @@ export function planCraftSetup(snapshot: SetupSnapshot, options: { reset?: boole
   const linked = options.reset ? [] : snapshot.items.filter((item) => item.craft_part_id !== null);
   if (linked.length) {
     const first = linked[0], task = snapshot.tasks.find((t) => t.id === first.task_id);
-    stop(`${linked.length === 1 ? "One checklist item is" : `${fmt(linked.length)} checklist items are`} already linked to a craft part (for example ${quote(first.text)} on ${quote(task?.title ?? "a task")}).`);
+    stop(`${linked.length === 1 ? "One checklist item is" : `${fmt(linked.length)} checklist items are`} already on a craft screen piece (for example ${quote(first.text)} on ${quote(task?.title ?? "a task")}).`);
   }
 
   // Section groups in the project page's order (orderSetupTasks already sorted them); unsectioned last.
@@ -308,7 +308,7 @@ export function planCraftSetup(snapshot: SetupSnapshot, options: { reset?: boole
   const unitOf = new Map(snapshot.items.map((item) => [item.id, canonicalUnitText(item.unit_count)]));
   const finished = parts.map(({ tasks: _tasks, ...part }) => {
     void _tasks;
-    if (part.total_rows > CRAFT_SETUP_MAX_ROWS) stop(`${quote(part.name)} goes up to ${part.row_word} ${fmt(part.total_rows)}; one part can hold at most ${fmt(CRAFT_SETUP_MAX_ROWS)}.`);
+    if (part.total_rows > CRAFT_SETUP_MAX_ROWS) stop(`${quote(part.name)} goes up to ${part.row_word} ${fmt(part.total_rows)}; one piece can hold at most ${fmt(CRAFT_SETUP_MAX_ROWS)}.`);
     part.done_count = part.rows.filter((row) => row.is_done).length;
     part.current_row = part.rows.find((row) => !row.is_done)?.row ?? null;
     // The stitch count reads the rows as Create leaves them: counts already there, else the stitch-count step's.
@@ -448,14 +448,14 @@ export function parseCreateBody(body: unknown, partCount: number): { ok: true; v
   if (unknownKey) return { ok: false, error: `Unknown field: ${unknownKey}` };
   if (typeof record.fingerprint !== "string" || !/^[0-9a-f]{64}$/.test(record.fingerprint)) return { ok: false, error: "fingerprint is required" };
   if (record.craft !== "knit" && record.craft !== "crochet" && record.craft !== "other") return { ok: false, error: "craft must be knit, crochet or other" };
-  if (!Array.isArray(record.names) || record.names.length !== partCount) return { ok: false, error: "names must list one name per part" };
+  if (!Array.isArray(record.names) || record.names.length !== partCount) return { ok: false, error: "names must list one name per piece" };
   const names: string[] = [];
   for (const raw of record.names) {
-    if (typeof raw !== "string") return { ok: false, error: "Each part name must be text" };
-    if (/[\u0000-\u001f\u007f]/.test(raw)) return { ok: false, error: "Part names cannot contain control characters" };
+    if (typeof raw !== "string") return { ok: false, error: "Each piece name must be text" };
+    if (/[\u0000-\u001f\u007f]/.test(raw)) return { ok: false, error: "Piece names cannot contain control characters" };
     const name = raw.trim();
-    if (!name) return { ok: false, error: "Each part needs a name" };
-    if (Array.from(name).length > CRAFT_NAME_MAX) return { ok: false, error: `Part names can be at most ${CRAFT_NAME_MAX} characters` };
+    if (!name) return { ok: false, error: "Each piece needs a name" };
+    if (Array.from(name).length > CRAFT_NAME_MAX) return { ok: false, error: `Piece names can be at most ${CRAFT_NAME_MAX} characters` };
     names.push(name);
   }
   return { ok: true, value: { fingerprint: record.fingerprint, craft: record.craft, names } };

@@ -5,6 +5,7 @@ import { CraftScreenMenu, type CraftMenuAction } from "@/components/craft/CraftS
 import { CraftDialog, CraftHeader, LastChangeDialog, MatchDialog, ProjectsDialog, type CraftMode } from "@/components/craft/CraftChrome";
 import { CraftCounter, type Notice } from "@/components/craft/CraftCounter";
 import { CraftDetails, tabButtonId, type DetailsTab } from "@/components/craft/CraftDetails";
+import { EditSection, type SavedSection } from "@/components/craft/CraftEdit";
 import {
   AddRowsSheet, BandCloseSheet, ChangeTotalSheet, CheckFirstSheet, ConvertSheet, CounterUndoSheet, FixCountSheet, LogSittingSheet, MarkReachedSheet, NoteSheet, PartsSheet,
   RaiseUndoSheet, ReachConfirmSheet, RelabelSheet, SwitchBackSheet, UndoRowsSheet, type BandCheck, type Send, type SendReply,
@@ -74,6 +75,8 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   const [awake, setAwake] = useState<boolean | null>(null);
   // Phone: the pattern covers the counter. Both panes stay mounted, so the count, the timer, open lines and both scrolls keep.
   const [reading, setReading] = useState(false);
+  /** Edit section, over the right pane. `back`: whether the pane was open before (a phone goes back to the counter). */
+  const [editing, setEditing] = useState<{ segmentId: string; back: boolean; undo?: SavedSection } | null>(null);
   // The right pane's tab. All three stay mounted, so a line opened by hand is still open on the way back.
   const [tab, setTab] = useState<DetailsTab>("pattern");
   const [sheet, setSheet] = useState<SheetName | null>(null);
@@ -149,7 +152,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     setOffline(false);
     const json = await res.json().catch(() => null) as Record<string, unknown> | null;
     if (json && typeof json === "object" && "view" in json) accept(json.view as Screen);
-    const saved = kind === "quiet-timer" ? Boolean((json?.result as { saved?: unknown } | undefined)?.saved) : kind !== "notes" && kind !== "match" && kind !== "break";
+    const saved = kind === "quiet-timer" ? Boolean((json?.result as { saved?: unknown } | undefined)?.saved) : kind === "section" ? body.action === "commit" : kind !== "notes" && kind !== "match" && kind !== "break";
     if (res.ok && saved) setWrites((n) => n + 1);
     return { ok: res.ok, status: res.status, body: json, error: res.ok ? null : writeFailureText(res.status, json as { error?: string } | null) };
   }, [accept]);
@@ -333,7 +336,8 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     wasReading.current = reading;
     if (!reading) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open], [role=\"dialog\"]")) setReading(false);
+      // Edit section has its own Back: Escape would drop what's typed.
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open], [role=\"dialog\"], .ce")) setReading(false);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -646,7 +650,19 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     ...(view.parts.length ? [{ label: "Pieces…", icon: "menu" as const, onSelect: () => setSheet("parts") }] : []),
     { label: "Open project page", icon: "book", href: `/projects/${view.project.id}` },
   ];
+  const currentSection = view.segments.find((segment) => segment.state === "current") ?? null;
+  const editSection = (segmentId: string, undo?: SavedSection, back = reading) => { hush(); setEditing({ segmentId, back, undo }); setReading(true); };
+  const closeEditor = () => { setReading(Boolean(editing?.back)); setEditing(null); };
+  const sectionSaved = (saved: SavedSection | null) => {
+    const segmentId = editing?.segmentId, undone = Boolean(editing?.undo);
+    const back = Boolean(editing?.back);
+    closeEditor();
+    void refresh();
+    if (undone) say("Change undone");
+    else say("Section saved", saved && segmentId ? { button: { label: "Undo", onClick: () => editSection(segmentId, saved, back) } } : {});
+  };
   const setup: CraftMenuAction[] = !part ? [] : [
+    ...(currentSection ? [{ label: "Edit section…", onSelect: () => editSection(currentSection.id) }] : []),
     { label: "Convert this project…", onSelect: () => setSheet("convert") },
     ...(view.conversions_open > 0 ? [{ label: `Switch back to listed ${word}s…`, onSelect: () => setSheet("switch-back") }] : []),
     ...(view.counter_undo?.switch_back ? [{ label: "Undo Switch back…", onSelect: () => setSheet("undo-switch") }] : []),
@@ -678,7 +694,10 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
             on={{ projects: () => setSheet("projects"), parts: () => setSheet("parts"), timer: () => { void toggleTimer(); }, elsewhere: () => { void pauseElsewhere(); }, adjust: openAdjust, pace: () => showMode("pace"), awake: toggleAwake, cue, next: nextRow, undo: undoFinish, count: setCount,
               note: () => setSheet("note"), pattern: () => showTab("pattern"), ravelry: openRavelry }} />
           <CraftDetails view={view} busy={busy} hidden={!reading} tab={tab} ravelryLink={ravelryLink} ravelryOpen={ravelryOpen} lastSend={lastSend} offline={offline} send={send} closeRef={closeButton} paneRef={patternPane}
-            on={{ close: () => setReading(false), tab: showTab, checks: (label, ids) => { void markChecks(label, ids); }, addNote: () => setSheet("note"),
+            editing={editing && <EditSection key={`${editing.segmentId}:${editing.undo ? "undo" : "edit"}`} segmentId={editing.segmentId} undo={editing.undo} projectId={projectId}
+              projectName={view.project.name} partCount={view.parts.length} send={send} onClose={closeEditor} onSaved={sectionSaved}
+              onConvert={() => { closeEditor(); setSheet("convert"); }} canSwitchBack={view.conversions_open > 0} />}
+            on={{ close: () => setReading(false), tab: showTab, editSection: (segmentId) => editSection(segmentId), checks: (label, ids) => { void markChecks(label, ids); }, addNote: () => setSheet("note"),
               deleteNote: (id) => { void act("note", "notes", { id }, { method: "DELETE" }); }, gear: setGearFocus,
               ravelryLink: () => setRavelrySheet("link"), ravelrySend: () => setRavelrySheet("send"), ravelry: openRavelry }} />
         </div>

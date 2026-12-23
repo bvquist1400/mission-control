@@ -1,0 +1,81 @@
+/*
+ * Craft slice 4 step B: Edit section and the repeat's lines (mock-craft-v4-editor), in Clay. Colours are the --clay-*
+ * tokens only. The editor fills the right pane; on a phone, the whole screen. Its action row stays in view and the body
+ * scrolls under it. The lines also sit inside Convert's sheet and setup's preview, so their rules don't need .ce.
+ */
+.ck-right[data-editing] > :not(.ce) { display: none; }
+.ck-right[data-editing] { overflow: hidden; }
+.ce { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--clay-base); color: var(--clay-ink); }
+.ce-top { flex: none; display: flex; align-items: center; gap: 6px; min-height: 56px; padding: 6px var(--ck-pad, 20px); border-bottom: 1px solid var(--clay-rule); }
+.ce-top h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.ce-ico { display: inline-flex; align-items: center; justify-content: center; width: 44px; min-height: 44px; margin-left: -12px; padding: 0; border: 0; border-radius: 9px; background: none; color: var(--clay-accent); cursor: pointer; }
+.ce-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 var(--ck-pad, 20px) 24px; }
+.ce-body:focus { outline: none; }
+.ce-foot { flex: none; display: grid; grid-template-columns: minmax(90px, 1fr) 1.8fr; gap: 10px; align-items: center; padding: 12px var(--ck-pad, 20px) max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--clay-rule); background: var(--clay-base); }
+.ce-primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 50px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--clay-accent); color: var(--clay-paper); font: inherit; font-size: 16px; font-weight: 650; cursor: pointer; }
+.ce-primary:disabled { opacity: .45; cursor: default; }
+.ce-text { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 4px; border: 0; border-radius: 9px; background: none; color: var(--clay-accent); font: inherit; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer; }
+.ce-text:disabled { opacity: .45; cursor: default; }
+.ce-add { justify-content: flex-start; }
+.ce-wide { width: 100%; margin-top: 14px; }
+.ce :is(button, a, input, textarea):focus-visible, .ce-convert :is(button, input, textarea):focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
+
+.ce-hero { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; padding: 18px 0 14px; }
+.ce-hero p { margin: 0; }
+.ce-eyebrow { color: var(--clay-accent); font-size: 12px; font-weight: 650; letter-spacing: .13em; text-transform: uppercase; overflow-wrap: anywhere; }
+.ce-title { font: normal 32px/1.12 Georgia, "Times New Roman", serif; letter-spacing: -.042em; overflow-wrap: anywhere; }
+.ce-group { padding: 16px 0 12px; border-top: 1px solid var(--clay-rule); }
+.ce-group h3, .ce-feature h3 { margin: 0 0 4px; font: normal 22px/1.15 Georgia, "Times New Roman", serif; letter-spacing: -.04em; }
+.ce-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0; }
+.ce-head small, .ce-sub { color: var(--clay-soft); font-size: 14px; font-weight: 400; line-height: 1.45; }
+.ce-sub { margin: 8px 0 0; }
+.ce-group.ce-sub { padding-top: 12px; }
+
+.ce-lines { margin: 0; padding: 0; list-style: none; }
+.ce-lines li + li { border-top: 1px solid var(--clay-rule); }
+.ce-line { display: flex; align-items: center; gap: 13px; width: 100%; min-height: 52px; padding: 9px 0; border: 0; background: none; color: inherit; font: inherit; font-size: 15px; font-weight: 550; line-height: 1.45; text-align: left; cursor: pointer; }
+.ce-line-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ce-line-words small { display: block; margin-top: 2px; color: var(--clay-soft); font-size: 14px; font-weight: 400; }
+.ce-line .ck-i { color: var(--clay-accent); }
+.ce-basics { padding: 12px 14px; margin-bottom: 14px; border-radius: 12px; background: var(--clay-paper); }
+.ce-num { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--clay-active); color: var(--clay-accent); font: normal 19px/1 Georgia, "Times New Roman", serif; }
+.ce-plain { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 44px; padding: 0; border: 0; background: none; color: var(--clay-accent); font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; }
+
+.ce-field { display: block; margin: 14px 0 0; font-size: 14px; font-weight: 550; line-height: 1.35; }
+.ce-legend { display: block; }
+.ce-field input, .ce-field textarea { display: block; box-sizing: border-box; width: 100%; min-height: 46px; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--clay-outline); border-radius: 10px; background: var(--clay-base); color: var(--clay-ink); font: inherit; font-size: 16px; font-weight: 400; line-height: 1.4; }
+.ce-field textarea { resize: vertical; }
+.ce-stepper { display: flex; align-items: center; margin-top: 6px; border: 1px solid var(--clay-outline); border-radius: 10px; }
+.ce-stepper input { flex: 1; min-width: 0; margin: 0; border: 0; text-align: center; }
+.ce-stepper button { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 52px; min-height: 46px; border: 0; background: none; color: var(--clay-accent); cursor: pointer; }
+.ce-seg { display: flex; gap: 2px; margin-top: 6px; padding: 3px; border-radius: 11px; background: var(--clay-paper); }
+.ce-seg button { flex: 1; min-height: 44px; padding: 0 4px; border: 0; border-radius: 9px; background: none; color: var(--clay-soft); font: inherit; font-size: 14px; cursor: pointer; }
+.ce-seg button[aria-pressed="true"] { background: var(--clay-base); box-shadow: inset 0 0 0 1px var(--clay-outline); color: var(--clay-accent); font-weight: 650; }
+
+.ce-feature { margin: 2px 0 14px; padding: 16px; border-radius: 14px; background: var(--clay-active); color: var(--clay-accent); }
+.ce-feature h3 { display: flex; align-items: center; gap: 8px; }
+.ce-feature p { margin: 6px 0 0; }
+.ce-feature .ce-big { display: flex; align-items: center; gap: 18px; font: normal 42px/1.2 Georgia, "Times New Roman", serif; letter-spacing: -.04em; }
+.ce-big .ck-i { width: 29px; height: 29px; }
+.ce-good { display: flex; align-items: center; gap: 8px; margin: 12px 0; color: var(--clay-leaf); font-size: 14px; }
+.ce-pair { display: grid; grid-template-columns: 34% minmax(0, 1fr); gap: 12px; margin: 0; padding: 11px 0; border-bottom: 1px solid var(--clay-rule); font-size: 15px; overflow-wrap: anywhere; }
+.ce-pair:last-child { border-bottom: 0; }
+.ce-pair span { color: var(--clay-soft); }
+.ce-pair b { font-weight: 550; white-space: pre-wrap; }
+.ce-error { margin: 14px 0 0; color: var(--clay-accent); font-size: 15px; font-weight: 600; }
+.ce-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Convert's preview: the repeat under its section. */
+.ce-convert { padding: 4px 10px 0; }
+.ce-convert .ce-head { font-size: 15px; }
+/* Convert's own rows are checkbox labels (craft.css: a 24px column, a 22px box). These fields are not. */
+.craft-relabel-sec .ce-convert label.ce-field { display: block; padding: 0; border-radius: 0; cursor: auto; }
+.craft-relabel-sec .ce-convert label.ce-field > input { width: 100%; height: auto; margin: 6px 0 0; }
+.ce-convert .ck-i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.ce-open { padding: 0 0 10px 45px; }
+.ce-row { display: flex; justify-content: flex-end; gap: 16px; }
+
+@media (max-width: 599.98px) {
+  .ce { position: fixed; inset: 0; z-index: 30; height: auto; padding-top: env(safe-area-inset-top); }
+  .ce-open { padding-left: 0; }
+}

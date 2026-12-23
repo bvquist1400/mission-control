@@ -28,6 +28,7 @@ export const psql = (sql) => execFileSync("docker", ["exec", "-i", container, "p
 const { NextRequest } = await import("next/server.js");
 const { writeInternalAuthContext } = await import("../../../src/lib/supabase/internal-auth.ts");
 export const { counterModel } = await import("../../../src/lib/craft/counter-view.ts");
+export const { changesBetween, convertChoice, previewFacts, settled } = await import("../../../src/lib/craft/section-edit.ts");
 export const Actions = await import("../../../src/lib/craft/actions.ts");
 export const Adjust = await import("../../../src/lib/craft/adjust-time.ts");
 export const Change = await import("../../../src/lib/craft/last-change.ts");
@@ -40,7 +41,7 @@ const R = {
   checklist: await route("tasks/[id]/checklist"), setup: await route("craft/setup/[projectId]"), view: await route("craft/[projectId]"),
   pace: await route("craft/pace"), session: await route("work-sessions/[id]"),
 };
-for (const name of ["row", "section", "convert", "reached", "match", "quiet-timer", "timer", "sittings", "frog", "part", "break", "row-gauge", "reset", "add-back"]) R[name] = await route(`craft/[projectId]/${name}`);
+for (const name of ["row", "section", "convert", "switch-back", "reached", "match", "quiet-timer", "timer", "sittings", "frog", "part", "break", "row-gauge", "reset", "add-back"]) R[name] = await route(`craft/[projectId]/${name}`);
 
 // ── People ───────────────────────────────────────────────────────────────────
 const admin = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: limitedFetch } });
@@ -242,12 +243,12 @@ export const percent = (view) => ravelryProgress(view, null).percent;
 
 // ── Convert, the assistant's section tool, Mark reached and Match ────────────
 export const convertPreview = async (p) => (await posted(p, "convert", { action: "preview" })).result;
-/** Convert the offered section named `name` on every piece that has one. */
-export async function convert(p, name) {
+/** Convert the offered section named `name` on every piece that has one, choosing what the sheet sends (`chosen`: what he changed in its preview). */
+export async function convert(p, name, chosen) {
   const plan = await convertPreview(p);
   const picks = plan.sections.filter((s) => s.name === name && s.offered);
   assert.ok(picks.length, `Convert offers ${name}: ${JSON.stringify(plan.sections.map((s) => [s.part_name, s.name, s.offered, s.reason]))} ${JSON.stringify(plan.unchanged)}`);
-  await posted(p, "convert", { action: "commit", choices: picks.map((s) => ({ part_id: s.part_id, key: s.key, fingerprint: s.fingerprint })) });
+  await posted(p, "convert", { action: "commit", choices: picks.map((s) => convertChoice(s, chosen)) });
   return plan;
 }
 export async function segments(p) {
@@ -255,7 +256,7 @@ export async function segments(p) {
     'word', s.row_word, 'flat', s.flat, 'reached_count', s.reached_count, 'estimate', s.estimate_repeats, 'start_stitches', s.start_stitches, 'close_check', s.close_check) ORDER BY c.sort_order, s.sort_order, s.from_row), '[]')
     FROM craft_segments s JOIN craft_parts c ON c.id = s.part_id WHERE c.project_id = '${p.id}';`));
 }
-/** The assistant's section tool (no screen calls it): preview, then commit. */
+/** The section tool (Edit section and the assistant): preview, then commit. */
 export async function assistantSection(p, segmentId, changes) {
   const preview = (await posted(p, "section", { action: "preview", segment_id: segmentId, changes })).result;
   return (await posted(p, "section", { action: "commit", segment_id: segmentId, changes, fingerprint: preview.fingerprint })).result;

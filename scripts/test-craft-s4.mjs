@@ -226,7 +226,7 @@ await test("Reset words: carry counts, every piece that can't be matched and wha
   assert.deepEqual(reset.resetCarryLines(reset.resetCarry([], [])), ["No saved time, notes or rip-backs to move."]);
   assert.equal(reset.resetBlockerStop(["quarters", "ridges"]), "This project has quarter rows and ridge counts that a reset can’t make again, so it can’t be reset.");
   assert.deepEqual(reset.parseResetBody({ fingerprint: "a".repeat(64), names: [" Scarf "] }, 1), { ok: true, value: { fingerprint: "a".repeat(64), names: ["Scarf"] } });
-  for (const [body, error] of [[{ fingerprint: "a".repeat(64), names: ["x"], craft: "knit" }, /Unknown field: craft/], [{ fingerprint: "x", names: ["x"] }, /fingerprint/], [{ fingerprint: "a".repeat(64), names: [] }, /one name per part/]]) {
+  for (const [body, error] of [[{ fingerprint: "a".repeat(64), names: ["x"], craft: "knit" }, /Unknown field: craft/], [{ fingerprint: "x", names: ["x"] }, /fingerprint/], [{ fingerprint: "a".repeat(64), names: [] }, /one name per piece/]]) {
     const r = reset.parseResetBody(body, 1); assert.equal(r.ok, false); assert.match(r.error, error);
   }
   assert.equal(craftResetFingerprint("a", "b"), craftResetFingerprint("a", "b"));
@@ -451,10 +451,10 @@ await test("Screens: the setup preview shows each part's stitch counts, the stra
   const snap = snapshotOf(desc), p = planCraftSetup(snap);
   const html = renderToStaticMarkup(createElement(CraftSetupScreen, { projectId: "p", plan: p, fingerprint: "f" }));
   assert.match(html, /Stitch counts: fills 318 rows and 1 cast-on · 3,389 stitches in all/);
-  assert.match(html, /The row numbers start again inside this part, so the screen counts its rows straight through, 1 to 318\./);
+  assert.match(html, /The row numbers start again inside this piece, so the screen counts its rows straight through, 1 to 318\./);
   assert.match(html, /Stitch counts not filled on “Hood · Right side straight: rows 1–33 \(42 sts\)”: Its rows add up to 1,386 stitches but the task says 1,389/);
   assert.match(html, /One task keeps its rows without stitch counts/);
-  assert.match(html, /Create 3 parts on the craft screen/);
+  assert.match(html, /Create 3 pieces on the craft screen/);
   assert.doesNotMatch(html, /Claude|Anthropic|OpenAI|ChatGPT/);
   assert.equal(stitchFacts({ ...p.parts[0], stitches: { rows_filled: 0, cast_ons_filled: 0, total_stitches: 0, skipped: [] } }), "Stitch counts: nothing to fill · 0 stitches in all");
 });
@@ -467,7 +467,7 @@ await test("Screens: Reset preview lists the old parts and what moves, and Reset
   assert.match(html, /<li><span>Body<\/span><small>empty \(its rows were deleted\)<\/small><\/li>/);
   assert.match(html, /Can’t be matched to a row \(1 session\)/);
   assert.match(html, /Your progress, stitch counts and saved time stay on the rows\./);
-  assert.match(html, />Reset to 1 part…<\/button>/);
+  assert.match(html, />Reset to 1 piece…<\/button>/);
   assert.doesNotMatch(html, /name="craft-kind"/, "Reset keeps the craft kind");
   assert.doesNotMatch(html, /Resetting…/, "the confirm sheet is closed until asked");
   const menu = renderToStaticMarkup(createElement(CraftScreenMenu, { projectId: "p1", projectName: "Scarf", canRemove: false, partCount: 1, blockers: [] }));

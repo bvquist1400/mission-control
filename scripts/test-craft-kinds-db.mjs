@@ -7,7 +7,7 @@
 //
 //   CRAFT_TEST_SUPABASE_URL=… CRAFT_TEST_ANON_KEY=… CRAFT_TEST_SERVICE_ROLE_KEY=… CRAFT_TEST_DB_CONTAINER=supabase_db_mc-pace \
 //     npm run test:craft-kinds-db          (CRAFT_KINDS_ONLY='Scarf|F4' runs some; CRAFT_KINDS_STRICT=1 fails on findings)
-import { test, finding, summary, assert } from "./fixtures/craft/kinds-harness.mjs";
+import { test, summary, assert } from "./fixtures/craft/kinds-harness.mjs";
 import * as K from "./fixtures/craft/kinds.mjs";
 import * as A from "./fixtures/craft/kinds-app.mjs";
 import { onCounter, menuOf, screenHtml, wordsOf } from "./fixtures/craft/kinds-screen.mjs";
@@ -28,15 +28,10 @@ const reachedOk = async (p, confirm) => {
 };
 
 // ── The five kinds (and the two copies), each made as far as a person gets ───
-/** Seed stitch as the rules have it: converted from the typed rows, then the 2-row repeat written by the assistant's section tool (no screen can). */
+/** Seed stitch as the rules have it: Convert from the ⋯ menu, its preview's two lines as offered and "About how many repeats?" answered 40. */
 async function scarf(options = {}) {
   const p = await made(K.scarf(options));
-  const offered = (await A.convertPreview(p)).sections.find((s) => s.name === "Seed stitch");
-  assert.ok(offered?.offered, "Convert offers the seed stitch");
-  const wide = (await A.posted(p, "convert", { action: "preview", first: { [offered.key]: offered.section_first_row } })).result.sections.find((s) => s.name === "Seed stitch");
-  await A.posted(p, "convert", { action: "commit", choices: [{ part_id: wide.part_id, key: wide.key, first_row: wide.first_row, fingerprint: wide.fingerprint }] });
-  const seed = (await A.segments(p)).find((s) => s.kind === "measured");
-  await A.assistantSection(p, seed.id, { lines: K.SEED_LINES, estimate_repeats: 40 });
+  await A.convert(p, "Seed stitch", { estimate: "40" });
   return p;
 }
 async function sweater() {
@@ -202,13 +197,73 @@ await test("F1 · Scarf · after Mark reached the pattern pane and Undo last cha
   assert.match(wordsOf(rightPane(screenHtml(v))), /37 repeats and 1 row worked/);
   assert.equal(v.last_change.text, "Seed stitch reached at 37 repeats and 1 row");
 });
-await finding("F2", "P2", "Scarf · a knitter alone can make the 2-row seed stitch repeat (Convert from the ⋯ menu)", /\+ 'K1, p1 to end \/ P1, k1 to end \/ P1, k1 to end'/, async () => {
+await test("F2 · Scarf · a knitter alone can make the 2-row seed stitch repeat (Convert from the ⋯ menu)", async () => {
   const p = await made(K.scarf());
   await A.convert(p, "Seed stitch");
   let v = await sizes(p, 8);
   const read = [];
   for (let i = 0; i < 3; i++) { read.push(onCounter(v).instruction); v = await A.next(p, v); }
   assert.equal(read.join(" / "), "K1, p1 to end / P1, k1 to end / K1, p1 to end");
+});
+
+// ── Edit section and Convert's lines (slice 4 step B) ────────────────────────
+/** Change a section as the editor does, holding its preview of the counter to the server's own facts after Save. */
+async function editAsScreen(p, segmentId, change, label) {
+  const read = (await A.posted(p, "section", { action: "read", segment_id: segmentId })).result;
+  const draft = A.settled(change(read.structure));
+  const said = A.previewFacts(draft, read.facts.done, { carried: read.carried_side, partStitches: read.part_stitches, reached: Boolean(read.facts.reached_at) });
+  await A.assistantSection(p, segmentId, A.changesBetween(read.structure, draft));
+  const after = (await A.posted(p, "section", { action: "read", segment_id: segmentId })).result;
+  const f = after.facts;
+  assert.deepEqual(
+    { done: said.done, repeats: said.repeats, row: said.line, words: said.words, side: said.side, stitches: said.stitches, past: said.past_estimate,
+      shaping: said.shaping && [said.shaping.done, said.shaping.total, said.shaping.next?.round ?? null, said.shaping.due, said.shaping.final] },
+    { done: f.done, repeats: f.repeats, row: f.row_in_repeat, words: f.line?.words ?? null, side: f.side, stitches: f.stitches, past: f.past_estimate,
+      shaping: f.shaping && [f.shaping.done, f.shaping.total, f.shaping.next_round, f.shaping.current, f.shaping.final_stitches] }, label);
+  assert.deepEqual(after.structure, draft, `${label}: saved as previewed`);
+  return after;
+}
+await test("Edit section · Scarf · what the preview says the counter will show is what it shows after Save", async () => {
+  const p = await scarf();
+  await sizes(p, 8, 21);
+  const seed = (await A.segments(p)).find((s) => s.kind === "measured");
+  await editAsScreen(p, seed.id, (s) => ({ ...s, lines: [...s.lines, { words: "Knit", stitch_type: "knit", stitch_change: 1 }] }), "a third row that adds a stitch");
+  await editAsScreen(p, seed.id, (s) => ({ ...s, lines: [s.lines[0]], estimate_repeats: 3 }), "one row, an estimate already passed");
+  await editAsScreen(p, seed.id, (s) => ({ ...s, start_side: null, start_stitches: 31 }), "carry on from the border's side");
+  await editAsScreen(p, seed.id, (s) => ({ ...s, start_side: "ws" }), "starting on the wrong side");
+});
+await test("Edit section · Sweater sleeve · shaping typed by hand, with a first round of its own, shows as previewed", async () => {
+  const p = await sweater();
+  const sleeve = (await A.segments(p)).find((s) => s.kind === "measured" && s.part === "Left sleeve");
+  await A.nexts(p, 1);
+  await editAsScreen(p, sleeve.id, (s) => ({ ...s, steps: [{ every_rows: 8, times: 2, first_at: 1, words: "Decrease", stitch_change: -2 }, { every_rows: 6, times: 3, first_at: null, words: null, stitch_change: -2 }] }), "first decrease on round 1");
+});
+await test("F2 · Convert writes the lines with the conversion or not at all", async () => {
+  const p = await made(K.scarf());
+  const offered = (await A.convertPreview(p)).sections.find((s) => s.name === "Seed stitch");
+  assert.equal(offered.repeat.lines.length, 2);
+  const choice = { ...A.convertChoice(offered), lines: [{ words: "ok", stitch_type: "Not A Slug", stitch_change: 0 }] };
+  const before = JSON.stringify(await A.segments(p));
+  const direct = await p.who.client.rpc("craft_convert_lines", { p_user_id: p.who.id, p_project_id: p.id, p_choices: [choice] });
+  assert.ok(direct.error, `the database refuses it: ${JSON.stringify(direct.data)?.slice(0, 200)}`);
+  assert.equal(JSON.stringify(await A.segments(p)), before, "nothing was converted");
+  const stale = await A.post(p, "convert", { action: "commit", choices: [{ ...A.convertChoice(offered), fingerprint: "0".repeat(64) }] });
+  assert.equal(stale.status, 409);
+  assert.equal(JSON.stringify(await A.segments(p)), before);
+});
+await test("F2 · Switch back after a 2-row repeat lists both rows' words in turn", async () => {
+  const desc = K.scarf();
+  desc.tasks[1].items = [...Array.from({ length: 6 }, (_, i) => `Row ${i + 1} · ${K.SEED_LINES[i % 2].words}`), desc.tasks[1].items.at(-1)];
+  const p = await made(desc);
+  await A.convert(p, "Seed stitch");
+  assert.equal((await A.segments(p)).find((s) => s.kind === "measured").repeat_rows, 2);
+  await sizes(p, 8, 1);
+  const plan = (await A.posted(p, "switch-back", { action: "preview" })).result;
+  await A.posted(p, "switch-back", { action: "commit", fingerprint: plan.fingerprint });
+  let v = await A.load(p);
+  const read = [];
+  for (let i = 0; i < 3; i++) { read.push(onCounter(v).instruction); v = await A.next(p, v); }
+  assert.equal(read.join(" / "), "P1, k1 to end / K1, p1 to end / P1, k1 to end");
 });
 
 // ── Sock ─────────────────────────────────────────────────────────────────────

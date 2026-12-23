@@ -103,14 +103,14 @@ export function parseResetBody(body: unknown, partCount: number): { ok: true; va
   const unknownKey = Object.keys(record).find((key) => !["fingerprint", "names"].includes(key));
   if (unknownKey) return { ok: false, error: `Unknown field: ${unknownKey}` };
   if (typeof record.fingerprint !== "string" || !/^[0-9a-f]{64}$/.test(record.fingerprint)) return { ok: false, error: "fingerprint is required" };
-  if (!Array.isArray(record.names) || record.names.length !== partCount) return { ok: false, error: "names must list one name per part" };
+  if (!Array.isArray(record.names) || record.names.length !== partCount) return { ok: false, error: "names must list one name per piece" };
   const names: string[] = [];
   for (const raw of record.names) {
-    if (typeof raw !== "string") return { ok: false, error: "Each part name must be text" };
-    if (/[\u0000-\u001f\u007f]/.test(raw)) return { ok: false, error: "Part names cannot contain control characters" };
+    if (typeof raw !== "string") return { ok: false, error: "Each piece name must be text" };
+    if (/[\u0000-\u001f\u007f]/.test(raw)) return { ok: false, error: "Piece names cannot contain control characters" };
     const name = raw.trim();
     if (!name) return { ok: false, error: "Each piece needs a name" };
-    if (Array.from(name).length > CRAFT_NAME_MAX) return { ok: false, error: `Part names can be at most ${CRAFT_NAME_MAX} characters` };
+    if (Array.from(name).length > CRAFT_NAME_MAX) return { ok: false, error: `Piece names can be at most ${CRAFT_NAME_MAX} characters` };
     names.push(name);
   }
   return { ok: true, value: { fingerprint: record.fingerprint, names } };

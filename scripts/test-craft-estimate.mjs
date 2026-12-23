@@ -780,7 +780,7 @@ etest("FR1 P3d: rows-only On track compares rows a day with the unrounded need (
 
 etest("FR1 P2-5: the screen re-reads the estimate after any saved write that can change it, and when a total changes", () => {
   const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
-  assert.match(screen, /const saved = kind === "quiet-timer" \? [^;]*saved\) : kind !== "notes" && kind !== "match" && kind !== "break";\s*if \(res\.ok && saved\) setWrites\(\(n\) => n \+ 1\);/);
+  assert.match(screen, /const saved = kind === "quiet-timer" \? [^;]*saved\) : kind === "section" \? body\.action === "commit" : kind !== "notes" && kind !== "match" && kind !== "break";\s*if \(res\.ok && saved\) setWrites\(\(n\) => n \+ 1\);/);
   // The key itself, evaluated: a raised total changes it even with the same rows done.
   const keyOf = (view, writes) => [view.today.date, view.part.id, `w${writes}`, ...view.parts.map((entry) => `${entry.id}:${entry.done_rows}:${entry.row_count}:${entry.total_rows}`)].join("|");
   const v = { today: { date: "2026-11-22" }, part: { id: "a" }, parts: [{ id: "a", done_rows: 10, row_count: 20, total_rows: 20 }] };

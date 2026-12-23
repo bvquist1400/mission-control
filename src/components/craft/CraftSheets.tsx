@@ -26,9 +26,11 @@ import {
   type ReachPlan, type RelabelAction, type RelabelChoice, type RelabelPlan, type RelabelSection,
 } from "@/lib/craft/counter";
 import { counterRefusalText, fixCountSectionText, ownName, planSentence, repeatCountText } from "@/lib/craft/measured";
+import { convertChoice, convertLines, convertProblem, type ConvertEdit, type ConvertRepeat } from "@/lib/craft/section-edit";
+import { ConvertRepeatFields } from "@/components/craft/CraftRepeat";
 
 export type Send = (kind: "row" | "quiet-timer" | "timer" | "sittings" | "total" | "notes" | "frog" | "check" | "part" | "sitting-rows" | "reach" | "relabel"
-  | "reached" | "convert" | "switch-back" | "raise-undo" | "match" | "add-back" | "row-gauge" | "break", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
+  | "reached" | "convert" | "switch-back" | "raise-undo" | "match" | "add-back" | "row-gauge" | "break" | "section", body: Record<string, unknown>, method?: "POST" | "DELETE") => Promise<SendReply>;
 export interface SendReply { ok: boolean; status: number | null; body: Record<string, unknown> | null; error: string | null }
 type Part = NonNullable<CraftView["active_part"]>;
 
@@ -1039,6 +1041,8 @@ export interface ConvertSection {
   first_row: number | null; last_row: number | null; section_first_row: number | null; suggested_first_row: number | null; knitted: number; estimate: number | null;
   removed: { n: number; row: number; text: string; est: boolean }[]; rows?: { n: number; row: number; done: boolean }[]; summary: string | null; fingerprint: string | null;
   stop?: { n?: number; text?: string; reason?: string } | null; check?: { text: string } | null;
+  /** The repeat's lines as the route reads them (F2), and how many rows the stretch lists. */
+  repeat?: ConvertRepeat; partway?: boolean;
 }
 export interface ConvertPlan { offered: boolean; sections: ConvertSection[]; unchanged?: { part_name: string; name: string; why: string }[] }
 const convertWhyNot = (section: ConvertSection) => {
@@ -1053,6 +1057,60 @@ const convertWhyNot = (section: ConvertSection) => {
   }
 };
 /**
+ * What happens to one section, in words. A repeat of one row reads as the database says it; a longer one counts the rows
+ * knitted in turns of its lines ("12 rows knitted are 6 repeats"), which the database's sentence doesn't know.
+ */
+export function convertSentence(section: ConvertSection, lines: number): string {
+  if (lines <= 1) return section.summary ? planSentence(section.summary, section.part_name, section.name) : "";
+  const word: RowWord = section.row_word === "round" ? "round" : "row", Word = word === "round" ? "Round" : "Row";
+  const knitted = section.knitted ? `${section.knitted} ${word}${section.knitted === 1 ? "" : "s"} knitted ${section.knitted === 1 ? "is" : "are"} ${repeatCountText(section.knitted, lines, word)}.` : "Nothing knitted yet.";
+  const gone = section.removed, listed = gone.length ? ` ${Word}${gone.length === 1 ? ` ${gone[0].n}` : `s ${gone[0].n}–${gone[gone.length - 1].n}`} ${gone.length === 1 ? "is" : "are"} no longer listed; their words are kept.` : "";
+  return `${knitted}${section.partway ? ` The ${word} you're partway through stays the current one.` : ""}${listed}${section.check ? ` “${measureWords(section.check.text)}” becomes the measurement.` : ""}`;
+}
+
+/** The sections' lines and estimates as he has them, and what stops a chosen one. Also setup's preview (CraftSetupOffer). */
+export function ConvertChoices({ sections, parts, picked, edits, busy, on }: {
+  sections: ConvertSection[]; parts: number; picked: Record<string, boolean>; edits: Record<string, ConvertEdit>; busy: boolean;
+  on: { pick: (key: string, on: boolean) => void; edit: (key: string, edit: ConvertEdit) => void; move: (section: ConvertSection, by: number) => void };
+}) {
+  return (
+    <>
+      {sections.map((section) => {
+        const word = section.row_word === "round" ? "round" : "row";
+        const chosen = Boolean(picked[section.key]);
+        const short = ownName(section.name, section.part_name);
+        const canEarlier = section.offered && section.first_row !== null && section.section_first_row !== null && section.first_row > section.section_first_row;
+        const canLater = section.offered && section.first_row !== null && section.last_row !== null && section.first_row < section.last_row;
+        const problem = chosen ? convertProblem(section, edits[section.key]) : null;
+        return (
+          <fieldset key={section.key} className="craft-relabel-sec craft-convert-sec">
+            <legend>{parts > 1 || short !== section.name ? withPiece(section.part_name, short) : section.name}</legend>
+            {section.offered ? (
+              <>
+                <label data-on={chosen || undefined}>
+                  <input type="checkbox" checked={chosen} onChange={(e) => on.pick(section.key, e.target.checked)} disabled={busy} />
+                  <span>Convert {short}</span>
+                  <small>{convertSentence(section, convertLines(section, edits[section.key]).length)}</small>
+                </label>
+                {section.removed.length > 0 && <p className="craft-convert-rows">No longer listed: {section.removed.map((row) => `${word === "round" ? "Rnd" : "Row"} ${row.n}`).join(", ")}</p>}
+                {section.repeat && <ConvertRepeatFields section={section} edit={edits[section.key]} onEdit={(edit) => on.edit(section.key, edit)} disabled={busy} />}
+                {problem && <p className="craft-relabel-why" role="status">{problem}</p>}
+                {(canEarlier || canLater) && (
+                  <div className="craft-convert-move" role="group" aria-label={`Where ${short}'s stretch starts`}>
+                    <button type="button" disabled={busy || !canEarlier} onClick={() => on.move(section, -1)}>Start a {word} earlier</button>
+                    <button type="button" disabled={busy || !canLater} onClick={() => on.move(section, 1)}>Start a {word} later</button>
+                  </div>
+                )}
+              </>
+            ) : <p className="craft-relabel-why">{convertWhyNot(section)}</p>}
+          </fieldset>
+        );
+      })}
+    </>
+  );
+}
+
+/**
  * Convert this project…: each section whose last stretch of same-worded rounds runs up to a measuring step can become a
  * measured repeat. The preview lists exactly what happens per section (knitted rounds become repeats completed, which
  * listed rounds are no longer listed, the step that becomes the measurement); nothing is preselected. "Start a round
@@ -1065,6 +1123,7 @@ export function ConvertSheet({ send, onClose, onConverted, initialPlan }: {
   const [plan, setPlan] = useState<ConvertPlan | null>(initialPlan ?? null);
   const [first, setFirst] = useState<Record<string, number>>({});
   const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const [edits, setEdits] = useState<Record<string, ConvertEdit>>({});
   const [state, setState] = useState<{ busy: boolean; error: string | null; notice: string | null }>({ busy: !initialPlan, error: null, notice: null });
   const preview = (nextFirst: Record<string, number>) => send("convert", { action: "preview", ...(Object.keys(nextFirst).length ? { first: nextFirst } : {}) });
   const took = (reply: SendReply, nextFirst: Record<string, number>, notice: string | null) => {
@@ -1094,55 +1153,31 @@ export function ConvertSheet({ send, onClose, onConverted, initialPlan }: {
     event.preventDefault();
     if (!chosen.length) return;
     setState({ busy: true, error: null, notice: null });
-    const reply = await send("convert", { action: "commit", choices: chosen.map((section) => ({ part_id: section.part_id, key: section.key, fingerprint: section.fingerprint,
-      ...(first[section.key] !== undefined ? { first_row: first[section.key] } : {}) })) });
+    const reply = await send("convert", { action: "commit", choices: chosen.map((section) => convertChoice(section, edits[section.key])) });
     if (reply.ok) { onConverted(reply); return; }
-    const fresh = (reply.body?.result as { plan?: ConvertPlan } | undefined)?.plan;
-    if (fresh) { setPlan(fresh); setPicked({}); }
+    // Refused or changed since: the preview again, through the route, so it has its lines. What he typed stays.
+    if ((reply.body?.result as { plan?: ConvertPlan } | undefined)?.plan) { setPicked({}); await load(first); }
     setState({ busy: false, error: reply.error, notice: null });
   }
   const move = (section: ConvertSection, by: number) => {
     if (section.first_row === null) return;
+    // Another stretch is another list of rows: its lines and estimate are read again.
+    setEdits((now) => { const next = { ...now }; delete next[section.key]; return next; });
     void load({ ...first, [section.key]: section.first_row + by }, null);
   };
+  const blocked = chosen.some((section) => convertProblem(section, edits[section.key]) !== null);
   return (
     <Sheet open title="Convert this project" onClose={onClose}>
       <form onSubmit={commit} className="craft-convert">
-        {measures && <p className="craft-sheet-sub">A stretch of the same round up to a measuring step can become “knit until it measures”: the counter shows repeats completed, and you tap Mark reached when it measures. Nothing you knitted changes, and Switch back in the ⋯ menu lists the {word}s again.</p>}
+        {measures && <p className="craft-sheet-sub">A stretch of repeating {word}s up to a measuring step can become “work until it measures”: the counter shows repeats completed, and you tap Mark reached when it measures. Nothing you’ve done changes, and Switch back in the ⋯ menu lists the {word}s again.</p>}
         {state.notice && <p className="craft-clay-refusal" role="status">{state.notice}</p>}
         {plan && !offered.length && <p className="craft-clay-note">{measures ? "Nothing here can be converted: no stretch runs up to a measuring step." : "Nothing here can be converted."}</p>}
-        {sections.map((section) => {
-          const word = section.row_word === "round" ? "round" : "row";
-          const on = Boolean(picked[section.key]);
-          const short = ownName(section.name, section.part_name);
-          const canEarlier = section.offered && section.first_row !== null && section.section_first_row !== null && section.first_row > section.section_first_row;
-          const canLater = section.offered && section.first_row !== null && section.last_row !== null && section.first_row < section.last_row;
-          return (
-            <fieldset key={section.key} className="craft-relabel-sec craft-convert-sec">
-              <legend>{parts > 1 || short !== section.name ? withPiece(section.part_name, short) : section.name}</legend>
-              {section.offered ? (
-                <>
-                  <label data-on={on || undefined}>
-                    <input type="checkbox" checked={on} onChange={(e) => setPicked({ ...picked, [section.key]: e.target.checked })} disabled={state.busy} />
-                    <span>Convert {short}</span>
-                    <small>{section.summary && planSentence(section.summary, section.part_name, section.name)}</small>
-                  </label>
-                  {section.removed.length > 0 && <p className="craft-convert-rows">No longer listed: {section.removed.map((row) => `${word === "round" ? "Rnd" : "Row"} ${row.n}`).join(", ")}</p>}
-                  {(canEarlier || canLater) && (
-                    <div className="craft-convert-move" role="group" aria-label={`Where ${short}'s stretch starts`}>
-                      <button type="button" disabled={state.busy || !canEarlier} onClick={() => move(section, -1)}>Start a {word} earlier</button>
-                      <button type="button" disabled={state.busy || !canLater} onClick={() => move(section, 1)}>Start a {word} later</button>
-                    </div>
-                  )}
-                </>
-              ) : <p className="craft-relabel-why">{convertWhyNot(section)}</p>}
-            </fieldset>
-          );
-        })}
+        <ConvertChoices sections={sections} parts={parts} picked={picked} edits={edits} busy={state.busy}
+          on={{ pick: (key, on) => setPicked({ ...picked, [key]: on }), edit: (key, edit) => setEdits({ ...edits, [key]: edit }), move }} />
         <ErrorLine text={state.error} />
         <div className="craft-sheet-actions">
           <Button type="button" variant="secondary" size="lg" onClick={onClose} disabled={state.busy && Boolean(plan)}>Cancel</Button>
-          <button type="submit" className="craft-clay-primary" disabled={state.busy || !chosen.length} aria-busy={state.busy || undefined}>
+          <button type="submit" className="craft-clay-primary" disabled={state.busy || !chosen.length || blocked} aria-busy={state.busy || undefined}>
             {state.busy && plan ? "Saving…" : chosen.length > 1 ? `Convert ${chosen.length} sections` : "Convert"}
           </button>
         </div>

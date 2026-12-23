@@ -10,6 +10,8 @@ import { loadCraftView } from "@/lib/craft/loader";
 import { CRAFT_CHECK_IDS_MAX, CRAFT_MAX_ROWS, LOWERING_RETIRED_TEXT, addRowsRefusal, raiseWhereText, setTotalRefusalText, type RowWord } from "@/lib/craft/actions";
 import { reachRefusalText, undoRefusalText, type ReachPlan } from "@/lib/craft/counter";
 import { counterRefusalText, inSittingText } from "@/lib/craft/measured";
+import { LINE_WORDS_MAX, REPEAT_LINES_MAX, STITCH_TYPE, carriedSide, periodOf, rowWords, suggestRepeat, type EarlierSection, type RepeatLine } from "@/lib/craft/section-edit";
+import { chunks } from "@/lib/supabase/batch";
 import { queueTaskStatusTransition } from "@/lib/task-status-transitions";
 
 type Client = SupabaseClient<Database>;
@@ -649,6 +651,29 @@ export async function writeSittingRows(client: Client, userId: string, projectId
 }
 
 // ── A section's structure (084, rule 12): craft_section for assistants ───────
+/** What a preview of the counter needs beside the structure: the piece's stitch count, and the side carried in. */
+async function sectionSurroundings(client: Client, userId: string, partId: string, segmentId: string) {
+  const [part, segments] = await Promise.all([
+    client.from("craft_parts").select("stitch_count").eq("id", partId).eq("user_id", userId).single(),
+    client.from("craft_segments").select("id, flat, start_side, kind, reached_count, from_row, to_row, sort_order").eq("user_id", userId).eq("part_id", partId)
+      .order("sort_order").order("from_row").order("id"),
+  ]);
+  if (part.error) throw part.error;
+  if (segments.error) throw segments.error;
+  const at = segments.data.findIndex((entry) => entry.id === segmentId);
+  const earlier = await Promise.all(segments.data.slice(0, Math.max(at, 0)).map(async (entry): Promise<EarlierSection> => {
+    let rows = entry.kind === "measured" ? entry.reached_count : null;
+    if (entry.flat && rows === null) {
+      const counted = await client.from("task_checklist_items").select("id", { count: "exact", head: true }).eq("user_id", userId).eq("craft_part_id", partId)
+        .gte("craft_row", entry.from_row).lte("craft_row", entry.to_row);
+      if (counted.error) throw counted.error;
+      rows = counted.count;
+    }
+    return { flat: entry.flat, start_side: entry.start_side === "rs" || entry.start_side === "ws" ? entry.start_side : null, rows: rows ?? 0 };
+  }));
+  return { part_stitches: part.data.stitch_count, carried_side: carriedSide(earlier) };
+}
+
 /**
  * POST /api/craft/[id]/section (the craft_section MCP tool). `read` (segment_id): the section's word, flat / side,
  * fixed or measured, measurement, estimate, repeat lines and shaping, with what the counter shows now and a
@@ -675,7 +700,7 @@ export async function writeSection(client: Client, userId: string, projectId: st
   });
   if (error) rpcFailure(error);
   const result = data as RpcResult;
-  if (result.status === "ok") return { result };
+  if (result.status === "ok") return { result: action === "read" ? { ...result, ...(await sectionSurroundings(client, userId, seg.part_id, segmentId)) } : result };
   if (result.status === "invalid") throw new CraftWriteError(400, ((result.errors as string[]) ?? []).join("; ") || "Invalid change", "invalid", { result });
   if (result.status === "stale") throw new CraftWriteError(409, "Not saved: the section changed since the preview. Nothing was changed; preview again.", "stale", { result });
   throw new CraftWriteError(409, String(result.message ?? "Not saved."), String(result.reason ?? "refused"), { result });
@@ -728,10 +753,70 @@ export async function writeReached(client: Client, userId: string, projectId: st
 }
 
 // ── 084: Convert this project… (rule 2) ──────────────────────────────────────
+type ConvertEntry = { key: string; offered?: boolean; first_row?: number; section_first_row?: number; rows?: { id: string; row: number; text: string }[]; row_word?: string };
+type ConvertReply = RpcResult & { sections: ConvertEntry[] };
+
+/**
+ * Each offered section also says which lines its repeat has (F2: a repeat of 2 or more rows was saved as its last row's
+ * words only). Where the knitter hasn't moved the stretch's start and the section lists other rows before it, the whole
+ * list is looked at (suggestRepeat) and the stretch may start earlier. Nothing is converted by this.
+ */
+async function convertPreviewOf(client: Client, userId: string, projectId: string, given: Record<string, number> | null) {
+  const read = async (first: Record<string, number> | null) => {
+    const { data, error } = await client.rpc("craft_convert_preview", { p_user_id: userId, p_project_id: projectId, ...(first && Object.keys(first).length ? { p_first: first as Json } : {}) });
+    if (error) rpcFailure(error);
+    return data as unknown as ConvertReply;
+  };
+  let plan = await read(given);
+  const open = (plan.sections ?? []).filter((entry) => entry.offered && given?.[entry.key] === undefined && entry.section_first_row !== entry.first_row);
+  if (open.length) {
+    const whole = await read({ ...given, ...Object.fromEntries(open.map((entry) => [entry.key, entry.section_first_row as number])) });
+    const moved: Record<string, number> = {};
+    for (const entry of open) {
+      const all = whole.sections.find((other) => other.key === entry.key);
+      if (!all?.offered || !all.rows) continue;
+      const pick = suggestRepeat(all.rows, entry.first_row as number);
+      if (pick.first_row !== entry.first_row) moved[entry.key] = pick.first_row;
+    }
+    if (Object.keys(moved).length) plan = await read({ ...given, ...moved });
+  }
+  const offered = (plan.sections ?? []).filter((entry) => entry.offered && entry.rows?.length);
+  if (!offered.length) return plan;
+  const ids = offered.flatMap((entry) => entry.rows!.map((row) => row.id));
+  const types = new Map<string, string | null>();
+  for (const batch of chunks(ids)) {
+    const { data, error } = await client.from("task_checklist_items").select("id, work_type").eq("user_id", userId).in("id", batch);
+    if (error) throw error;
+    for (const item of data) types.set(item.id, item.work_type && STITCH_TYPE.test(item.work_type) ? item.work_type : null);
+  }
+  return { ...plan, sections: plan.sections.map((entry) => {
+    if (!entry.offered || !entry.rows?.length) return entry;
+    const size = periodOf(entry.rows.map((row) => row.text));
+    // One row keeps the last one's words and type, as craft_convert writes it; a longer repeat starts at its first row.
+    const taken = size > 1 && size <= REPEAT_LINES_MAX ? entry.rows.slice(0, size) : entry.rows.slice(-1);
+    const fallback = entry.row_word === "round" ? "Round" : "Row";
+    const lines: RepeatLine[] = taken.map((row) => ({ words: (rowWords(row.text) || fallback).slice(0, LINE_WORDS_MAX), stitch_type: types.get(row.id) ?? null, stitch_change: 0 }));
+    return { ...entry, repeat: { lines, rows: entry.rows.length } };
+  }) };
+}
+
+function repeatLines(value: unknown): RepeatLine[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > REPEAT_LINES_MAX) bad(`lines must be a list of 1 to ${REPEAT_LINES_MAX}`);
+  return (value as unknown[]).map((entry) => {
+    const line = record(entry);
+    onlyKeys(line, ["words", "stitch_type", "stitch_change"]);
+    const words = typeof line.words === "string" ? line.words.trim() : "";
+    if (!words || words.length > LINE_WORDS_MAX) bad(`Each line needs words, up to ${LINE_WORDS_MAX} characters`);
+    if (line.stitch_type !== undefined && line.stitch_type !== null && (typeof line.stitch_type !== "string" || !STITCH_TYPE.test(line.stitch_type))) bad("stitch_type must be a stitch type name");
+    return { words, stitch_type: (line.stitch_type as string | null | undefined) ?? null, stitch_change: line.stitch_change === undefined ? 0 : int(line.stitch_change, "stitch_change", -1000, 1000) };
+  });
+}
+
 /**
  * POST /api/craft/[id]/convert. `preview` (first?: { "<section key>": first_row }): every section's stretch that would become
- * a measured repeat, exactly, with its fingerprint; nothing is written. `commit` (choices: [{ part_id, key, first_row?,
- * fingerprint }]): only the chosen sections change, refused whole (409 stale) when any differs from its preview.
+ * a measured repeat, exactly, with its repeat's lines and fingerprint; nothing is written. `commit` (choices: [{ part_id,
+ * key, first_row?, fingerprint, lines?, estimate_repeats? }]): only the chosen sections change, refused whole (409 stale)
+ * when any differs from its preview. Lines and an estimate are saved with the conversion (087) or nothing is.
  */
 export async function writeConvert(client: Client, userId: string, projectId: string, raw: unknown) {
   const body = record(raw);
@@ -741,15 +826,13 @@ export async function writeConvert(client: Client, userId: string, projectId: st
     const keys = Object.keys(map);
     if (keys.length > 200) bad("first may name at most 200 sections");
     for (const key of keys) { if (!/^[st]:[0-9a-f-]{36}$/i.test(key)) bad("first must map section keys to a first row"); int(map[key], "first row", 1, 100_000); }
-    return map;
+    return map as Record<string, number>;
   };
   if (body.action === "preview") {
     onlyKeys(body, ["action", "first"]);
     const first = firsts(body.first);
     await craftProjectIn(client, userId, projectId);
-    const { data, error } = await client.rpc("craft_convert_preview", { p_user_id: userId, p_project_id: projectId, ...(first ? { p_first: first as Json } : {}) });
-    if (error) rpcFailure(error);
-    return { result: data as unknown as RpcResult };
+    return { result: await convertPreviewOf(client, userId, projectId, first) as unknown as RpcResult };
   }
   if (body.action === "commit") {
     onlyKeys(body, ["action", "choices"]);
@@ -757,13 +840,18 @@ export async function writeConvert(client: Client, userId: string, projectId: st
     if (!Array.isArray(raws) || raws.length < 1 || raws.length > 200) bad("choices must be a list of 1 to 200 sections");
     const choices = (raws as unknown[]).map((entry) => {
       const choice = record(entry);
-      onlyKeys(choice, ["part_id", "key", "first_row", "fingerprint"]);
+      onlyKeys(choice, ["part_id", "key", "first_row", "fingerprint", "lines", "estimate_repeats"]);
       if (typeof choice.key !== "string" || !/^[st]:[0-9a-f-]{36}$/i.test(choice.key)) bad("key must be a section key");
       return { part_id: uuid(choice.part_id, "part_id"), key: (choice.key as string).toLowerCase(), fingerprint: fingerprint(choice.fingerprint),
-        ...(choice.first_row !== undefined && choice.first_row !== null ? { first_row: int(choice.first_row, "first_row", 1, 100_000) } : {}) };
+        ...(choice.first_row !== undefined && choice.first_row !== null ? { first_row: int(choice.first_row, "first_row", 1, 100_000) } : {}),
+        ...(choice.lines !== undefined ? { lines: repeatLines(choice.lines) } : {}),
+        ...(choice.estimate_repeats !== undefined ? { estimate_repeats: optional(choice.estimate_repeats, (v) => int(v, "estimate_repeats", 0, 2000)) } : {}) };
     });
     await craftProjectIn(client, userId, projectId);
-    const { data, error } = await client.rpc("craft_convert", { p_user_id: userId, p_project_id: projectId, p_choices: choices as unknown as Json });
+    const withLines = choices.some((choice) => "lines" in choice || "estimate_repeats" in choice);
+    const { data, error } = await client.rpc(withLines ? "craft_convert_lines" : "craft_convert", { p_user_id: userId, p_project_id: projectId, p_choices: choices as unknown as Json });
+    // PGRST202: the database doesn't have craft_convert_lines yet (the minutes between the app and 087).
+    if (error?.code === "PGRST202") throw new CraftWriteError(409, "Not converted: saving the repeat’s lines isn’t available yet. Nothing was changed; try again later.", "not_ready");
     if (error) rpcFailure(error);
     const result = data as RpcResult;
     const fresh = await view(client, userId, projectId);

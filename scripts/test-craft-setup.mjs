@@ -147,19 +147,19 @@ await test("STOP: no numbered items at all", () => {
   assert.deepEqual(plan.stops, ["No checklist item starts with “Row N”, “Rnd N” or “Round N”, so there is nothing to count yet."]);
   assert.equal(planCraftSetup({ ...snapOf([]), tasks: [], items: [] }).ok, false);
 });
-await test("STOP: an item already linked to a craft part", () => {
+await test("STOP: an item already on a craft screen piece", () => {
   const snap = mittens();
   itemOf(snap, "Mitten 2 · Thumb:", "Rnd 3 ·").craft_part_id = "some-part";
   const plan = planCraftSetup(snap);
   assert.equal(plan.ok, false);
-  assert.match(plan.stops[0], /^One checklist item is already linked to a craft part \(for example “Rnd 3 · knit” on “Mitten 2 · Thumb: pick-up \+ rnds 1–15”\)\.$/);
+  assert.match(plan.stops[0], /^One checklist item is already on a craft screen piece \(for example “Rnd 3 · knit” on “Mitten 2 · Thumb: pick-up \+ rnds 1–15”\)\.$/);
 });
 await test("STOP: more than 2,000 rows in one part; 2,000 is fine", () => {
   const big = (n) => snapOf([{ title: "Blanket", rows: Array.from({ length: n }, (_, i) => [`Row ${i + 1}`]) }]);
   assert.equal(planCraftSetup(big(2000)).ok, true);
   const plan = planCraftSetup(big(2001));
   assert.equal(plan.ok, false);
-  assert.deepEqual(plan.stops, ["“s1” goes up to row 2,001; one part can hold at most 2,000."]);
+  assert.deepEqual(plan.stops, ["“s1” goes up to row 2,001; one piece can hold at most 2,000."]);
   assert.equal(planCraftSetup(snapOf([{ title: "B", rows: [["Row 1"], ["Row 5000"]] }])).ok, false);
 });
 await test("STOP: a range or a zero is never read as one row", () => {
@@ -298,7 +298,7 @@ await test("Create body: fingerprint, craft and one name per part; anything else
   assert.deepEqual(parseCreateBody({ fingerprint: fp, craft: "knit", names: [" Cuff "] }, 1), { ok: true, value: { fingerprint: fp, craft: "knit", names: ["Cuff"] } });
   for (const [body, error] of [
     [null, /JSON object/], [{ fingerprint: fp, craft: "knit", names: ["a"], extra: 1 }, /Unknown field: extra/], [{ fingerprint: "x", craft: "knit", names: ["a"] }, /fingerprint/],
-    [{ fingerprint: fp, craft: "weave", names: ["a"] }, /craft must be/], [{ fingerprint: fp, craft: "knit", names: [] }, /one name per part/],
+    [{ fingerprint: fp, craft: "weave", names: ["a"] }, /craft must be/], [{ fingerprint: fp, craft: "knit", names: [] }, /one name per piece/],
     [{ fingerprint: fp, craft: "knit", names: ["  "] }, /needs a name/], [{ fingerprint: fp, craft: "knit", names: ["x".repeat(81)] }, /at most 80/],
     [{ fingerprint: fp, craft: "knit", names: ["a\u0007"] }, /control/], [{ fingerprint: fp, craft: "knit", names: [5] }, /text/],
   ]) { const r = parseCreateBody(body, 1); assert.equal(r.ok, false); assert.match(r.error, error); }
@@ -517,10 +517,10 @@ await test("SSR setup preview (mittens, S4): 2 named parts as labelled inputs, f
   assert.match(html, /<h1>Set up craft screen<\/h1>/);
   assert.match(html, /Preview · nothing is saved until Create/);
   assert.equal((html.match(/<input [^>]*value="Mitten \d"/g) ?? []).length, 2);
-  assert.match(html, /<label class="craft-setup-name"><span>Part 1 name<\/span><input maxLength="100" value="Mitten 1"\/><\/label>/);
-  assert.match(html, /Rounds · 99 in all · now round 15 · stitches change · 14 of 99 rounds ticked/);
-  assert.match(html, /Rounds · 99 in all · now round 1 · stitches change · 0 of 99 rounds ticked/);
-  assert.match(html, /The round numbers start again inside this part, so the screen counts its rounds straight through, 1 to 99\. Each round keeps its pattern text\./);
+  assert.match(html, /<label class="craft-setup-name"><span>Piece 1 name<\/span><input maxLength="100" value="Mitten 1"\/><\/label>/);
+  assert.match(html, /Rounds · 99 in all · now round 15 · stitches change · 14 of 99 rounds done/);
+  assert.match(html, /Rounds · 99 in all · now round 1 · stitches change · 0 of 99 rounds done/);
+  assert.match(html, /The round numbers start again inside this piece, so the screen counts its rounds straight through, 1 to 99\. Each round keeps its pattern text\./);
   assert.match(html, /Stitch counts: nothing to fill · 3,288 stitches in all/);
   assert.match(html, /<li data-active="true">/);
   assert.equal((html.match(/data-active/g) ?? []).length, 1);
@@ -528,7 +528,7 @@ await test("SSR setup preview (mittens, S4): 2 named parts as labelled inputs, f
   assert.match(html, /Plain steps <span class="craft-setup-count">20<\/span>/);
   assert.match(html, /<summary>Show the 20 plain steps<\/summary>/);
   assert.match(html, /<legend>Craft<\/legend><label><input type="radio" name="craft-kind" checked="" value="knit"\/>Knitting<\/label>/);
-  assert.match(html, /<button type="button"[^>]*>Create 2 parts on the craft screen<\/button>/);
+  assert.match(html, /<button type="button"[^>]*>Create 2 pieces on the craft screen<\/button>/);
   assert.doesNotMatch(html, /role="alert"/);
   assert.doesNotMatch(html, /Claude|Anthropic|OpenAI|ChatGPT|GPT/);
 });
@@ -538,7 +538,7 @@ await test("SSR setup preview: gaps are named, swatch items marked, and a STOP s
   gap.items = gap.items.filter((i) => !(i.task_id === cuff && /^Rnd (2[2-8]) /.test(i.text)));
   gap.tasks = gap.tasks.filter((t) => t.id === cuff);
   assert.match(renderSetup(gap), /<p class="craft-setup-gap">Rounds 22–28 are not in the list; the screen goes from 21 to 29\.<\/p>/);
-  assert.match(renderSetup(gap), /14 of 24 rounds ticked/);
+  assert.match(renderSetup(gap), /14 of 24 rounds done/);
   assert.match(renderSetup(snapOf([{ title: "Swatch", is_sample: true, rows: [["Row 1"]] }, { title: "Body", rows: [["Row 1"]] }])), /<strong>\[swatch\] <\/strong>Row 1/);
   const stop = mittens(); itemOf(stop, "Mitten 1 · Cuff", "Rnd 13 ·").text = "Rnd 12–13 · knit";
   const html = renderSetup(stop);
@@ -556,10 +556,10 @@ await test("FR1 SSR near-misses (F4): listed under “Not counted as rounds/rows
   const html = renderSetup(snap);
   assert.match(html, /<section class="craft-setup-section" aria-labelledby="craft-setup-near"><h2 id="craft-setup-near">Not counted as rounds\/rows <span class="craft-setup-count">2<\/span><\/h2>/);
   assert.match(html, /<ul class="craft-setup-near"><li><span>rnd 31 · knit<\/span><small>Mitten 2 · Cuff: cast on \+ rnds 1–31<\/small><\/li><li><span> Rnd 16 · knit<\/span><small>Mitten 2 · Thumb gusset: rnds 1–17<\/small><\/li><\/ul>/);
-  assert.match(html, /Create 2 parts on the craft screen/, "near-misses don't stop Create");
+  assert.match(html, /Create 2 pieces on the craft screen/, "near-misses don't stop Create");
 });
 await test("partFacts, sendCreate and sendRemove turn replies into plain words", async () => {
-  assert.equal(partFacts({ ...planCraftSetup(snapOf([{ title: "Thumb", rows: rnds(1, 15, 0, 14) }])).parts[0], current_row: null }), "Rounds · 15 in all · all ticked · 14 stitches · 0 of 15 rounds ticked");
+  assert.equal(partFacts({ ...planCraftSetup(snapOf([{ title: "Thumb", rows: rnds(1, 15, 0, 14) }])).parts[0], current_row: null }), "Rounds · 15 in all · all done · 14 stitches · 0 of 15 rounds done");
   const reply = (status, body) => async () => new Response(JSON.stringify(body), { status });
   assert.deepEqual(await sendCreate("p", {}, reply(201, {})), { ok: true });
   assert.deepEqual(await sendCreate("p", {}, reply(409, { error: setup.CRAFT_SETUP_CHANGED, reason: "changed" })), { ok: false, changed: true, message: setup.CRAFT_SETUP_CHANGED });

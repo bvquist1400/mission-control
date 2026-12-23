@@ -270,6 +270,7 @@ await test("S2B 10 the ⋯ menu in the brief's order, then slice 1's lines, Rese
   const view = buildCraftView(project([mitten1(HAND(20)), mitten2()]));
   const lines = menuLines(render({ ...view, conversions_open: 1, can_remove: true, ravelry: { available: true, connected: true, links: [], yarns: [] } }));
   assert.deepEqual(lines, ["Fix count…", "Ripped back…", "Undo last change…", "Undo rounds…", "Adjust time…", "Timer break time…", "Add a note…", "Yarn & tools", "Ravelry…", "Keep screen awake", "Projects", "Pieces…", "Open project page",
+    "Edit section…",
     "Convert this project…", "Switch back to listed rounds…", "Check round labels…", "Reset craft screen…", "Remove from craft screen"]);
   assert.equal(menuLines(render(view)).includes("Ravelry…"), false, "no Ravelry line without Ravelry");
 });
