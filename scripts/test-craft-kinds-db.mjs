@@ -520,7 +520,7 @@ await test("F7 · Mittens copy · the match route takes the two hands, whose tit
   const [one, two] = (await A.segments(p)).filter((s) => s.kind === "measured");
   const reply = await A.post(p, "match", { action: "match", segment_id: two.id, match_segment_id: one.id });
   assert.equal(reply.body.result?.status, "ok", JSON.stringify(reply.body).slice(0, 300));
-  const v = await A.pickPart(p, "Mitten 2");
+  await A.pickPart(p, "Mitten 2");
   await sizes(p, 31, 1);
   assert.match(wordsOf(screenHtml(await A.load(p))), /Mitten 1 reached at 3\b/);
 });

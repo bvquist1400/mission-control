@@ -3,8 +3,8 @@
  * "Count is 195?" where a section ends (craft_segments.close_check, on sections whose checklist has a "Count …" step).
  *
  * Remove and Reset refuse while either is on (072/075), because they were once set by hand for work Set up couldn't
- * make again. Set up can now, so a switch nothing was recorded with is turned off just before either runs, and put
- * back if it is refused. One half row or one confirmed count and it stays, and so does the refusal.
+ * make again. Set up can now, so when only switches nothing was recorded with stop either one, they are turned
+ * off and it is asked again; refused again, they go back on. One half row or one confirmed count and it stays, and so does the refusal.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
@@ -82,8 +82,8 @@ export async function turnOnSwitches(client: Client, userId: string, projectId: 
   }
 }
 
-/** Before Remove or Reset: turns unused switches off and returns what to put back, or null when there was nothing to do. */
-export async function turnOffSwitches(client: Client, userId: string, projectId: string): Promise<Switches | null> {
+/** Turns unused switches off and returns what to put back, or null when there was nothing to do. */
+async function turnOffSwitches(client: Client, userId: string, projectId: string): Promise<Switches | null> {
   const state = await readSwitches(client, userId, projectId);
   const on: Switches = {
     parts: state.parts.filter((part) => part.quarters).map((part) => part.id),
@@ -94,12 +94,34 @@ export async function turnOffSwitches(client: Client, userId: string, projectId:
   return on;
 }
 
-export async function putBackSwitches(client: Client, userId: string, saved: Switches | null): Promise<void> {
+async function putBackSwitches(client: Client, userId: string, saved: Switches | null): Promise<void> {
   if (!saved) return;
   try {
     await write(client, userId, saved, true);
   } catch (error) {
     console.error("The crochet half row and count question weren't put back:", error);
+  }
+}
+
+type Refusable = { error: { code?: string; details?: string | null } | null };
+
+/**
+ * Remove's and Reset's call, and once more with the unused switches off when they are all that refuses it (`code`);
+ * refused again, they go back on. Nothing is read or written for a project they don't stop.
+ */
+export async function pastSwitches<T extends Refusable>(client: Client, userId: string, projectId: string, code: string, call: (switched: boolean) => PromiseLike<T>): Promise<T> {
+  const first = await call(false);
+  const keys = String(first.error?.details ?? "").split(",").filter(Boolean);
+  if (first.error?.code !== code || !keys.length || !keys.every((key) => SWITCH_BLOCKERS.includes(key))) return first;
+  const off = await turnOffSwitches(client, userId, projectId);
+  if (!off) return first;
+  try {
+    const again = await call(true);
+    if (again.error) await putBackSwitches(client, userId, off);
+    return again;
+  } catch (error) {
+    await putBackSwitches(client, userId, off);
+    throw error;
   }
 }
 

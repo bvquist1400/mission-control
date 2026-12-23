@@ -13,7 +13,7 @@ import {
 } from "@/lib/craft/setup";
 import { craftSetupFingerprint } from "@/lib/craft/setup-fingerprint";
 import { removeBlockersText } from "@/lib/craft";
-import { SWITCH_BLOCKERS, blockersInUse, putBackSwitches, turnOffSwitches, turnOnSwitches } from "@/lib/craft/crochet-switches";
+import { blockersInUse, pastSwitches, turnOnSwitches } from "@/lib/craft/crochet-switches";
 import {
   parseResetBody, resetBlockerStop, resetCarry, resetCarryLines,
   type CraftResetPreview, type ResetCarryRow, type ResetOldPart,
@@ -142,28 +142,22 @@ export async function resetCraftProject(client: Client, userId: string, projectI
   if (parsed.value.fingerprint !== preview.fingerprint) throw new CraftSetupRefusal(409, CRAFT_SETUP_CHANGED, "changed");
   const { craft: _craft, ...payload } = craftSetupPayload(plan, "other", parsed.value.names);
   void _craft;
-  // Unused crochet switches would make the database refuse; off, the fingerprint it compares is another one.
-  const off = await turnOffSwitches(client, userId, projectId);
-  let fingerprint = preview.fingerprint;
-  if (off) {
-    const { data: now, error: unread } = await client.rpc("craft_reset_preview", { p_user_id: userId, p_project_id: projectId });
-    const reply = now as unknown as { fingerprint: string; blockers: string[] | null } | null;
-    if (unread || !reply || reply.blockers?.some((key) => SWITCH_BLOCKERS.includes(key))) {
-      await putBackSwitches(client, userId, off);
-      throw unread ?? new CraftSetupRefusal(409, CRAFT_RESET_BUSY, "busy");
+  // Turned-off switches change the fingerprint the database compares, so the second call reads it again.
+  const { data, error } = await pastSwitches(client, userId, projectId, "MC75K", async (switched) => {
+    let fingerprint = preview.fingerprint;
+    if (switched) {
+      const now = await client.rpc("craft_reset_preview", { p_user_id: userId, p_project_id: projectId });
+      if (now.error) return { data: null, error: now.error };
+      fingerprint = (now.data as unknown as { fingerprint: string }).fingerprint;
     }
-    fingerprint = reply.fingerprint;
-  }
-  const { data, error } = await client.rpc("craft_reset_project", {
-    p_user_id: userId, p_project_id: projectId, p_plan: payload as unknown as Json, p_fingerprint: fingerprint,
+    return client.rpc("craft_reset_project", { p_user_id: userId, p_project_id: projectId, p_plan: payload as unknown as Json, p_fingerprint: fingerprint });
   });
   if (error) {
-    await putBackSwitches(client, userId, off);
     if (error.code === "MC072") throw new CraftSetupRefusal(409, CRAFT_SETUP_CHANGED, "changed");
     if (error.code === "P0002") throw new CraftSetupRefusal(409, CRAFT_RESET_NOT_ON_SCREEN, "not_on_screen");
     if (error.code === "MC75K") {
       const keys = String((error as { details?: string | null }).details ?? "").split(",").filter(Boolean);
-      throw new CraftSetupRefusal(409, resetBlockerStop(keys), "keeps");
+      throw new CraftSetupRefusal(409, resetBlockerStop(await blockersInUse(client, userId, projectId, keys)), "keeps");
     }
     if (error.code === "22023") throw new CraftSetupRefusal(400, "The reset plan was not accepted. Open the preview again.", "invalid");
     if (error.code === "40P01" || error.code === "55P03") throw new CraftSetupRefusal(409, CRAFT_RESET_BUSY, "busy");
@@ -179,15 +173,13 @@ export async function resetCraftProject(client: Client, userId: string, projectI
 export async function removeCraftProject(client: Client, userId: string, projectId: string) {
   const found = await client.from("craft_projects").select("project_id").eq("user_id", userId).eq("project_id", projectId).single();
   if (found.error) throw found.error;
-  const off = await turnOffSwitches(client, userId, projectId);
-  const { data, error } = await client.rpc("craft_remove_project", { p_user_id: userId, p_project_id: projectId });
+  const { data, error } = await pastSwitches(client, userId, projectId, "MC72R", () => client.rpc("craft_remove_project", { p_user_id: userId, p_project_id: projectId }));
   if (error) {
-    await putBackSwitches(client, userId, off);
     if (error.code === "P0002") throw new CraftSetupRefusal(409, "This project is no longer on the craft screen.", "gone");
     // 072 refuses when the project has things Set up can't make again (links, instructions, …): nothing changed.
     if (error.code === "MC72R") {
       const keys = String((error as { details?: string | null }).details ?? "").split(",").filter(Boolean);
-      throw new CraftSetupRefusal(409, `This project can’t be removed from the craft screen: it has ${removeBlockersText(keys)} that Set up can’t make again.`, "keeps");
+      throw new CraftSetupRefusal(409, `This project can’t be removed from the craft screen: it has ${removeBlockersText(await blockersInUse(client, userId, projectId, keys))} that Set up can’t make again.`, "keeps");
     }
     // S1C re-check (073 carry-over c): a deadlock or lock wait the database gave up on, like Create: nothing changed.
     if (error.code === "40P01" || error.code === "55P03") throw new CraftSetupRefusal(409, CRAFT_REMOVE_BUSY, "busy");
