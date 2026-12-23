@@ -33,7 +33,7 @@ function LastTap({ view, offset }: { view: CraftView; offset: number }) {
 }
 
 /** The footnote's message: what happened, with its one button. `sticky` ones wait for a tap (a failure). */
-export interface Notice { id: number; text: string; tone?: "fail"; button?: { label: string; onClick: () => void }; href?: string; sticky?: boolean }
+export interface Notice { id: number; text: string; tone?: "fail"; button?: { label: string; onClick: () => void }; also?: { label: string; onClick: () => void }; offerSend?: boolean; href?: string; sticky?: boolean }
 
 export interface CounterProps {
   model: CounterModel; view: CraftView; offset: number; carry: number; busy: string | null; offline: boolean; hidden: boolean;
@@ -108,8 +108,9 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
           ) : onRetry ? (
             <div className="ck-announce" data-tone="fail" role="alert"><span>Not saved. The connection dropped.</span><button type="button" onClick={onRetry}>Retry</button><button type="button" onClick={onDismiss} aria-label="Dismiss"><Icon name="close" /></button></div>
           ) : notice ? (
-            <div className="ck-announce" data-tone={notice.tone} role={notice.tone === "fail" ? "alert" : "status"}><span>{notice.text}</span>
+            <div className="ck-announce" data-tone={notice.tone} data-two={notice.also ? "" : undefined} role={notice.tone === "fail" ? "alert" : "status"}><span>{notice.text}</span>
               {notice.button && <button type="button" onClick={notice.button.onClick}>{notice.button.label}</button>}
+              {notice.also && <button type="button" onClick={notice.also.onClick}>{notice.also.label}</button>}
               {notice.href && <a href={notice.href} target="_blank" rel="noopener noreferrer">View ↗</a>}
               {notice.sticky && <button type="button" onClick={onDismiss} aria-label="Dismiss"><Icon name="close" /></button>}</div>
           ) : (

@@ -45,10 +45,28 @@ export function hereFor(view: CraftView, link: RavelryLinkView | null): RavelryP
   return link ? ravelryProgress(view, link.part_id) : null;
 }
 
+/**
+ * The Send a saved timer session offers beside Adjust: the link of the piece on screen, when Ravelry is set up and there is
+ * a percent that differs from the last one sent. Nothing while offline, while a start or pause is unanswered, or for Pace
+ * showing another project. It only opens the Send sheet.
+ */
+export function pauseSendOffer({ view, lastSend, offline, away, unanswered }: {
+  view: CraftView & { ravelry?: RavelryState | null }; lastSend: LastSend | null; offline: boolean; away: boolean; unanswered: boolean;
+}): { part_id: string | null; percent: number } | null {
+  if (offline || away || unanswered || !view.ravelry?.available) return null;
+  const link = linkForPart(view.ravelry, view.active_part?.id ?? null);
+  const here = hereFor(view, link);
+  const percent = here ? percentFor(here, "keep") : null;
+  if (!link || percent === null) return null;
+  return lastSend && lastSend.part_id === link.part_id && lastSend.percent === percent ? null : { part_id: link.part_id, percent };
+}
+
 // ── The line under the project name ──────────────────────────────────────────
 export function RavelryLine({ state, view, lastSend, onLink, onSend, onCard }: {
   state: RavelryState | null | undefined; view: CraftView; lastSend: LastSend | null;
-  onLink: () => void; onSend: () => void; onCard: () => void;
+  onLink: () => void; onSend: () => void;
+  /** Opens "Pattern & yarn"; left out when the line is already inside that sheet. */
+  onCard?: () => void;
 }) {
   if (!state) return null;
   const link = linkForPart(state, view.active_part?.id ?? null);
@@ -67,7 +85,7 @@ export function RavelryLine({ state, view, lastSend, onLink, onSend, onCard }: {
       {link.part_id && <span>· {view.parts.find((part) => part.id === link.part_id)?.name ?? "one piece"}</span>}
       {state.available ? (!sentHere || sentHere.percent !== here) && here !== null && <button type="button" className="rv-go" onClick={onSend}>Send</button>
         : <span>· isn&apos;t set up</span>}
-      <button type="button" className="rv-go rv-card-open" onClick={onCard}>Pattern &amp; yarn</button>
+      {onCard && <button type="button" className="rv-go rv-card-open" onClick={onCard}>Pattern &amp; yarn</button>}
     </p>
   );
 }
@@ -141,8 +159,12 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
   return <Modal open onClose={onClose} title={title}><div className="craft-sheet rv-sheet">{children}</div></Modal>;
 }
 
-export function RavelryCardSheet(props: Parameters<typeof RavelryCard>[0] & { onClose: () => void }) {
-  return <Sheet title="Pattern & yarn" onClose={props.onClose}><RavelryCard {...props} /></Sheet>;
+/** The sheet the Ravelry buttons open: the line that holds Send first, then the card. */
+export function RavelryCardSheet(props: Parameters<typeof RavelryCard>[0] & { onClose: () => void; lastSend: LastSend | null; onSend: () => void }) {
+  return <Sheet title="Pattern & yarn" onClose={props.onClose}>
+    <RavelryLine state={props.state} view={props.view} lastSend={props.lastSend} onLink={props.onLink} onSend={props.onSend} />
+    {props.link && <RavelryCard {...props} />}
+  </Sheet>;
 }
 
 // ── Link sheet: pick or paste → preview → Link and import ────────────────────

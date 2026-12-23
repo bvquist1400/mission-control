@@ -14,6 +14,7 @@ import { snapshotOf } from "./fixtures/craft/s4-fixtures.mjs";
 import { onCounter, screenHtml, wordsOf, menuOf } from "./fixtures/craft/kinds-screen.mjs";
 import { measuredView, piece, section, scanStrings } from "./fixtures/craft/kinds-made.mjs";
 import { createElement } from "react";
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const { planCraftSetup } = await import("../src/lib/craft/setup.ts");
@@ -264,6 +265,71 @@ await test("Words · a saved session and a rip in a sock's heel say rows, while 
   assert.deepEqual(view.recent_sittings[0].rows.map((r) => r.row_word), ["row", "row"]);
   assert.equal(view.frogs[0].row_word, "row");
   assert.match(wordsOf(screenHtml(view)), /Row 12 · /);
+});
+
+// ── Ravelry: Send within one tap (slice 4; nothing is sent without the Send sheet's own tap) ──
+const RAV = await import("../src/components/craft/CraftRavelry.tsx");
+const { CraftCounter } = await import("../src/components/craft/CraftCounter.tsx");
+const link = (part_id = null, title = "Scarf") => ({ part_id, project: { link_id: "l1", title, url: "https://www.ravelry.com/projects/x/scarf", ravelry_id: 1, permalink: "scarf" }, pattern: null });
+const ravelry = (extra = {}) => ({ available: true, links: [link()], yarns: [], ...extra });
+const ravView = (extra = {}) => ({ ...measuredView({ pieces: [piece("Sleeve 1", 10), piece("Sleeve 2", 10)], sections: [section("Sleeve 1", "Ribbing", 1, 10), section("Sleeve 2", "Ribbing", 1, 10)], done: { "Sleeve 1": 4 } }), ravelry: ravelry(extra) });
+const cardSheet = (state, lastSend = null) => {
+  const view = ravView();
+  return renderToStaticMarkup(createElement(RAV.RavelryCardSheet, { state, view, link: state.links[0] ?? null, lastSend, onSend: () => {}, onImportAgain: () => {}, onUnlink: () => {}, onLink: () => {}, onClose: () => {} }));
+};
+const sheetStart = (html) => html.slice(html.indexOf("rv-sheet")).replace(/^rv-sheet">/, "");
+
+await test("Ravelry · the Ravelry sheet starts with the line that holds Send; not set up, not linked and “same as here” read as in Yarn & tools", () => {
+  const linked = sheetStart(cardSheet(ravelry()));
+  assert.match(linked, /^<p class="rv-line" data-linked="">/);
+  const line = linked.slice(0, linked.indexOf("</p>"));
+  assert.match(line, /<span class="rv-pct">20%<\/span> here<\/span><button type="button" class="rv-go">Send<\/button>/);
+  assert.doesNotMatch(line, /Pattern &amp; yarn/, "the sheet is already Pattern & yarn");
+  const same = sheetStart(cardSheet(ravelry(), { percent: 20, at: Date.now(), part_id: null }));
+  assert.match(same.slice(0, same.indexOf("</p>")), /same as here/);
+  assert.doesNotMatch(same.slice(0, same.indexOf("</p>")), />Send</);
+  assert.match(sheetStart(cardSheet(ravelry({ available: false }))), /^<p class="rv-line" data-linked="">.*isn&#x27;t set up/);
+  const none = sheetStart(cardSheet(ravelry({ links: [] })));
+  assert.match(none, /^<p class="rv-line"><b>Ravelry<\/b><span>not linked<\/span><button type="button" class="rv-go">Link project<\/button><\/p>/);
+  assert.equal(none.match(/Link project/g).length, 1, "offered once");
+});
+
+await test("Ravelry · the pause message offers Send only when linked, set up, with a percent that differs from the last one sent, online and answered", () => {
+  const view = ravView(), base = { view, lastSend: null, offline: false, away: false, unanswered: false };
+  const offer = (more = {}) => RAV.pauseSendOffer({ ...base, ...more });
+  assert.deepEqual(offer(), { part_id: null, percent: 20 });
+  assert.equal(offer({ offline: true }), null);
+  assert.equal(offer({ unanswered: true }), null);
+  assert.equal(offer({ away: true }), null, "Pace shows another project");
+  assert.equal(offer({ view: { ...view, ravelry: ravelry({ links: [] }) } }), null);
+  assert.equal(offer({ view: { ...view, ravelry: ravelry({ available: false }) } }), null);
+  assert.equal(offer({ view: { ...view, ravelry: null } }), null);
+  assert.equal(offer({ view: { ...view, parts: [] } }), null, "no percent");
+  assert.equal(offer({ lastSend: { percent: 20, at: 1, part_id: null } }), null, "Ravelry has it");
+  assert.deepEqual(offer({ lastSend: { percent: 15, at: 1, part_id: null } }), { part_id: null, percent: 20 });
+  assert.deepEqual(offer({ lastSend: { percent: 20, at: 1, part_id: "part-9" } }), { part_id: null, percent: 20 }, "another piece's send");
+  // A piece's own link: the piece on the screen (Sleeve 1, 4 of 10).
+  const own = { ...view, ravelry: ravelry({ links: [link("part-0", "Sleeve 1"), link("part-1", "Sleeve 2")] }) };
+  assert.deepEqual(offer({ view: own }), { part_id: "part-0", percent: 40 });
+  // 100% of the rows is sent as 99 unless he picks Finished (the send sheet's rule).
+  const done = measuredView({ pieces: [piece("Scarf", 4)], sections: [section("Scarf", "Body", 1, 4)], done: { Scarf: 4 } });
+  assert.deepEqual(offer({ view: { ...done, ravelry: ravelry() } }), { part_id: null, percent: 99 });
+});
+
+await test("Ravelry · Send sits beside Adjust, never in place of it, and only the message of a saved timer session of this project carries it", () => {
+  const view = ravView();
+  const html = renderToStaticMarkup(createElement(CraftCounter, { model: counterModel(view), view, offset: 0, carry: 0, busy: null, offline: false, hidden: false, day: null, dayPlace: null, awake: false, ravelry: true, notes: 0, undoFinish: false, patternRef: null,
+    notice: { id: 1, text: "18 min saved", button: { label: "Adjust", onClick: () => {} }, also: { label: "Send 40% to Ravelry", onClick: () => {} } }, onDismiss: () => {}, onRetry: null, on: new Proxy({}, { get: () => () => {} }) }));
+  assert.match(html, /<span>18 min saved<\/span><button type="button">Adjust<\/button><button type="button">Send 40% to Ravelry<\/button>/);
+  const screen = readFileSync(new URL("../src/components/craft/CraftScreen.tsx", import.meta.url), "utf8");
+  assert.equal(screen.match(/offerSend: true/g)?.length, 1, "one place sets it");
+  assert.match(screen, /const adjust = saved \? \{ offerSend: true, button: \{ label: "Adjust"/);
+  // Under a minute there is no saved session, and a session saved for another project returns before this line.
+  assert.match(screen, /say\(savedElsewhereText\(saved, other\)\); return; \}[\s\S]{0,200}const adjust = saved \?/);
+  assert.match(screen, /say\("Under a minute, so nothing was saved\."\)/);
+  assert.match(screen, /pauseSendOffer\(\{ view, lastSend, offline, away, unanswered: quiet\.waiting\(\) !== null \|\| busy === "timer" \}\)/);
+  assert.match(screen, /notice\.also && <button type="button" onClick=\{notice\.also\.onClick\}>\{notice\.also\.label\}<\/button>/, "Pace's line too");
+  assert.equal(screen.match(/setRavelrySheet\("send"\)/g)?.length, 4, "every way in only opens the Send sheet");
 });
 
 // ── The harness: one failure or hang must not hide another ───────────────────

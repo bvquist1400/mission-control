@@ -17,7 +17,7 @@ import { BreakTime } from "@/components/craft/CraftBreakTime";
 import {
   VIEW_REFRESH_MS, checkBatches, clockOffsetMs, frogReason, minutesText, newIdempotencyKey, savedSittingText, sittingRowsAddedText, timerElapsedAt, writeFailureText, type RowWord,
 } from "@/lib/craft/actions";
-import { RavelryCardSheet, RavelryLinkSheet, RavelrySendSheet, hereFor, ravelryCall, sendResultText, type LastSend, type SendResult } from "@/components/craft/CraftRavelry";
+import { RavelryCardSheet, RavelryLinkSheet, RavelrySendSheet, hereFor, pauseSendOffer, ravelryCall, sendResultText, type LastSend, type SendResult } from "@/components/craft/CraftRavelry";
 import { linkForPart, type RavelryState } from "@/lib/ravelry/types";
 import { GearSheet, type GearFocus } from "@/components/craft/CraftGear";
 import { percentFor } from "@/lib/ravelry/progress";
@@ -194,7 +194,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     const today = result?.today_minutes ?? fresh?.today.minutes ?? 0;
     if (saved && saved.project_id !== projectId) { if (saved.ended_by === "break") setCarry(null); say(savedElsewhereText(saved, other)); return; }
     // The sitting just saved can be put right at once (forgot to start, forgot to pause). Its version comes with the fresh view; else the sheet reads it.
-    const adjust = saved ? { button: { label: "Adjust", onClick: () => setAdjusting({ kind: "sitting", sitting: fresh?.recent_sittings.find((sitting) => sitting.id === saved.session_id)
+    const adjust = saved ? { offerSend: true, button: { label: "Adjust", onClick: () => setAdjusting({ kind: "sitting", sitting: fresh?.recent_sittings.find((sitting) => sitting.id === saved.session_id)
       ?? { id: saved.session_id, date: saved.session_date, minutes: saved.minutes, started_at: saved.started_at, ended_at: saved.ended_at, updated_at: null } }) } } : {};
     if (saved?.ended_by === "break") { setCarry(null); say(`Timer ended at your break time · ${minutesText(saved.minutes)} saved. Add back is in Pace.`, adjust); return; }
     if (saved && out.action === "pause") say(`${minutesText(saved.minutes)} saved`, adjust);
@@ -413,6 +413,10 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   }
   const breakTime = shown && <BreakTime projectId={shown.project.id} craft={shown.craft} minutes={shown.break_minutes} partId={shownPart?.id ?? null} row={shownPart?.current_row ?? null} locked={busy !== null || offline} onSet={setBreak} />;
   const ravelryLink = linkForPart(view.ravelry, part?.id ?? null);
+  // A saved timer session's message also offers Send. Worked out now, so it goes once Ravelry has it or the connection drops.
+  const sendOffer = notice?.offerSend ? pauseSendOffer({ view, lastSend, offline, away, unanswered: quiet.waiting() !== null || busy === "timer" }) : null;
+  const message = notice && sendOffer
+    ? { ...notice, also: { label: `Send ${sendOffer.percent}% to Ravelry`, onClick: () => { hush(); setRavelrySheet("send"); } } } : notice;
 
   // ── Counting ───────────────────────────────────────────────────────────────
   const undoOf = (reply: SendReply, key: string): Partial<Notice> => {
@@ -669,7 +673,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
             adjust: (sitting) => { hush(); setAdjusting({ kind: "sitting", sitting: { ...sitting, project_id: paceId } }); }, remove: (sitting) => { void removeSitting(sitting); } }} />
       ) : (
         <div className="ck-panes">
-          <CraftCounter model={model} view={view} offset={offset} carry={carrySeconds} busy={busy} offline={offline} hidden={reading} notice={notice} day={dayLine} dayPlace={dayPlace}
+          <CraftCounter model={model} view={view} offset={offset} carry={carrySeconds} busy={busy} offline={offline} hidden={reading} notice={message} day={dayLine} dayPlace={dayPlace}
             onDismiss={() => { hush(); setUnsent(null); }} onRetry={retry} awake={screenOn} ravelry={ravelryOpen} notes={rowNotes} undoFinish={Boolean(finishing || reachedUndo || hasRows)} patternRef={patternButton}
             on={{ projects: () => setSheet("projects"), parts: () => setSheet("parts"), timer: () => { void toggleTimer(); }, elsewhere: () => { void pauseElsewhere(); }, adjust: openAdjust, pace: () => showMode("pace"), awake: toggleAwake, cue, next: nextRow, undo: undoFinish, count: setCount,
               note: () => setSheet("note"), pattern: () => showTab("pattern"), ravelry: openRavelry }} />
@@ -679,7 +683,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
               ravelryLink: () => setRavelrySheet("link"), ravelrySend: () => setRavelrySheet("send"), ravelry: openRavelry }} />
         </div>
       )}
-      {mode === "pace" && <PaceNote offline={offline} retry={retry} notice={notice} onDismiss={() => { hush(); setUnsent(null); }} />}
+      {mode === "pace" && <PaceNote offline={offline} retry={retry} notice={message} onDismiss={() => { hush(); setUnsent(null); }} />}
 
       {adjusting && <AdjustTimeSheet target={adjusting} serverNow={view.server_now} offset={offset} rows={(shown ?? view).row_states} today={view.today.date} word={shownPart?.row_word === "row" ? "row" : shownPart ? "round" : word} onRead={readSitting} onSave={saveAdjust}
         onClose={(unsure) => { setAdjusting(null); if (unsure) { void refresh(); setLooks((n) => n + 1); } }} />}
@@ -742,7 +746,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
       {ravelrySheet === "again" && ravelryLink && <RavelryLinkSheet projectId={projectId} view={view} again={{ ravelry_id: ravelryLink.project.ravelry_id, url: ravelryLink.project.url, part_id: ravelryLink.part_id }}
         onClose={() => setRavelrySheet(null)} onLinked={(next) => { accept(next); setRavelrySheet(null); say("Imported again from Ravelry."); }} />}
       {ravelrySheet === "send" && ravelryLink && <RavelrySendSheet projectId={projectId} view={view} link={ravelryLink} onClose={() => setRavelrySheet(null)} onSent={onRavelrySent} />}
-      {ravelrySheet === "card" && view.ravelry && <RavelryCardSheet state={view.ravelry} view={view} link={ravelryLink} busy={ravelryBusy} onClose={() => setRavelrySheet(null)}
+      {ravelrySheet === "card" && view.ravelry && <RavelryCardSheet state={view.ravelry} view={view} link={ravelryLink} busy={ravelryBusy} lastSend={lastSend} onSend={() => setRavelrySheet("send")} onClose={() => setRavelrySheet(null)}
         onLink={() => setRavelrySheet("link")} onImportAgain={() => setRavelrySheet("again")} onUnlink={() => { void unlinkRavelry(); }}
         onEditGear={(focus) => { setRavelrySheet(null); setGearFocus(focus); }} />}
       {gearFocus && <GearSheet projectId={projectId} focus={gearFocus} onClose={() => setGearFocus(null)}
@@ -760,6 +764,7 @@ function PaceNote({ offline, retry, notice, onDismiss }: { offline: boolean; ret
   return (
     <div className="ck-pace-note" role={notice.tone === "fail" ? "alert" : "status"}><span>{notice.text}</span>
       {notice.button && <button type="button" onClick={notice.button.onClick}>{notice.button.label}</button>}
+      {notice.also && <button type="button" onClick={notice.also.onClick}>{notice.also.label}</button>}
       {notice.href && <a href={notice.href} target="_blank" rel="noopener noreferrer">View ↗</a>}
       {notice.sticky && <button type="button" onClick={onDismiss}>Dismiss</button>}
     </div>

@@ -126,6 +126,8 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-announce span { min-width: 0; padding: 6px 0; overflow-wrap: anywhere; }
 .ck-left .ck-announce button, .ck-announce a { flex: none; min-height: 44px; padding: 0 8px; font-size: 14px; text-decoration: underline; }
 .ck-announce[data-tone="fail"] { outline: 1px solid var(--clay-accent); outline-offset: -1px; }
+/* Two buttons (Adjust and Send): a narrow phone drops them under the words. */
+.ck-announce[data-two] { flex-wrap: wrap; row-gap: 0; }
 
 /* ── Dialogs: Your projects, Counter options, Match, Undo last change ── */
 .ck-dialog { width: min(440px, 94vw); max-height: 88dvh; margin: auto; padding: 0; overflow: auto; border: 1px solid var(--clay-rule); border-radius: 20px; background: var(--clay-base); color: var(--clay-ink); box-shadow: 0 20px 75px color-mix(in srgb, var(--clay-ink) 16%, transparent); font-size: 15px; }
