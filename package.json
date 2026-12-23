@@ -122,6 +122,7 @@
     "test:craft-kinds": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-kinds.mjs",
     "test:craft-kinds-db": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-kinds-db.mjs",
     "test:craft-086-db": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-086-db.mjs",
+    "test:craft-087-db": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-087-db.mjs",
     "test:craft-db": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-db.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-setup-db.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-s2-db.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-s3-db.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-s3-fr3-db.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-s3-fr4-db.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-s3-fr5-db.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-s4-db.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-e3-db.mjs"
   },
   "dependencies": {

@@ -4589,6 +4589,10 @@ export type Database = {
         Args: { p_choices: Json; p_project_id: string; p_user_id: string }
         Returns: Json
       }
+      craft_convert_lines: {
+        Args: { p_choices: Json; p_project_id: string; p_user_id: string }
+        Returns: Json
+      }
       craft_convert_plan: {
         Args: { p_first?: Json; p_project_id: string; p_user_id: string }
         Returns: Json
