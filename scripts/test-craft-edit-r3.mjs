@@ -149,6 +149,15 @@ await test("R3.1 · a needle size, or any other length, makes the words unclear:
     besideWords(await readers(s), "11 in", words);
   }
 });
+await test("R4 · a tail's, a cable's or a band's size is not the section's length: the saved length is said beside the words", async () => {
+  for (const words of ["Leave an 8-inch tail, work until foot is long enough", "Work with a 16-inch cable until foot is long enough", "Leave a tail of 8 inches and work until long enough",
+    "Leave a yarn tail 8 in long", "Join the 5 cm cord, work until long enough", "Work a chain 8 in long", "Knit a 2-in band until long enough", "Knit a 2 in. band until long enough", "Knit a 2 inch band until long enough", "Knit a 5 cm band until long enough"]) {
+    const s = section(words, 9, "in");
+    await s.save({ measure_amount: 10 });
+    besideWords(await readers(s), "10 in", words);
+  }
+  assert.equal(N.lengthWords("foot 2-1/2 in long", 4, "in"), "foot 4 in long", "a hyphen inside the number is the number's");
+});
 await test("R3.1 · numbers that are plainly counts stay beside a length that changes", async () => {
   for (const [words, after] of [["60 stitches until foot 8 in long", "60 stitches until foot 10 in long"], ["k2, p2 rib until cuff 8 in long", "k2, p2 rib until cuff 10 in long"],
     ["Repeat rounds 1–4 until foot 8 in long", "Repeat rounds 1–4 until foot 10 in long"], ["2x2 rib until cuff 8 in long", "2x2 rib until cuff 10 in long"]]) {

@@ -38,7 +38,7 @@ const NUMBER = `(?:${FRACTION}|[¼-¾⅐-⅞]|(?:[0-9]+(?:[.,][0-9]+)?|\\.[0-9]+
 /** Every number in the words, a range ("2 1/2–3 1/2", "6 to 8") as one. */
 const SPANS = new RegExp(`(${NUMBER})(?:(?:\\s*[-‑–—−]\\s*|\\s+to\\s+)(${NUMBER}))?`, "gi");
 const UNIT = /^\s*[-‑]?\s*(inches|inch|ins?|cms?|centimet(?:er|re)s?|["”″]|''|’’)(?![A-Za-z0-9])/i;
-/** After "8 in": words that make it inches. "the 60 in pattern" is stitches; "8 in ribbing" could be either, so it is unclear. */
+/** After a length: words that leave it one. "the 60 in pattern" is stitches; "8 in ribbing" could be either and "2 cm band" is a band's size, so they are unclear. */
 const INCHES_NEXT = /^\.?\s*(?:$|[^\sA-Za-z0-9]|(?:long|length|tall|high|height|wide|width|deep|depth|from|above|below|past|beyond|under|over|of|overall|altogether|measured|measuring|when|after|around|across|or|and|at|then|to|up|down|along|on|in|with|as|is|unstretched|stretched|blocked|if|straight|square|until|between|including|inside)\b)/i;
 const STITCHES_BEFORE = /\b(?:the|all|these|those|remaining|rem)\s+$/i;
 const STITCHES_NEXT = /^\s+(?:pattern|patt|the|rib|ribbing|stockinette|stocking|garter|seed|moss|lace|established|each|every|rounds?|rows?|rnds?)\b/i;
@@ -48,6 +48,10 @@ const NOT_AFTER = /^\.?\s*(?:(?:less|short|shorter|shy|before|away|apart|per|by|
 /** Numbers that are plainly counts or names, beside a length: "60 stitches", "k2, p2", "rows 1–4", "2nd", "2x2 rib". */
 const COUNT_AFTER = /^(?:(?:st|nd|rd|th)\b|[\s-]*(?:(?!(?:mm|cm|in|m|ft|feet|yds?|yards?|until|to|for|and|or|then|from|with|at|on)\b)[a-z]+\s+)?(?:sts?|stitch(?:es)?|rnds?|rounds?|rows?|reps?|repeats?|times|ridges?)\b|\s*[x×]\s*[0-9]+\s*rib)/i;
 const COUNT_BEFORE = /(?:[A-Za-z]|\b(?:cast on|bind off|k|p|knit|purl|sl|slip|co|bo|yo|ch|chain|sc|dc|hdc|tr|dec|inc|decrease|increase|rows?|rounds?|rnds?|chart|step|section|sleeve|sock|mitten|glove|cuff|piece|side|panel|part)\s+)$/i;
+/** "8-inch tail" sizes something else: with a hyphen only "2-1/2-inch long", ending the words, is a length. */
+const HYPHEN = /^\s*[-‑]/, HYPHEN_NEXT = /^\s+long[\s.?]*$/i;
+/** With a length, it could be theirs ("a tail of 8 inches"). */
+const STRANDS = /\b(?:tails?|cables?|cords?|chains?)\b/i;
 /** Needles, hooks and gauge: the words name another size. */
 const TOOLS = /\b(?:needles?|circulars?|circs?|dpns?|hooks?|gauge|tension|swatch)\b|\b(?:US|UK|size)\s*#?[0-9]|\b(?:sts?|stitch(?:es)?|rows?|rounds?|rnds?)\s*(?:per\b|\/)|=/i;
 /** A measurement whose number isn't written as one ("eight inches", "6 feet", "half an inch"). */
@@ -66,14 +70,16 @@ function readLengths(words: string): { one: Found | null; none: boolean } {
       if (!COUNT_AFTER.test(after) && !COUNT_BEFORE.test(before) && !rib) unclear = true;
       continue;
     }
-    const next = after.slice(unit[0].length), short = /^in$/i.test(unit[1]);
+    // "8 in. band": the period is the unit's when a small letter follows.
+    const next = after.slice(unit[0].length).replace(/^\.(?=\s+[a-z])/, ""), short = /^in$/i.test(unit[1]);
     if (short && /^[0-9]+$/.test(span[0]) && STITCHES_BEFORE.test(before) && STITCHES_NEXT.test(next)) { stitchesIn = true; continue; }
     const low = valueOf(span[1]), high = span[2] === undefined ? low : valueOf(span[2]);
     // “Row 8”: the mark closes a quotation, it isn't inches.
     const quoted = unit[1] === "”" ? before.lastIndexOf("“") > before.lastIndexOf("”") : unit[1] === '"' && (before.match(/"/g)?.length ?? 0) % 2 === 1;
-    if (quoted || (short && !INCHES_NEXT.test(next)) || /[A-Za-z]$/.test(before) || NOT_BEFORE.test(before.trimEnd()) || NOT_AFTER.test(next) || (span[2] !== undefined && low >= high)) { unclear = true; continue; }
+    if (quoted || !(HYPHEN.test(unit[0]) ? HYPHEN_NEXT : INCHES_NEXT).test(next) || /[A-Za-z]$/.test(before) || NOT_BEFORE.test(before.trimEnd()) || NOT_AFTER.test(next) || (span[2] !== undefined && low >= high)) { unclear = true; continue; }
     lengths.push({ start, end: start + span[0].length + unit[0].length, value: high, range: span[2] !== undefined, unit: /^c/i.test(unit[1]) ? "cm" : "in" });
   }
+  if (lengths.length && STRANDS.test(words)) unclear = true;
   const only = lengths.length === 1 ? lengths[0] : null;
   if (OTHER_UNITS.test(only ? `${words.slice(0, only.start)} ${words.slice(only.end)}` : words)) unclear = true;
   return { one: unclear ? null : only, none: !lengths.length && !unclear && !stitchesIn };
