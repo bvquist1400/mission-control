@@ -42,7 +42,7 @@ import {
   startForMinutes,
 } from "@/lib/work-sessions/parse";
 import { minutesToLastTap } from "@/lib/work-sessions/speed-minutes";
-import { ID_CHUNK, chunks, pagedSelect } from "@/lib/supabase/batch";
+import { ID_CHUNK, chunks, limiter, pagedSelect } from "@/lib/supabase/batch";
 import type { WorkSession } from "@/types/database";
 
 export class WorkSessionServiceError extends Error {
@@ -338,13 +338,42 @@ const toPaceSession = (facts: SpeedFacts) => (session: WorkSessionView): PaceSes
   };
 };
 
-interface LoadedProject {
-  project: ProjectRow;
-  sections: Array<{ id: string; name: string; planned_start: string | null; planned_end: string | null }>;
+/** What a project's own forecast and the other projects' speeds both read. Shared between them, so never changed. */
+interface ProjectWork {
   tasks: TaskRow[];
   items: ItemRow[];
   sessions: WorkSessionView[];
   speedFacts: SpeedFacts;
+}
+
+async function loadProjectWork(supabase: SupabaseClient, userId: string, projectId: string): Promise<ProjectWork> {
+  const [{ tasks, items }, sessions] = await Promise.all([
+    loadProjectTasks(supabase, userId, projectId).then(async (rows) => ({ tasks: rows, items: await loadItems(supabase, userId, rows.map((task) => task.id)) })),
+    loadProjectSessions(supabase, userId, projectId),
+  ]);
+  return { tasks, items, sessions, speedFacts: await loadSpeedFacts(supabase, userId, projectId, sessions, items) };
+}
+
+/** How many projects are read side by side. */
+export const PROJECTS_AT_ONCE = 4;
+export type WorkReader = (projectId: string) => Promise<ProjectWork>;
+/**
+ * Pace speed: each project's work is read once, however many estimates use it. A project whose read fails fails for every
+ * one of them, as it did when each read it again. Make one per request (one client, one user); never keep it.
+ */
+export function workReader(supabase: SupabaseClient, userId: string): WorkReader {
+  const run = limiter(PROJECTS_AT_ONCE);
+  const reads = new Map<string, Promise<ProjectWork>>();
+  return (projectId) => {
+    const read = reads.get(projectId) ?? run(() => loadProjectWork(supabase, userId, projectId));
+    reads.set(projectId, read);
+    return read;
+  };
+}
+
+interface LoadedProject extends ProjectWork {
+  project: ProjectRow;
+  sections: Array<{ id: string; name: string; planned_start: string | null; planned_end: string | null }>;
   /** Slice 2 (Pace P3): every open measured section with rows still left (left ≥ 1), whether or not any are unsaved. */
   openSections: OpenMeasuredSection[];
 }
@@ -352,30 +381,35 @@ interface LoadedProject {
 /** An open measured section and the rows it still counts as left (rule 8b), from `openSectionsOf`. */
 export interface OpenMeasuredSection { segment_id: string; part_id: string; left: number }
 
-async function loadProjectData(supabase: SupabaseClient, userId: string, projectId: string): Promise<LoadedProject> {
-  const project = await loadProject(supabase, userId, projectId);
-  const [sectionsResult, tasks, sessions] = await Promise.all([
+async function loadProjectData(supabase: SupabaseClient, userId: string, project: ProjectRow, read: WorkReader): Promise<LoadedProject> {
+  const reading = read(project.id);
+  const [sectionsResult, work, open] = await Promise.all([
     supabase
       .from("project_sections")
       .select("id, name, planned_start, planned_end")
       .eq("user_id", userId)
-      .eq("project_id", projectId),
-    loadProjectTasks(supabase, userId, projectId),
-    loadProjectSessions(supabase, userId, projectId),
+      .eq("project_id", project.id),
+    reading,
+    openMeasuredItems(supabase, userId, project.id, reading),
   ]);
   if (sectionsResult.error) throw sectionsResult.error;
-  const items = await loadItems(supabase, userId, tasks.map((task) => task.id));
-  const speedFacts = await loadSpeedFacts(supabase, userId, projectId, sessions, items);
-  const open = await openMeasuredItems(supabase, userId, projectId, items);
   return {
+    ...work,
     project,
     sections: (sectionsResult.data ?? []) as LoadedProject["sections"],
-    tasks,
-    items: [...items, ...open.items],
-    sessions,
-    speedFacts,
+    items: [...work.items, ...open.items],
     openSections: open.sections,
   };
+}
+
+/** A project's own data and the other projects' speeds, read side by side. */
+async function loadProjectAndRates(supabase: SupabaseClient, userId: string, projectId: string, read = workReader(supabase, userId)): Promise<{ data: LoadedProject; otherRates: CrossProjectRate[] }> {
+  const project = await loadProject(supabase, userId, projectId);
+  const [data, otherRates] = await Promise.all([
+    loadProjectData(supabase, userId, project, read),
+    loadOtherProjectRates(supabase, userId, project.unit_label, projectId, read),
+  ]);
+  return { data, otherRates };
 }
 
 /** The id prefix of the rows an open measured section still counts as left (never stored; see `openMeasuredItems`). */
@@ -392,7 +426,7 @@ let warnedNoMeasured = false;
  * Slice 2 (Pace P3): also returns every open section with rows left (left ≥ 1), so a section whose rows left are all
  * saved but unticked (8 estimated, 8 knitted, the 8th undone) still reads "At least" (it adds no "open:" row).
  */
-async function openMeasuredItems(supabase: SupabaseClient, userId: string, projectId: string, items: ItemRow[]): Promise<{ items: ItemRow[]; sections: OpenMeasuredSection[] }> {
+async function openMeasuredItems(supabase: SupabaseClient, userId: string, projectId: string, reading: Promise<ProjectWork>): Promise<{ items: ItemRow[]; sections: OpenMeasuredSection[] }> {
   const none = { items: [] as ItemRow[], sections: [] as OpenMeasuredSection[] };
   // Fix round 1 (Codex P2-2, Fable P2-3): the project's pieces, not only those with a saved row: a converted section with
   // nothing knitted yet can be a piece's only work, and it still counts its rounds.
@@ -418,6 +452,7 @@ async function openMeasuredItems(supabase: SupabaseClient, userId: string, proje
   if (!segments.length) return none;
   const linesResult = await supabase.from("craft_repeat_lines").select("segment_id, line, stitch_type").eq("user_id", userId).in("segment_id", segments.map((segment) => segment.id));
   if (linesResult.error && !missing(linesResult.error)) throw linesResult.error;
+  const { items } = await reading;
   // The rows Convert took away, per section in their order: the k-th round still to come costs what the k-th taken away
   // did (its stitch count and work type), so converting leaves Pace's minutes and forecast line as they were.
   type Removed = { unit_count?: number | null; work_type?: string | null; craft_row?: number | null };
@@ -462,10 +497,11 @@ async function loadOtherProjectRates(
   supabase: SupabaseClient,
   userId: string,
   unitLabel: string | null,
-  excludeProjectId: string | null
+  excludeProjectId: string | null,
+  read: WorkReader
 ): Promise<CrossProjectRate[]> {
   if (!unitLabel) return [];
-  const pooled = await pooledRatesForUnit(supabase, userId, unitLabel, excludeProjectId);
+  const pooled = await pooledRatesForUnit(supabase, userId, unitLabel, excludeProjectId, read);
   return pooled.rates
     .filter((rate) => rate.scope === "main")
     .map((rate) => ({ work_type: rate.work_type, seconds_per_unit: rate.seconds_per_unit, n_sessions: rate.n_sessions }));
@@ -475,21 +511,18 @@ async function pooledRatesForUnit(
   supabase: SupabaseClient,
   userId: string,
   unitLabel: string,
-  excludeProjectId: string | null
+  excludeProjectId: string | null,
+  read = workReader(supabase, userId)
 ) {
   let query = supabase.from("projects").select("id, name").eq("user_id", userId).eq("unit_label", unitLabel);
   if (excludeProjectId) query = query.neq("id", excludeProjectId);
   const { data, error } = await query;
   if (error) throw error;
   const projects = (data ?? []) as Array<{ id: string; name: string }>;
-  const loaded = [];
-  for (const project of projects) {
-    const tasks = await loadProjectTasks(supabase, userId, project.id);
-    const items = await loadItems(supabase, userId, tasks.map((task) => task.id));
-    const saved = await loadProjectSessions(supabase, userId, project.id);
-    const sessions = saved.map(toPaceSession(await loadSpeedFacts(supabase, userId, project.id, saved, items)));
-    loaded.push({ project, tasks, items, sessions });
-  }
+  const loaded = await Promise.all(projects.map(async (project) => {
+    const { tasks, items, sessions, speedFacts } = await read(project.id);
+    return { project, tasks, items, sessions: sessions.map(toPaceSession(speedFacts)) };
+  }));
   return {
     projects,
     rates: computePooledRates(loaded),
@@ -519,18 +552,19 @@ function paceInputFrom(data: LoadedProject, today: string, otherProjectRates: Cr
 
 /**
  * Craft estimates (E2): the forecast input `getProjectForecast` builds (the project's sections, tasks, rows and
- * sittings, plus other projects' speeds), for the craft screen's estimate (`src/lib/craft/estimate.ts`).
+ * sittings, plus other projects' speeds), for the craft screen's estimate (`src/lib/craft/estimate.ts`). Several projects
+ * in one request share a `workReader`.
  */
 export async function loadProjectPaceInput(
   supabase: SupabaseClient,
   userId: string,
   projectId: string,
-  today: string
+  today: string,
+  read?: WorkReader
 ): Promise<{ project: { id: string; name: string }; input: PaceInput; openSections: OpenMeasuredSection[] }> {
   requireUuid(projectId, "project_id");
   if (!isDateOnly(today)) bad("today must be YYYY-MM-DD");
-  const data = await loadProjectData(supabase, userId, projectId);
-  const otherRates = await loadOtherProjectRates(supabase, userId, data.project.unit_label, projectId);
+  const { data, otherRates } = await loadProjectAndRates(supabase, userId, projectId, read);
   return { project: { id: data.project.id, name: data.project.name }, input: paceInputFrom(data, today, otherRates), openSections: data.openSections };
 }
 
@@ -549,8 +583,7 @@ export async function getProjectForecast(
   requireUuid(projectId, "project_id");
   const today = options.today ?? etToday(options.now);
   if (!isDateOnly(today)) bad("today must be YYYY-MM-DD");
-  const data = await loadProjectData(supabase, userId, projectId);
-  const otherRates = await loadOtherProjectRates(supabase, userId, data.project.unit_label, projectId);
+  const { data, otherRates } = await loadProjectAndRates(supabase, userId, projectId);
   const forecast = computeForecast(paceInputFrom(data, today, otherRates));
   return {
     project: {
@@ -604,9 +637,8 @@ export async function getProjectPace(
   requireUuid(projectId, "project_id");
   const today = options.today ?? etToday(options.now);
   if (!isDateOnly(today)) bad("today must be YYYY-MM-DD");
-  const data = await loadProjectData(supabase, userId, projectId);
+  const { data, otherRates } = await loadProjectAndRates(supabase, userId, projectId);
   if (!data.project.unit_label) bad("This project doesn't count units (no unit_label), so it has no pace section");
-  const otherRates = await loadOtherProjectRates(supabase, userId, data.project.unit_label, projectId);
   const input = paceInputFrom(data, today, otherRates);
   const forecast = computeForecast(input);
 
