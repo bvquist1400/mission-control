@@ -3,7 +3,7 @@ import { etDateOf } from "@/lib/work-sessions/parse";
 import { LONG_RUN_MINUTES, RIP_CHOICES, SITTING_MAX_MINUTES, countFromCheckText, isCountItemText, timerElapsedAt, type OtherPartRows, type RowState, type RowWord } from "@/lib/craft/actions";
 import type { Database } from "@/types/supabase.generated";
 import type { RavelryState } from "@/lib/ravelry/types";
-import { counterWords, sectionNumbers, stepWithLength, type ReachPlan, type SectionNo, type SectionStart } from "@/lib/craft/counter";
+import { counterWords, saidStep, sectionNumbers, stepWithLength, type ReachPlan, type SectionNo, type SectionStart } from "@/lib/craft/counter";
 import { lastChangeOf, type LoggedChange } from "@/lib/craft/last-change";
 import { needleChangeIn, needlesNow, type NeedleChange } from "@/lib/craft/needles";
 import { matchName, measuredProgressText, measuredPlaces, openPlace, openSectionsOf, type MeasuredPlaces, type RecordedCheck, type CraftPosition, type CraftSections, type MeasuredSegment, type SectionFacts } from "@/lib/craft/measured";
@@ -471,7 +471,8 @@ export function buildCraftView(input: CraftInput) {
     const itemId = places.own.get(segment.id) ?? was?.item_id;
     return itemId && found.measure_amount ? [[itemId, { segment: found, was: was?.text ?? null }] as const] : [];
   }));
-  const said = (itemId: string, text: string) => { const entry = lengthOf.get(itemId); return entry ? stepWithLength(text, entry.was, entry.segment) : text; };
+  const saidOf = (itemId: string, text: string) => { const entry = lengthOf.get(itemId); return entry ? saidStep(text, entry.was, entry.segment) : null; };
+  const said = (itemId: string, text: string) => saidOf(itemId, text)?.text ?? text;
   const saidChange = (change: CraftCounterChange | null) => {
     const segment = change?.check_text ? input.segments.find((entry) => `s:${entry.id}` === change.section_key) : undefined;
     return change && segment ? { ...change, check_text: stepWithLength(change.check_text as string, input.measure_checks?.find((entry) => entry.segment_id === segment.id)?.text, segment) } : change;
@@ -677,7 +678,7 @@ export function buildCraftView(input: CraftInput) {
     // same numbers as that part's Now card. Empty for a one-part project: the reply carries its rows once.
     row_numbers_by_part: Object.fromEntries(parts.filter((part) => part.id !== active_part?.id).map((part) => [part.id, rowNumbersOf(numbersOf.get(part.id) ?? noNumbers)])) as Record<string, Record<number, RowNumber>>,
     reach: active_part && input.reach && input.reach.part_id === active_part.id && input.reach.offered
-      ? { ...input.reach, ...(input.reach.check ? { check: { ...input.reach.check, text: said(input.reach.check.id, input.reach.check.text) } } : {}) } : null,
+      ? { ...input.reach, ...(input.reach.check ? { check: { ...input.reach.check, text: said(input.reach.check.id, input.reach.check.text), said: saidOf(input.reach.check.id, input.reach.check.text) ?? undefined } } : {}) } : null,
     // 084: the screen part's sections as the database reads them (line in the repeat, shaping, stitches, measurement), the
     // facts of the current one, and the place a counter tap sends (the server's own when it was read).
     structure: active_part && facts && facts.part_id === active_part.id ? facts : null,

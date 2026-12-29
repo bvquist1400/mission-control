@@ -5,7 +5,7 @@
  */
 import { checkBeforeText, type CraftView } from "@/lib/craft";
 import { UNDO_TOAST_MS, type RowWord } from "@/lib/craft/actions";
-import { lengthWords, measureRest, measureTarget, measureWords, stepWords } from "@/lib/craft/counter";
+import { measureRest, measureTarget, measureWords, saidLength, stepWords, type SaidLength } from "@/lib/craft/counter";
 import { roundWords, lineInRepeatText, pastEstimateText, repeatCountText, repeatsLabel, sideText, type SectionFacts } from "@/lib/craft/measured";
 import { switchText } from "@/lib/craft/needles";
 
@@ -73,8 +73,11 @@ export function soFarText(facts: Pick<SectionFacts, "measure" | "done"> | null):
 }
 
 /** The measurement and what follows it; a lone "long" stays with its number ("Measure 60 in long"), never on its own. */
-function measureParts(text: string): { target: string; rest: string } {
-  const target = measureTarget(text), rest = measureRest(text);
+function measureParts(said: SaidLength): { target: string; rest: string } {
+  const text = said.text ?? "";
+  // Words that don't take the saved length stay whole under it.
+  if (said.written) return { target: said.target as string, rest: `As written: ${said.written}` };
+  const target = said.target ?? measureTarget(text), rest = said.target === null ? measureRest(text) : said.rest;
   return /^(long|tall|high|wide|deep|around|across)$/i.test(rest) ? { target: `${target} ${rest.toLowerCase()}`, rest: "" } : { target, rest };
 }
 
@@ -83,8 +86,9 @@ function measureCue(view: CraftView): CounterCue {
   const facts = view.current_facts;
   const segment = view.segments.find((entry) => entry.id === view.active_part?.measure?.segment_id);
   // The saved length (Edit section) is what the cue says; the step's words keep the rest.
-  const text = lengthWords(facts?.measure?.text ?? segment?.measure_text ?? null, facts?.measure ? facts.measure.amount : segment?.measure_amount, facts?.measure ? facts.measure.unit : segment?.measure_unit);
-  const { target, rest } = text ? measureParts(text) : { target: "", rest: "" };
+  const said = saidLength(facts?.measure?.text ?? segment?.measure_text ?? null, facts?.measure ? facts.measure.amount : segment?.measure_amount, facts?.measure ? facts.measure.unit : segment?.measure_unit);
+  const text = said.text;
+  const { target, rest } = text ? measureParts(said) : { target: "", rest: "" };
   const match = facts?.match;
   const rows = match?.repeat_rows ?? 1;
   const guide = match && match.reached_count !== null && match.reached_count !== undefined
@@ -105,8 +109,8 @@ function stepCue(view: CraftView, word: RowWord, named: boolean): CounterCue {
 }
 
 /** A listed section that ends in a measuring step: "Measure 3 in" with Mark reached. */
-function reachCue(text: string): CounterCue {
-  const { target, rest } = measureParts(text);
+function reachCue({ text, said }: { text: string; said?: SaidLength }): CounterCue {
+  const { target, rest } = measureParts(said ?? { text, target: null, rest: "", written: null });
   return { kind: "measure", icon: "ruler", title: `Measure ${target}`, text: rest ? capital(rest) : measureTarget(text) === measureWords(text) ? null : capital(measureWords(text)), action: { label: "Mark reached", does: "reach" } };
 }
 
@@ -127,7 +131,7 @@ function cueOf(view: CraftView, word: RowWord): CounterCue {
     return { kind: "finished", icon: null, title: part && part.row_count === 0 && part.reached_sections > 0 ? "Marked reached · nothing was knitted." : "All sections complete.", text: null, action: null };
   }
   // 083: a listed section that ends in a measuring step can be marked reached too (its preview names the rounds it takes out).
-  const measuring = part.measure ? measureCue(view) : view.reach?.check ? reachCue(view.reach.check.text) : null;
+  const measuring = part.measure ? measureCue(view) : view.reach?.check ? reachCue(view.reach.check) : null;
   if (measuring) {
     // A step due before this round ("Cast on 60") comes first; Mark reached, and Match, stay one tap away under it.
     if (!view.due_checks.length) return measuring;

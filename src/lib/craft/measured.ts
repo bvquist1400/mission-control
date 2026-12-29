@@ -8,6 +8,7 @@
  * - The words are Clay's (rule 11): "Repeats completed", "Row 2 of 2", "Next decrease on round 32 (in 5)", "Mark reached".
  */
 import { RIP_CHOICES, runsText, type RowWord } from "@/lib/craft/actions";
+import { writtenWords } from "@/lib/craft/measure-words";
 
 /** craft_position (084): the piece's place. `virtual` = an open measured section's next free number (no row yet). */
 export interface CraftPosition {
@@ -283,7 +284,7 @@ export interface MeasuredPlaces {
 }
 
 /** A step's words without "Check:", spaces and case, to know a section's own step by what it says. */
-const stepKey = (text: string | null | undefined) => (text ?? "").replace(/^\s*check:\s*/i, "").replace(/\s+/g, " ").trim().slice(0, 300).toLowerCase();
+const stepKey = (text: string | null | undefined) => writtenWords(text ?? "").words.replace(/^\s*check:\s*/i, "").replace(/\s+/g, " ").trim().slice(0, 300).toLowerCase();
 
 /**
  * Where each measured section's steps are (rule 8b). A section's OWN measuring step is the one its conversion recorded,

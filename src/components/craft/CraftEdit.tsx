@@ -12,7 +12,7 @@ import { Icon } from "@/components/craft/CraftChrome";
 import { LineFace, LineForm, Stepper, lineSmall } from "@/components/craft/CraftRepeat";
 import type { Send } from "@/components/craft/CraftSheets";
 import type { RowWord } from "@/lib/craft/actions";
-import { lengthWords } from "@/lib/craft/counter";
+import { lengthWords, wordsToSave, writtenWords } from "@/lib/craft/measure-words";
 import { stepWords } from "@/lib/craft/label";
 import { ownName, repeatCountText, sideText } from "@/lib/craft/measured";
 import {
@@ -44,6 +44,15 @@ const stepTitle = (step: ShapingStep, word: RowWord) => `Every ${step.every_rows
 const lineDesc = (line: RepeatLine | undefined) => (line ? [stitchName(line.stitch_type), line.words, changeText(line.stitch_change)].filter(Boolean).join(" · ") : "");
 const stepDesc = (step: ShapingStep | undefined, word: RowWord) => (step ? [stepTitle(step, word), step.first_at !== null ? `first on ${word} ${step.first_at}` : "", step.words ?? "", changeText(step.stitch_change)].filter(Boolean).join(" · ") : "");
 
+/** Where to measure as the knitter wrote it, without the mark a set length can leave on it; typed back to the same, it is unchanged. */
+const whereText = (s: Structure) => writtenWords(s.measure_text ?? "").words;
+const withWhere = (s: Structure, typed: string, saved: Structure): Structure => ({ ...s, measure_text: typed === whereText(saved) ? saved.measure_text : typed || null });
+/** The words as they will read once this draft is saved. */
+function draftLength(s: Structure, saved: Structure): string | null {
+  const unit = s.measure_unit ?? "in";
+  return lengthWords(wordsToSave(saved, { ...s, measure_unit: unit }), s.measure_amount, unit);
+}
+
 /** A field's value as Before / Saved now / Your draft and Pattern changes say it. */
 function fieldText(s: Structure, field: StructureField): string {
   switch (field) {
@@ -53,7 +62,7 @@ function fieldText(s: Structure, field: StructureField): string {
     case "start_stitches": return s.start_stitches === null ? "Not given" : String(s.start_stitches);
     case "measure_amount": return s.measure_amount === null ? "Not given" : String(s.measure_amount);
     case "measure_unit": return s.measure_unit ?? "Not given";
-    case "measure_text": return s.measure_text || "Not given";
+    case "measure_text": return whereText(s) || "Not given";
     case "estimate_repeats": return estimateText(s);
     case "repeat_rows": return many(s.row_word, s.repeat_rows);
     case "kind": return s.kind === "measured" ? "Until it measures" : "Listed";
@@ -108,7 +117,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
     setDraft(after);
     if (!Object.keys(changes).length) { setView({ name: "preview" }); return; }
     setBusy(true);
-    const reply = await send("section", { action: "preview", segment_id: segmentId, changes });
+    const reply = await send("section", { action: "preview", segment_id: segmentId, changes, ...(undo ? { undo: true } : {}) });
     setBusy(false);
     if (!reply.ok) { setError(reply.error ?? "Not loaded. Try again."); return; }
     if ((reply.body?.result as { fingerprint?: string } | undefined)?.fingerprint !== base.fingerprint) { await changedSince(after, base); return; }
@@ -179,7 +188,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
     if (!read || !draft || refusedShape(draft, read)) return;
     const changes = changesBetween(read.structure, draft);
     setBusy(true); setError(null);
-    const reply = await send("section", { action: "commit", segment_id: segmentId, changes, fingerprint: read.fingerprint, done: read.facts.done });
+    const reply = await send("section", { action: "commit", segment_id: segmentId, changes, fingerprint: read.fingerprint, done: read.facts.done, ...(undo ? { undo: true } : {}) });
     if (reply.status === 409 && reply.body?.reason === "stale") { setBusy(false); await changedSince(draft, read); return; }
     if (!reply.ok) { setBusy(false); setError(reply.error ?? "Not saved. Try again."); return; }
     if (undo) { onSaved(null); return; }
@@ -242,8 +251,8 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
         <section className="ce-group" aria-label="Until it measures">
           <h3>Until it measures</h3>
           <button type="button" className="ce-line" onClick={() => open({ name: "measure" })}>
-            <span className="ce-line-words">{draft.measure_amount !== null ? lengthText(draft) : draft.measure_text ? stepWords(draft.measure_text) : "No length given"}
-              <small>{[draft.measure_amount !== null && draft.measure_text ? stepWords(lengthWords(draft.measure_text, draft.measure_amount, draft.measure_unit ?? "in")!) : null, estimateText(draft)].filter(Boolean).join(" · ")}</small></span>
+            <span className="ce-line-words">{draft.measure_amount !== null ? lengthText(draft) : draft.measure_text ? stepWords(whereText(draft)) : "No length given"}
+              <small>{[draft.measure_amount !== null && draft.measure_text ? stepWords(draftLength(draft, read.structure)!) : null, estimateText(draft)].filter(Boolean).join(" · ")}</small></span>
             <Icon name="pen" />
           </button>
         </section>
@@ -270,7 +279,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
           {hero}
           <div className="ce-feature"><h3><Icon name="check" />Reached at {repeatCountText(read.facts.reached_count ?? read.facts.done, draft.repeat_rows, word)}</h3>
             <p>You can correct the words. Your count and the shape of this section stay as they are.</p></div>
-          <label className="ce-field">Where to measure<input value={draft.measure_text ?? ""} maxLength={MEASURE_TEXT_MAX} onChange={(event) => setDraft({ ...draft, measure_text: event.target.value || null })} /></label>
+          <label className="ce-field">Where to measure<input value={whereText(draft)} maxLength={MEASURE_TEXT_MAX} onChange={(event) => setDraft(withWhere(draft, event.target.value, read.structure))} /></label>
           {draft.lines.map((line, i) => (
             <label key={i} className="ce-field">{draft.lines.length > 1 ? `${Word(word)} ${i + 1} instructions` : `${Word(word)} instructions`}
               <textarea rows={3} value={line.words} onChange={(event) => setDraft({ ...draft, lines: draft.lines.map((entry, at) => (at === i ? { ...entry, words: event.target.value } : entry)) })} />
@@ -332,7 +341,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
             {hero}
             <NumberField label="Until it measures" decimal value={item.measure_amount} onChange={(value) => setItem({ ...item, measure_amount: value, measure_unit: value === null ? item.measure_unit : item.measure_unit ?? "in" })} />
             <Seg label="Unit" options={[["in", "in"], ["cm", "cm"]]} value={item.measure_unit ?? "in"} onPick={(value) => setItem({ ...item, measure_unit: value as "in" | "cm" })} />
-            <label className="ce-field">Where to measure<input value={item.measure_text ?? ""} maxLength={MEASURE_TEXT_MAX} onChange={(event) => setItem({ ...item, measure_text: event.target.value || null })} /></label>
+            <label className="ce-field">Where to measure<input value={whereText(item)} maxLength={MEASURE_TEXT_MAX} onChange={(event) => setItem(withWhere(item, event.target.value, read.structure))} /></label>
             <NumberField label="About how many repeats (optional)" value={item.estimate_repeats} onChange={(value) => setItem({ ...item, estimate_repeats: value })} />
             <p className="ce-sub">The estimate helps Pace. You decide when to mark this section reached.</p>
           </>
@@ -378,6 +387,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
         : `${facts.shaping.next.change > 0 ? "Increase" : facts.shaping.next.change < 0 ? "Decrease" : "Shaping"} on ${s.row_word} ${facts.shaping.next.round} · ${facts.shaping.done} of ${facts.shaping.total} done`;
       const changed: [string, string, string][] = [];
       for (const field of ["row_word", "flat", "start_side", "start_stitches", "measure_amount", "measure_unit", "measure_text", "estimate_repeats"] as const) {
+        if (field === "measure_text" && fieldText(before, field) === fieldText(after, field)) continue;
         if (!sameField(before, after, field) && (field !== "start_side" || after.flat)) changed.push([FIELD_NAMES[field], fieldText(before, field), fieldText(after, field)]);
       }
       for (let i = 0; i < Math.max(before.lines.length, after.lines.length); i += 1) {
@@ -421,7 +431,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
     } else {
       const { base, saved } = view;
       const { changed, clashes, merged } = rebase(base.structure, saved.structure, draft);
-      const fields = changed.filter((field) => field !== "repeat_rows" || !changed.includes("lines"));
+      const fields = changed.filter((field) => (field !== "repeat_rows" || !changed.includes("lines")) && (field !== "measure_text" || fieldText(base.structure, field) !== fieldText(saved.structure, field)));
       const take = (mine: boolean) => { const next = merged(mine); setDraft(next); setItem(next); void preview(next, saved); };
       content = (
         <>

@@ -8,10 +8,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, Json } from "@/types/supabase.generated";
 import { loadCraftView, recordedChecks } from "@/lib/craft/loader";
 import { stepWithLength } from "@/lib/craft/counter";
+import { withSavedLength } from "@/lib/craft/measure-words";
 import { CRAFT_CHECK_IDS_MAX, CRAFT_MAX_ROWS, LOWERING_RETIRED_TEXT, addRowsRefusal, raiseWhereText, setTotalRefusalText, type RowWord } from "@/lib/craft/actions";
 import { reachRefusalText, undoRefusalText, type ReachPlan } from "@/lib/craft/counter";
 import { counterRefusalText, inSittingText } from "@/lib/craft/measured";
-import { LINE_WORDS_MAX, REPEAT_LINES_MAX, STITCH_TYPE, carriedSide, periodOf, rowWords, suggestRepeat, type EarlierSection, type RepeatLine } from "@/lib/craft/section-edit";
+import { LINE_WORDS_MAX, MEASURE_TEXT_MAX, REPEAT_LINES_MAX, STITCH_TYPE, carriedSide, periodOf, rowWords, suggestRepeat, type EarlierSection, type RepeatLine } from "@/lib/craft/section-edit";
 import { chunks } from "@/lib/supabase/batch";
 import { queueTaskStatusTransition } from "@/lib/task-status-transitions";
 
@@ -748,20 +749,29 @@ async function sectionSurroundings(client: Client, userId: string, partId: strin
  * fingerprint; `preview` (segment_id, changes): before and after, nothing written; `commit` (segment_id, changes,
  * fingerprint): writes it, refused whole (409 stale) if the section changed since the preview. A section that still
  * lists rounds not knitted becomes measured only through Convert this project…; a measured one goes back to listed
- * rounds only through Switch back (both keep every round knitted).
+ * rounds only through Switch back (both keep every round knitted). A length saved where the words wouldn't show it was set
+ * brings its words along (withSavedLength), in the preview and the commit alike, whoever sends it; `undo` (the editor's
+ * Undo) puts words and length back exactly as sent.
  */
 export async function writeSection(client: Client, userId: string, projectId: string, raw: unknown) {
   const body = record(raw);
   const action = body.action;
   if (action !== "read" && action !== "preview" && action !== "commit") return bad("action must be read, preview or commit");
-  onlyKeys(body, action === "read" ? ["action", "segment_id"] : action === "preview" ? ["action", "segment_id", "changes"] : ["action", "segment_id", "changes", "fingerprint", "done"]);
+  onlyKeys(body, action === "read" ? ["action", "segment_id"] : action === "preview" ? ["action", "segment_id", "changes", "undo"] : ["action", "segment_id", "changes", "fingerprint", "done", "undo"]);
+  if (body.undo !== undefined && typeof body.undo !== "boolean") return bad("undo must be true or false");
   const segmentId = uuid(body.segment_id, "segment_id");
-  const { data: seg, error: segError } = await client.from("craft_segments").select("id, part_id").eq("id", segmentId).eq("user_id", userId).maybeSingle();
+  const { data: seg, error: segError } = await client.from("craft_segments").select("id, part_id, measure_text, measure_amount, measure_unit").eq("id", segmentId).eq("user_id", userId).maybeSingle();
   if (segError) rpcFailure(segError);
   if (!seg) throw new CraftWriteError(404, "Craft section not found", "not_found");
   await partIn(client, userId, projectId, seg.part_id);
-  const changes = action === "read" ? null : body.changes;
-  if (action !== "read" && (!changes || typeof changes !== "object" || Array.isArray(changes))) return bad("changes must be an object");
+  const sent = (action === "read" ? null : body.changes) as Record<string, unknown> | null;
+  if (action !== "read" && (!sent || typeof sent !== "object" || Array.isArray(sent))) return bad("changes must be an object");
+  // Worked out from the section as it is now; one changed since the preview is refused by the commit's fingerprint.
+  const changes = sent && body.undo !== true ? withSavedLength(seg, sent) : sent;
+  const words = changes?.measure_text;
+  if (typeof words === "string" && words !== sent?.measure_text && words.length > MEASURE_TEXT_MAX) {
+    throw new CraftWriteError(400, "Not saved: Where to measure is too long to show the new length with it. Shorten those words, then try again.", "invalid");
+  }
   const print = action === "commit" ? fingerprint(body.fingerprint) : null;
   // The completed count the preview was drawn from. The fingerprint doesn't cover it (a round counted since adds a ticked
   // row), so it is read again right before the commit.

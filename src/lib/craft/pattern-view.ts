@@ -6,7 +6,7 @@
  */
 import type { CraftView } from "@/lib/craft";
 import { rowDescription, runsText, type RowWord } from "@/lib/craft/actions";
-import { hasLength, lengthWords, measureRest, measureTarget, measureWords } from "@/lib/craft/counter";
+import { hasLength, measureRest, measureTarget, measureWords, saidLength } from "@/lib/craft/counter";
 import { soFarText } from "@/lib/craft/counter-view";
 import { lineInRepeatText, repeatCountText, roundWords, shapingText } from "@/lib/craft/measured";
 
@@ -64,9 +64,11 @@ export function patternModel(view: CraftView): PatternModel | null {
     const facts = now ?? view.structure?.sections.find((entry) => entry.segment_id === segment.id) ?? null;
     // The section on the counter says what the counter says; the others, their repeat.
     const words = now ? roundWords(now) : facts?.line?.words;
-    const text = lengthWords(facts?.measure?.text ?? segment.measure_text ?? null, facts?.measure ? facts.measure.amount : segment.measure_amount, facts?.measure ? facts.measure.unit : segment.measure_unit);
+    const said = saidLength(facts?.measure?.text ?? segment.measure_text ?? null, facts?.measure ? facts.measure.amount : segment.measure_amount, facts?.measure ? facts.measure.unit : segment.measure_unit);
     const lines = facts && words ? [[lineInRepeatText(facts, word), sentence(words)].filter(Boolean).join(" · ")] : [];
-    if (text) lines.push(measureTarget(text) === measureWords(text) && !hasLength(text) ? `Go until: ${measureWords(text)}.` : `Go until it measures ${[measureTarget(text), measureRest(text)].filter(Boolean).join(" ")}.`);
+    const text = said.text;
+    if (said.target !== null) lines.push(`Go until it measures ${[said.target, said.rest].filter(Boolean).join(" ")}.${said.written ? ` As written: ${said.written}` : ""}`);
+    else if (text) lines.push(measureTarget(text) === measureWords(text) && !hasLength(text) ? `Go until: ${measureWords(text)}.` : `Go until it measures ${[measureTarget(text), measureRest(text)].filter(Boolean).join(" ")}.`);
     const small: string[] = [];
     if (segment.reached_at) {
       const n = segment.reached_count ?? 0, on = segment.matched_on;
