@@ -75,6 +75,11 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 9px; margin-top: 13px; color: var(--clay-soft); font-size: 15px; }
 .ck-meta > span { display: inline-flex; align-items: center; gap: 9px; min-width: 0; overflow-wrap: anywhere; }
 .ck-meta .ck-i { color: var(--clay-accent); }
+/* "8-inch" and "US 8 / 5.0 mm" are never cut in two; the needles' icon goes with their size, the gauge after it may wrap. */
+.ck-keep { font-style: normal; white-space: nowrap; }
+.ck-meta > .ck-needles { display: block; }
+.ck-needles .ck-keep { display: inline-block; max-width: 100%; white-space: normal; }
+.ck-needles .ck-i { display: inline-block; margin-right: 9px; vertical-align: -4px; }
 .ck-dot { display: inline-block; width: 3px; height: 3px; margin: 0 3px; border-radius: 50%; background: var(--clay-soft); }
 
 /* ── Left: the cue, the buttons, the footnote ── */
@@ -93,9 +98,14 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-cue b { display: block; font-size: 16px; font-weight: 650; text-wrap: pretty; overflow-wrap: anywhere; }
 .ck-cue span { display: block; margin-top: 2px; font-size: 14px; text-wrap: pretty; overflow-wrap: anywhere; }
 .ck-cue > .ck-i { width: 25px; height: 25px; }
+/* While a step is due: the measurement's own row, over the step's card and with no card of its own. Its buttons are away from Done and Next. */
+.ck-measure { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 16px; margin-bottom: 10px; padding: 0 2px; color: var(--clay-soft); font-size: 14px; line-height: 1.35; }
+.ck-measure p { flex: 1 1 130px; min-width: 0; padding-block: 4px; text-align: left; text-wrap: pretty; overflow-wrap: anywhere; }
+.ck-measure small { display: block; margin-top: 2px; font-size: 13px; }
+.ck-measure div { display: flex; flex-wrap: wrap; gap: 0 18px; }
+.ck-left .ck-measure button { min-width: 44px; color: var(--clay-accent); font-size: 14px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 /* Match on the piece's own open section: a quiet line under the measuring words, a full-size target without height. */
 .ck-cue-also { display: inline-block; min-height: 44px; margin-block: -6px -12px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-size: 14px; font-weight: 650; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-.ck-cue-also + .ck-cue-also { margin-inline-start: 18px; }
 .ck-cue-also:disabled { opacity: .5; cursor: default; }
 .ck-outline { border: 1px solid var(--clay-outline); }
 .ck-left .ck-outline { padding: 0 15px; border: 1px solid var(--clay-outline); background: var(--clay-base); color: var(--clay-accent); font-size: 14px; white-space: nowrap; }
@@ -125,7 +135,7 @@ html:has(.craft-main), body:has(.craft-main) { height: 100%; overflow: hidden; o
 .ck-left .ck-phone { display: none; }
 .ck-announce { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; min-height: 44px; padding: 0 8px; border-radius: 12px; background: var(--clay-active); color: var(--clay-accent); font-size: 14px; line-height: 1.2; text-align: center; }
 .ck-announce span { min-width: 0; padding: 6px 0; overflow-wrap: anywhere; }
-.ck-left .ck-announce button, .ck-announce a { flex: none; min-height: 44px; padding: 0 8px; font-size: 14px; text-decoration: underline; }
+.ck-left .ck-announce button, .ck-announce a { flex: none; min-width: 44px; min-height: 44px; padding: 0 8px; font-size: 14px; text-decoration: underline; }
 .ck-announce[data-tone="fail"] { outline: 1px solid var(--clay-accent); outline-offset: -1px; }
 /* Two buttons (Adjust and Send): a narrow phone drops them under the words. */
 .ck-announce[data-two] { flex-wrap: wrap; row-gap: 0; }

@@ -71,6 +71,8 @@ export function CraftPacePage(props: PacePageProps) {
 const waited = (page: PacePageModel) => page.knit_today < page.minutes_today;
 /** "At least 7 h 07 min" may wrap after "At least", never inside the time. */
 const unbroken = (text: string) => (/\d/.test(text) ? text.replace(/^(At least )?(.*)$/, (_, floor = "", rest: string) => `${floor}${rest.replaceAll(" ", "\u00a0")}`) : text);
+/** "then 56 min/day": a line never ends between the number and its unit. */
+const minutesWhole = (text: string) => text.replace(/(\d) (?=min\b)/g, "$1\u00a0");
 
 // ── Every gift ───────────────────────────────────────────────────────────────
 function Gifts({ page, shared, shown, openId, runningId, change, unsaved, onShow, on }: PacePageProps & { page: PacePageModel; shared: NonNullable<AllPace["reply"]>["shared"]; onShow: (id: string) => void }) {
@@ -78,7 +80,7 @@ function Gifts({ page, shared, shown, openId, runningId, change, unsaved, onShow
     <section aria-labelledby="pg-gifts">
       <div className="pg-title"><h2 id="pg-gifts">Gifts in progress</h2>{shared.chip && <PaceChip chip={shared.chip} />}</div>
       {shared.warn && <p className="cp-warn"><strong>{shared.warn.strong}</strong>{shared.warn.rest}</p>}
-      {shared.note && <p className="cp-note"><strong>{shared.note.strong}</strong>{shared.note.rest}</p>}
+      {shared.note && <p className="cp-note"><strong>{shared.note.strong}</strong>{minutesWhole(shared.note.rest)}</p>}
       {page.gifts.length === 0 ? <p className="pg-empty">No gifts in progress. An open craft project shows here once it has a due date.</p>
         : <ol className="pg-cards">{page.gifts.map((gift, i) => (
           <li key={gift.project_id} className="pg-card" data-tone={i % 5} data-shown={gift.project_id === shown.id ? "" : undefined}>

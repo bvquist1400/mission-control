@@ -4,7 +4,7 @@
  * in Convert's preview, so a repeat of two or more rows is seen and fixed before anything is converted (F2).
  */
 import { useState } from "react";
-import { Icon } from "@/components/craft/CraftChrome";
+import { Icon, Words } from "@/components/craft/CraftChrome";
 import type { RowWord } from "@/lib/craft/actions";
 import {
   LINE_WORDS_MAX, REPEAT_LINES_MAX, changeText, convertEstimate, convertLines, listedOnce, stitchName, stitchSlug,
@@ -58,7 +58,7 @@ export function LineFace({ number, title, small }: { number: number; title: stri
   return (
     <>
       <span className="ce-num" aria-hidden="true">{number}</span>
-      <span className="ce-line-words">{title}<small>{small}</small></span>
+      <span className="ce-line-words"><Words text={title} /><small>{small}</small></span>
       <Icon name="pen" />
     </>
   );

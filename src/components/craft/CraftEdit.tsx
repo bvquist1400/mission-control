@@ -8,11 +8,12 @@
  */
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Icon } from "@/components/craft/CraftChrome";
+import { Icon, Words } from "@/components/craft/CraftChrome";
 import { LineFace, LineForm, Stepper, lineSmall } from "@/components/craft/CraftRepeat";
 import type { Send } from "@/components/craft/CraftSheets";
 import type { RowWord } from "@/lib/craft/actions";
-import { lengthWords, wordsToSave, writtenWords } from "@/lib/craft/measure-words";
+import { measureTitle } from "@/lib/craft/counter-view";
+import { lengthWords, saidLength, wordsToSave, writtenWords } from "@/lib/craft/measure-words";
 import { stepWords } from "@/lib/craft/label";
 import { ownName, repeatCountText, sideText } from "@/lib/craft/measured";
 import {
@@ -53,6 +54,13 @@ function draftLength(s: Structure, saved: Structure): string | null {
   return lengthWords(wordsToSave(saved, { ...s, measure_unit: unit }), s.measure_amount, unit);
 }
 
+/** The counter's measuring words for a section as saved ("Measure 8 in"), and for this draft once it is. Undo's words go back as they were. */
+const cueWords = (s: Structure) => measureTitle(saidLength(s.measure_text, s.measure_amount, s.measure_unit));
+const draftCue = (s: Structure, saved: Structure, undo: boolean) => {
+  const measure_unit = s.measure_unit ?? (s.measure_amount === null ? null : "in");
+  return cueWords({ ...s, measure_unit, measure_text: undo ? s.measure_text : wordsToSave(saved, { ...s, measure_unit }) });
+};
+
 /** A field's value as Before / Saved now / Your draft and Pattern changes say it. */
 function fieldText(s: Structure, field: StructureField): string {
   switch (field) {
@@ -60,7 +68,8 @@ function fieldText(s: Structure, field: StructureField): string {
     case "flat": return s.flat ? "Flat" : "In the round";
     case "start_side": return sideText(s.start_side) ?? "Carry on";
     case "start_stitches": return s.start_stitches === null ? "Not given" : String(s.start_stitches);
-    case "measure_amount": return s.measure_amount === null ? "Not given" : String(s.measure_amount);
+    // A length is never said without its unit: 10 in and 25 cm are different lengths, not "10 → 25".
+    case "measure_amount": return s.measure_amount === null ? "Not given" : [s.measure_amount, s.measure_unit].filter((part) => part !== null).join(" ");
     case "measure_unit": return s.measure_unit ?? "Not given";
     case "measure_text": return whereText(s) || "Not given";
     case "estimate_repeats": return estimateText(s);
@@ -70,6 +79,9 @@ function fieldText(s: Structure, field: StructureField): string {
     case "steps": return s.steps.map((step, i) => `${i + 1}. ${stepDesc(step, s.row_word)}`).join("  ") || "None";
   }
 }
+/** The unit is part of the length: a changed unit is a changed Length, said once ("10 in → 10 cm"). Alone only where no length is given. */
+const asLengths = (fields: StructureField[], ...sides: Structure[]) => (sides.every((s) => s.measure_amount === null) ? fields
+  : [...new Set(fields.map((field) => (field === "measure_unit" ? "measure_amount" : field)))]);
 const FIELD_NAMES: Record<StructureField, string> = {
   row_word: "Count by", flat: "How you work", start_side: "First row", start_stitches: "Stitches at the start", measure_amount: "Length", measure_unit: "Unit",
   measure_text: "Where to measure", estimate_repeats: "About how many repeats", repeat_rows: "Repeat length", kind: "Kind", lines: "The repeat", steps: "Shaping",
@@ -252,7 +264,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
           <h3>Until it measures</h3>
           <button type="button" className="ce-line" onClick={() => open({ name: "measure" })}>
             <span className="ce-line-words">{draft.measure_amount !== null ? lengthText(draft) : draft.measure_text ? stepWords(whereText(draft)) : "No length given"}
-              <small>{[draft.measure_amount !== null && draft.measure_text ? stepWords(draftLength(draft, read.structure)!) : null, estimateText(draft)].filter(Boolean).join(" · ")}</small></span>
+              <small><Words text={[draft.measure_amount !== null && draft.measure_text ? stepWords(draftLength(draft, read.structure)!) : null, estimateText(draft)].filter(Boolean).join(" · ")} /></small></span>
             <Icon name="pen" />
           </button>
         </section>
@@ -386,9 +398,10 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
       const nextShaping = (facts: typeof a, s: Structure) => !facts.shaping ? "None" : !facts.shaping.next ? "All done"
         : `${facts.shaping.next.change > 0 ? "Increase" : facts.shaping.next.change < 0 ? "Decrease" : "Shaping"} on ${s.row_word} ${facts.shaping.next.round} · ${facts.shaping.done} of ${facts.shaping.total} done`;
       const changed: [string, string, string][] = [];
-      for (const field of ["row_word", "flat", "start_side", "start_stitches", "measure_amount", "measure_unit", "measure_text", "estimate_repeats"] as const) {
+      const differ = (["row_word", "flat", "start_side", "start_stitches", "measure_amount", "measure_unit", "measure_text", "estimate_repeats"] as const).filter((field) => !sameField(before, after, field));
+      for (const field of asLengths(differ, before, after)) {
         if (field === "measure_text" && fieldText(before, field) === fieldText(after, field)) continue;
-        if (!sameField(before, after, field) && (field !== "start_side" || after.flat)) changed.push([FIELD_NAMES[field], fieldText(before, field), fieldText(after, field)]);
+        if (field !== "start_side" || after.flat) changed.push([FIELD_NAMES[field], fieldText(before, field), fieldText(after, field)]);
       }
       for (let i = 0; i < Math.max(before.lines.length, after.lines.length); i += 1) {
         const x = lineDesc(before.lines[i]), y = lineDesc(after.lines[i]);
@@ -417,6 +430,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
             {(a.stitches !== null || b.stitches !== null) && <Pair label="Stitches" value={diff(a.stitches === null ? "Not given" : String(a.stitches), b.stitches === null ? "Not given" : String(b.stitches))} />}
             {!reached && <Pair label="Instruction" value={b.instruction ?? "The listed words"} />}
             {(a.shaping || b.shaping) && !reached && <Pair label="Shaping" value={diff(nextShaping(a, before), nextShaping(b, after))} />}
+            {after.kind === "measured" && !reached && <Pair label="Length" value={cueWords(before)} next={draftCue(after, before, Boolean(undo))} />}
           </section>
           {changed.length > 0 && (
             <section className="ce-group" aria-label="Pattern changes">
@@ -431,7 +445,7 @@ export function EditSection({ segmentId, projectId, projectName, partCount, send
     } else {
       const { base, saved } = view;
       const { changed, clashes, merged } = rebase(base.structure, saved.structure, draft);
-      const fields = changed.filter((field) => (field !== "repeat_rows" || !changed.includes("lines")) && (field !== "measure_text" || fieldText(base.structure, field) !== fieldText(saved.structure, field)));
+      const fields = asLengths(changed, base.structure, saved.structure, draft).filter((field) => (field !== "repeat_rows" || !changed.includes("lines")) && (field !== "measure_text" || fieldText(base.structure, field) !== fieldText(saved.structure, field)));
       const take = (mine: boolean) => { const next = merged(mine); setDraft(next); setItem(next); void preview(next, saved); };
       content = (
         <>
@@ -477,7 +491,10 @@ function Hero({ eyebrow, title, note }: { eyebrow: string; title: string; note?:
     </div>
   );
 }
-const Pair = ({ label, value }: { label: string; value: string }) => <p className="ce-pair"><span>{label}</span><b>{value}</b></p>;
+/** `next`: what the value becomes, each side kept whole on its line where it fits ("Measure 8 in → Measure 10 in"). */
+const Pair = ({ label, value, next = value }: { label: string; value: string; next?: string }) => (
+  <p className="ce-pair"><span>{label}</span><b>{next === value ? <Words text={value} /> : <><i className="ce-side">{value}</i> → <i className="ce-side">{next}</i></>}</b></p>
+);
 
 function Seg({ label, options, value, onPick }: { label: string; options: [string, string][]; value: string; onPick: (value: string) => void }) {
   return (

@@ -67,7 +67,11 @@ export function patternModel(view: CraftView): PatternModel | null {
     const said = saidLength(facts?.measure?.text ?? segment.measure_text ?? null, facts?.measure ? facts.measure.amount : segment.measure_amount, facts?.measure ? facts.measure.unit : segment.measure_unit);
     const lines = facts && words ? [[lineInRepeatText(facts, word), sentence(words)].filter(Boolean).join(" · ")] : [];
     const text = said.text;
-    if (said.target !== null) lines.push(`Go until it measures ${[said.target, said.rest].filter(Boolean).join(" ")}.${said.written ? ` As written: ${said.written}` : ""}`);
+    if (said.target !== null) {
+      lines.push(`Go until it measures ${[said.target, said.rest].filter(Boolean).join(" ")}.`);
+      // The pattern's own words, on their own line: their length can't be read as the saved one.
+      if (said.written) lines.push(`As written: ${said.written}`);
+    }
     else if (text) lines.push(measureTarget(text) === measureWords(text) && !hasLength(text) ? `Go until: ${measureWords(text)}.` : `Go until it measures ${[measureTarget(text), measureRest(text)].filter(Boolean).join(" ")}.`);
     const small: string[] = [];
     if (segment.reached_at) {

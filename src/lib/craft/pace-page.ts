@@ -18,7 +18,7 @@ export interface GiftCard {
   name: string;
   /** Where the knitting is: "Hand", or "Mitten 2 · Hand" on a project of several pieces; "Finishing" once every round is ticked. */
   section: string | null;
-  /** "34 of 48 min today" (of the need set this morning); "12 min today" when there is no such need. With a wait in the day: "20 of 48 min knit · 65 min total". */
+  /** "34 min knit · 48 min goal" (the need set this morning); "12 min today" when there is no such need. With a wait in the day: "20 min knit · 48 min goal · 65 min total". */
   today: string;
   bar: number | null;
   /** The counter's own line: "7 rounds to go today, about 35 min". Its "Done for today" reads "Today's round goal met" while the minutes above it are under their need. */
@@ -77,7 +77,7 @@ function giftOf(line: SharedProjectLine, estimate: CraftEstimate, section: strin
   const own = todayLine(estimate, today);
   return {
     project_id: line.project_id, name: line.name, section: rows === 0 ? "Finishing" : section,
-    today: need !== null && need > 0 ? `${knit} of ${isOpen(estimate) ? "at least " : ""}${whole(need)} min ${knit < all ? `knit · ${all} min total` : "today"}`
+    today: need !== null && need > 0 ? `${knit} min knit · ${isOpen(estimate) ? "at least " : ""}${whole(need)} min goal${knit < all ? ` · ${all} min total` : ""}`
       : knit < all ? knitAndDayText(knit, all) : `${minutesText(all)} today`,
     bar: need !== null && need > 0 ? Math.min(1, knit / whole(need)) : null,
     line: own?.text === DONE_TODAY && need !== null && knit < whole(need) ? roundGoalMet(word, all > 0) : own?.text ?? null,

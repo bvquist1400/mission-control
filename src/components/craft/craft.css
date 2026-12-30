@@ -239,7 +239,7 @@
 .rv-line b { font-weight: 600; color: var(--foreground); letter-spacing: .06em; text-transform: uppercase; }
 .rv-line[data-linked] { border-left-color: var(--accent-text); }
 .rv-line .rv-pct { font-weight: 600; color: var(--foreground); }
-.rv-go { display: inline-flex; align-items: center; min-height: 44px; padding: 0 2px; background: transparent; font-family: var(--font-plex-cond); font-size: 14px; font-weight: 600; line-height: 1; color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.rv-go { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 2px; background: transparent; font-family: var(--font-plex-cond); font-size: 14px; font-weight: 600; line-height: 1; color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
 .rv-card { border: 1px solid var(--stroke); background: var(--panel); }
 .rv-card > div { padding: 10px 12px; border-top: 1px solid var(--stroke); }
 .rv-card > div:first-child { border-top: 0; }
@@ -250,13 +250,16 @@
 .rv-typed { font-family: var(--font-plex-mono); font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
 .rv-yarns li + li { margin-top: 8px; }
 .rv-links { display: flex; flex-wrap: wrap; gap: 0 16px; margin-top: 4px; }
-.rv-links a, .rv-links button { display: inline-flex; align-items: center; min-height: 44px; background: transparent; font-size: 14px; color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.rv-links a, .rv-links button { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; background: transparent; font-size: 14px; color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
 .rv-links button:disabled { opacity: .55; }
 .rv-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; padding: 8px 10px; border-left: 3px solid var(--warning-border); background: var(--warning-soft); }
 .rv-confirm p { flex-basis: 100%; font-size: 14px; line-height: 1.4; color: var(--foreground); }
 .rv-section h2 { margin-bottom: 12px; }
 .rv-sheet form { display: flex; flex-direction: column; gap: 14px; }
 .rv-sheet .craft-toggle > button { flex: 1 1 auto; }
+/* Every button and link in the Ravelry dialogs, Close too, is a finger's size whatever the pointer (Close is the dialog's own header). */
+.rv-sheet :is(button, a), [role="dialog"]:has(.rv-sheet) button { min-width: 44px; min-height: 44px; }
+.rv-alarm a { display: inline-flex; align-items: center; }
 .rv-choices label > span { text-align: left; }
 .rv-choices small { text-align: right; white-space: nowrap; }
 .rv-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

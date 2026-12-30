@@ -5,7 +5,7 @@
  * footnote, where a message takes the row's place for a moment. Every write is CraftScreen's.
  */
 import { useEffect, useState, type Ref } from "react";
-import { Icon, Sprig } from "@/components/craft/CraftChrome";
+import { Icon, NeedlesLine, Sprig, Words } from "@/components/craft/CraftChrome";
 import { dayClockSeconds, dayClockText, lastTapText, VERY_LONG_INSTRUCTION, type CounterModel, type CueAction } from "@/lib/craft/counter-view";
 import { timerElapsedAt } from "@/lib/craft/actions";
 import type { TodayLine } from "@/lib/craft/today-line";
@@ -56,7 +56,7 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
   const section = part && !part.finished ? part.section?.name ?? "" : "";
   const running = Boolean(view.timer?.running);
   const locked = busy !== null || offline;
-  const { cue } = model;
+  const { cue, measure } = model;
   return (
     <section className="ck-pane ck-left" aria-label={view.craft === "crochet" ? "Crochet counter" : "Knitting counter"} data-hidden={hidden ? "" : undefined}>
       <div className="ck-top">
@@ -79,12 +79,12 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
         <p className="ck-eyebrow">{model.eyebrow}</p>
         <div className="ck-number" aria-live="polite" aria-atomic="true"><Sprig /><strong aria-hidden="true">{model.number}</strong><span className="ck-sr">{model.numberLabel}</span><Sprig /></div>
         {model.of && <div className="ck-of">{model.of}{model.bar !== null && <div className="ck-progress"><i style={{ width: `${Math.round(model.bar * 1000) / 10}%` }} /></div>}</div>}
-        <h1 className="ck-instruction" data-long={model.long ? (model.instruction.length > VERY_LONG_INSTRUCTION ? "very" : "") : undefined}>{model.instruction}</h1>
-        {notes.length > 0 && <ul className="ck-notes" aria-label={`Notes on this ${model.word}`}>{notes.map((note) => <li key={note.id}>{note.text}</li>)}</ul>}
+        <h1 className="ck-instruction" data-long={model.long ? (model.instruction.length > VERY_LONG_INSTRUCTION ? "very" : "") : undefined}><Words text={model.instruction} /></h1>
+        {notes.length > 0 && <ul className="ck-notes" aria-label={`Notes on this ${model.word}`}>{notes.map((note) => <li key={note.id}><Words text={note.text} /></li>)}</ul>}
         {(model.stitches || model.needles) && <div className="ck-meta">
           {model.stitches && <span><Icon name="stitch" />{model.stitches}</span>}
           {model.stitches && model.needles && <i className="ck-dot" aria-hidden="true" />}
-          {model.needles && <span className="ck-needles"><Icon name="needle" />{model.needles}</span>}
+          {model.needles && <NeedlesLine text={model.needles} />}
         </div>}
       </div>
 
@@ -93,10 +93,15 @@ export function CraftCounter({ model, view, offset, carry, busy, offline, hidden
         {dayPlace && <div className="ck-day">{day && <button type="button" onClick={on.pace} aria-label={`${day.text.replace(/\.$/, "")}. Open Pace`}>
           <span>{day.text}</span>{day.bar !== null && <i aria-hidden="true"><b style={{ width: `${Math.round(day.bar * 100)}%` }} /></i>}
         </button>}</div>}
+        {/* With a step due, Mark reached is here, never in the step's card: Done is the only thing that card does. */}
+        {measure && <div className="ck-measure" role="group" aria-label="Measurement">
+          <p><Words text={measure.text} />{measure.written && <small><Words text={measure.written} /></small>}</p>
+          <div>{[measure.also, measure.action].map((link) => link && <button key={link.does} type="button" onClick={() => on.cue(link.does)} disabled={locked}>{link.label}</button>)}</div>
+        </div>}
         <div className="ck-cue" data-kind={cue.kind} role="group" aria-label={cue.kind === "measure" ? "Measuring step" : "What's next"}>
           {cue.icon && <Icon name={cue.icon} />}
-          <p><b>{cue.title}</b>{cue.text && <span>{cue.text}</span>}
-            {[cue.also, cue.then].map((link) => link && <button key={link.does} type="button" className="ck-cue-also" onClick={() => on.cue(link.does)} disabled={locked}>{link.label}</button>)}</p>
+          <p><b><Words text={cue.title} /></b>{cue.text && <span><Words text={cue.text} /></span>}
+            {cue.also && <button type="button" className="ck-cue-also" onClick={() => on.cue(cue.also!.does)} disabled={locked}>{cue.also.label}</button>}</p>
           {cue.action && <button type="button" className="ck-outline" onClick={() => on.cue(cue.action!.does)} disabled={locked} aria-busy={busy === "cue" || undefined}>{(cue.action.does === "reached" || cue.action.does === "reach") && <Icon name="check" />}{cue.action.label}</button>}
         </div>
         <div className="ck-actions">

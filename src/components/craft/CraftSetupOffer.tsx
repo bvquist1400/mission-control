@@ -4,7 +4,9 @@
  * count (mock-craft-v4-editor #setup). Yes shows the same preview as Convert this project…; nothing is converted until
  * its Convert, and Keep the list opens the counter as it is.
  */
-import { useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Icon } from "@/components/craft/CraftChrome";
 import { ConvertChoices, type ConvertPlan, type ConvertSection } from "@/components/craft/CraftSheets";
 import { CraftTextile } from "@/components/craft/CraftTextile";
 import { measureTarget, measureWords } from "@/lib/craft/counter";
@@ -85,37 +87,48 @@ export function CraftSetupOffer({ projectId, projectName, plan: initialPlan, onD
   const nothing = !offered.length;
   useEffect(() => { if (nothing) onDone(); }, [nothing, onDone]);
   if (nothing) return null;
+  const back = <Icon name="back" />;
+  /** One Clay card: the New pattern header, the picture and the words, and the two buttons, which stay in view. */
+  const card = (goBack: ReactNode, words: ReactNode, buttons: ReactNode) => (
+    <>
+      <header className="ce-top craft-offer-top">{goBack}<p>New pattern</p></header>
+      <div className="craft-offer-body"><CraftTextile name={projectName} /><p className="ce-eyebrow">{projectName}</p>{words}</div>
+      <div className="ce-foot">{buttons}</div>
+    </>
+  );
   return (
     <main className="craft-screen craft-setup craft-offer">
-      <div className="craft-offer-body">
-        <CraftTextile name={projectName} />
-        <p className="ce-eyebrow">{projectName}</p>
-        {step === "ask" ? (
-          <>
-            <h1 className="craft-offer-q">{offerQuestion(offered)}</h1>
-            <p>{offerNote(offered)}</p>
-            <p className="ce-sub">You can preview the change first.</p>
-            <div className="craft-offer-actions">
+      {step === "ask" ? (
+        <div className="craft-offer-card">
+          {card(<Link href={`/projects/${projectId}`} className="ce-ico" aria-label="Back to project">{back}</Link>,
+            <>
+              <h1 className="craft-offer-q">{offerQuestion(offered)}</h1>
+              <p className="ce-sub">{offerNote(offered)}</p>
+              <p className="ce-good"><Icon name="check" />You can preview the change first.</p>
+            </>,
+            <>
               <button type="button" className="ce-text" onClick={onDone}>Keep the list</button>
               <button type="button" className="craft-clay-primary" onClick={() => setStep("preview")}>Yes</button>
-            </div>
-          </>
-        ) : (
-          <form onSubmit={commit} className="craft-sheet craft-sheet-clay craft-convert">
-            <h1 className="craft-offer-q">Check the repeat</h1>
-            <p className="ce-sub">Nothing changes until you tap Convert.</p>
-            <ConvertChoices sections={offered} parts={parts} picked={picked} edits={edits} busy={state.busy}
-              on={{ pick: (key, on) => setPicked({ ...picked, [key]: on }), edit: (key, edit) => setEdits({ ...edits, [key]: edit }), move }} />
-            {state.error && <p className="craft-clay-refusal" role="alert">{state.error}</p>}
-            <div className="craft-offer-actions">
+            </>)}
+        </div>
+      ) : (
+        <form className="craft-offer-card" onSubmit={commit}>
+          {card(<button type="button" className="ce-ico" aria-label="Back" onClick={() => setStep("ask")} disabled={state.busy}>{back}</button>,
+            <div className="craft-sheet craft-sheet-clay craft-convert">
+              <h1 className="craft-offer-q">Check the repeat</h1>
+              <p className="ce-sub">Nothing changes until you tap Convert.</p>
+              <ConvertChoices sections={offered} parts={parts} picked={picked} edits={edits} busy={state.busy}
+                on={{ pick: (key, on) => setPicked({ ...picked, [key]: on }), edit: (key, edit) => setEdits({ ...edits, [key]: edit }), move }} />
+              {state.error && <p className="craft-clay-refusal" role="alert">{state.error}</p>}
+            </div>,
+            <>
               <button type="button" className="ce-text" onClick={onDone} disabled={state.busy}>Keep the list</button>
               <button type="submit" className="craft-clay-primary" disabled={state.busy || !chosen.length || blocked} aria-busy={state.busy || undefined}>
                 {state.busy ? "Saving…" : chosen.length > 1 ? `Convert ${chosen.length} sections` : "Convert"}
               </button>
-            </div>
-          </form>
-        )}
-      </div>
+            </>)}
+        </form>
+      )}
     </main>
   );
 }

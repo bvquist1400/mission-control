@@ -111,7 +111,7 @@ export interface CraftEstimate {
   sitting_parts: Record<string, string>;
   /**
    * Slice 3 (Pace): the minutes today needs, set this morning: the need today's target was walked with, so it holds all day
-   * ("34 of 48 min today"), as `forecast.needed_minutes_per_day` (from now) doesn't. Null with no due date, past due or no price.
+   * ("34 min knit · 48 min goal"), as `forecast.needed_minutes_per_day` (from now) doesn't. Null with no due date, past due or no price.
    */
   today_need_minutes: number | null;
   /** Slice 3: the measured speeds, one per stitch type, in the project's own unit, and the sittings each rests on. */

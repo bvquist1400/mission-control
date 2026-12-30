@@ -9,16 +9,26 @@
 .craft-setup-parts > li { border-radius: 14px; }
 .craft-setup-name input { border-radius: 10px; }
 
-.craft-offer-body { max-width: 560px; margin: 0 auto; padding: 0 0 max(20px, env(safe-area-inset-bottom)); }
-.craft-offer-body .ck-textile { height: 190px; overflow: hidden; border-radius: 0 0 18px 18px; }
-.craft-offer-body .ck-textile svg { display: block; width: 100%; height: 100%; }
-.craft-offer-body > :not(.ck-textile) { margin-left: 4px; margin-right: 4px; }
-.craft-offer-body > .ce-eyebrow { margin-top: 18px; }
-.craft-offer-q { margin: 8px 0 12px; font-size: 30px; line-height: 1.16; overflow-wrap: anywhere; }
-.craft-offer-actions { display: grid; grid-template-columns: minmax(90px, 1fr) 1.8fr; gap: 10px; margin-top: 22px; }
-/* Two screens (Duo): setup and its question keep to the left one, never across the fold. */
+/* The offer: the whole screen on a phone; from 600 px a card, with Clay's paper around it. */
+.craft-screen.craft-offer { --ck-pad: 20px; display: flex; flex-direction: column; height: 100dvh; min-height: 0; max-width: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); background: var(--clay-base);
+  font: 15px/1.48 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; letter-spacing: -.012em; }
+.craft-offer-card { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; width: 100%; background: var(--clay-base); }
+.craft-offer-top p { margin: 0; font-size: 15px; font-weight: 650; }
+.craft-offer-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 9px var(--ck-pad) 24px; }
+.craft-offer-body .ck-textile { flex: none; height: 177px; border: 0; border-radius: 18px; }
+.craft-offer-body > .ce-eyebrow { margin-top: 20px; }
+.craft-offer-q { margin: 9px 0 8px; font-size: 26px; line-height: 1.16; overflow-wrap: anywhere; }
+.craft-offer :is(a, button):focus-visible { outline: 3px solid var(--clay-focus); outline-offset: 2px; }
+.craft-offer .ce-good .ck-i { flex: none; }
+.craft-offer .craft-convert > .ce-sub { margin-bottom: 12px; }
+@media (min-width: 600px), (horizontal-viewport-segments: 2) {
+  .craft-screen.craft-offer { --ck-pad: 26px; padding: 17px 22px; background: var(--clay-paper); }
+  .craft-offer-card { max-width: 660px; margin: 0 auto; overflow: hidden; border: 1px solid var(--clay-rule); border-radius: 18px; }
+  .craft-offer-q { font-size: 32px; }
+}
+/* Two screens (Duo): setup and its question keep to the left one, never across the fold; Clay's paper fills the other. */
 @media (horizontal-viewport-segments: 2) {
-  .craft-screen.craft-setup { max-width: env(viewport-segment-width 0 0, 50vw); margin-left: 0; }
+  .craft-screen.craft-setup { max-width: none; margin: 0; padding-right: calc(100vw - env(viewport-segment-width 0 0, 50vw) + 16px); }
 }
 /* Fix round 2 (Fable 7): the back link and the screen's buttons are a finger's size. */
 .craft-setup .craft-header a, .craft-setup .craft-setup-section :is(button, a) { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; }

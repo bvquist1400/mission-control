@@ -234,7 +234,7 @@ await test("E4 not enough time for everyone: the later ones give way, in order; 
   assert.ok(Math.abs(b.given - (minutes - a.needed)) < 1e-9, "today the second gets what is left after the first");
   assert.equal(c.given, 0);
   assert.equal(t.warn, null, "by due date everything fits: no warning");
-  assert.match(t.note.rest, /^Second gets \d+ min a day until Dec 1, then \d+/);
+  assert.match(t.note.rest, /^Second gets \d+ min a day until Dec 1, then \d+ min\/day/);
   // A little less time: the second can't catch up by its due date, and the warning is back.
   const squeezed = est(craft({ target: "2026-12-01", prefix: "f-", finishingMinutes: 0, parts: [{ id: "p1", name: "P", rows: 200, stitches: () => 30, planSec: 10 }],
     sessions: [session({ session_date: "2026-11-22", minutes: Math.round(first.forecast.needed_minutes_per_day) + 2 })] }));
@@ -463,7 +463,7 @@ await test("pace fixes 4: Mom 58.4 due 12/18, Sophie 65.9 due 12/22, you 114.6: 
   assert.deepEqual(h.schedule, [{ from: "2026-12-01", to: "2026-12-18", minutes: 56 }, { from: "2026-12-19", to: "2026-12-21", minutes: 115 }], "the finishing day (a part day) isn't a run");
   assert.equal(h.line, "Tight with time shared."); assert.equal(h.finish, "2026-12-22");
   assert.equal(h.rows_text, "17 rows a day from now");
-  assert.deepEqual(s.note, { strong: "Both fit: ", rest: "Sophie Hood gets 56 min a day until Dec 18, then 115." });
+  assert.deepEqual(s.note, { strong: "Both fit: ", rest: "Sophie Hood gets 56 min a day until Dec 18, then 115 min/day." });
   assert.deepEqual(s.chip, { kind: "tight", label: "Tight" });
 });
 
@@ -955,7 +955,7 @@ await test("pace fixes FR3: the 12/1 screen from the exact numbers (Mom 1,051 mi
   const s = share([entry("mom", "Mom's One Row Scarf", exact(mom(), 1051, [{ release: "2026-12-01", minutes: 1051 }])), entry("sophie", "Sophie Hood", exact(sophie(), 1450, [{ release: "2026-12-01", minutes: 1450 }]))], "2026-12-01");
   assert.equal(s.warn, null);
   assert.deepEqual(s.projects.map((p) => [p.name, p.state, p.finish]), [["Mom's One Row Scarf", "tight", "2026-12-18"], ["Sophie Hood", "tight", "2026-12-22"]]);
-  assert.deepEqual(s.note, { strong: "Both fit: ", rest: "Sophie Hood gets 56 min a day until Dec 18, then 115." });
+  assert.deepEqual(s.note, { strong: "Both fit: ", rest: "Sophie Hood gets 56 min a day until Dec 18, then 115 min/day." });
   assert.deepEqual(s.chip, { kind: "tight", label: "Tight" });
   // A project whose lanes have a gap, next to one that fills it: more than three runs, every one named up to the third, then "and so on".
   const gap = share([
@@ -963,7 +963,7 @@ await test("pace fixes FR3: the 12/1 screen from the exact numbers (Mom 1,051 mi
     entry("two", "Long blanket", exact(fake({ need: 30, due: "2026-12-20", work: 600, days: 20 }), 600, [{ release: "2026-12-01", minutes: 600 }])),
   ], "2026-12-01");
   assert.equal(gap.warn, null);
-  assert.match(gap.note.rest, /^Gap hat gets 30 min a day until Dec 3, then 10 until Dec 4, then 0 until Dec 9, and so on; Long blanket gets 30 min a day until Dec 3, then 50 until Dec 4, then 60 until Dec 9, and so on\.$/);
+  assert.match(gap.note.rest, /^Gap hat gets 30 min a day until Dec 3, then 10 min\/day until Dec 4, then 0 min\/day until Dec 9, and so on; Long blanket gets 30 min a day until Dec 3, then 50 min\/day until Dec 4, then 60 min\/day until Dec 9, and so on\.$/);
 });
 
 await test("pace fixes FR3: one project alone, 1,500 random projects (cadence, work, sections, planned starts, gaps, finishing): the forecast, This project, All projects and the last lane's end agree, and the state follows", () => {
@@ -1059,7 +1059,7 @@ await test("pace fixes 1/4: the gifts show the note, the labelled rows count, th
   const entries = [entry("mom", "Mom's One Row Scarf", est(scarfInput())), entry("hood", "Sophie Hood", est(hoodToday()))];
   assert.match(cards(pageOf(entries))[0], /rows a day from now/);
   const s = screen1201();
-  assert.deepEqual([s.note.strong, s.note.rest], ["Both fit: ", "Sophie Hood gets 56 min a day until Dec 18, then 115."]);
+  assert.deepEqual([s.note.strong, s.note.rest], ["Both fit: ", "Sophie Hood gets 56 min a day until Dec 18, then 115 min/day."]);
   const { buildPacePage } = pageModel;
   const model = buildPacePage(s.projects.map((line) => ({ project_id: line.project_id, name: line.name, error: null, estimate: { sitting_days: [], speeds: [], today_need_minutes: null, ...est(hoodToday()) } })), s, new Map());
   const sophieCard = model.gifts.find((gift) => gift.name === "Sophie Hood");
@@ -1362,7 +1362,7 @@ await test("C3 page 1 three gifts side by side, soonest first: every number is t
   assert.deepEqual(m.gifts.map((g) => [g.name, g.section]), [["Hat", "Body"], ["Scarf", null], ["Hood", "Scarf 1 · Left"]]);
   for (const [gift, e] of [[m.gifts[0], c], [m.gifts[1], a], [m.gifts[2], b]]) {
     assert.equal(gift.line, TL.todayLine(e, DAY)?.text ?? null, `${gift.name}: the counter's line`);
-    assert.equal(gift.today, `${e.sitting_days.find((d) => d.date === DAY).minutes} of ${Math.max(1, Math.round(e.today_need_minutes))} min today`);
+    assert.equal(gift.today, `${e.sitting_days.find((d) => d.date === DAY).minutes} min knit · ${Math.max(1, Math.round(e.today_need_minutes))} min goal`);
     assert.equal(statsOf(gift).left[0], actions.minutesText(Math.max(1, e.work_left_minutes)));
     assert.match(statsOf(gift).need[1], new RegExp(`^${e.rows_needed_per_day} (row|round)s a day from now$`));
     assert.ok(gift.bar > 0 && gift.bar <= 1);
@@ -1388,7 +1388,7 @@ await test("C3 page 2 one past due, one with no speed yet, one with rows and no 
 await test("C3 page 3 a measured section still open: left, needed, forecast and today are floors, never 'done' for the piece", () => {
   const e = openHand(est(hoodToday())), m = page3([entry("h", "Mittens", e)]), g = m.gifts[0], stats = statsOf(g);
   for (const key of ["left", "need"]) assert.match(stats[key][0], /^At least /, key);
-  assert.match(stats.forecast[0], /^(At least |No date yet|Over a month late)/); assert.match(g.today, /^\d+ of at least \d+ min today$/); assert.match(m.target.text, /^at least /);
+  assert.match(stats.forecast[0], /^(At least |No date yet|Over a month late)/); assert.match(g.today, /^\d+ min knit · at least \d+ min goal$/); assert.match(m.target.text, /^at least /);
   assert.ok(g.line === TL.DONE_TODAY || g.line.startsWith("At least ")); assert.deepEqual(g.until, ["Hand: at least 1 more round, until it measures"]);
   assert.doesNotMatch(JSON.stringify(stats), /done|on track/i);
 });
@@ -1423,7 +1423,7 @@ await test("C3 r1 page: today's bars and 'left today' count the knitting, the da
   const make = (minutes, speed) => est(craft({ target: "2026-12-05", parts: [{ id: "p1", name: "Hat", rows: 60, stitches: () => 60, planSec: 5, word: "round" }], finishingMinutes: 0, done: { ...ticks("p1", 1, 2, "2026-11-20"), ...ticks("p1", 3, 4, "2026-11-21"), ...ticks("p1", 5, 6, DAY) },
     sessions: [["2026-11-20", 1], ["2026-11-21", 3], [DAY, 5]].map(([date, first], i) => session({ id: `c${i}`, session_date: date, minutes, ...(speed ? { speed_minutes: speed } : {}), item_ids: rowIds("p1", first, first + 1) })) }));
   const paused = make(20), broke = make(65, 20), one = (e) => page3([entry("a", "Hat", e)]), p = one(paused), b = one(broke), need = Math.round(paused.today_need_minutes);
-  assert.deepEqual([p.gifts[0].today, b.gifts[0].today], [`20 of ${need} min today`, `20 of ${need} min knit · 65 min total`]);
+  assert.deepEqual([p.gifts[0].today, b.gifts[0].today], [`20 min knit · ${need} min goal`, `20 min knit · ${need} min goal · 65 min total`]);
   assert.deepEqual({ ...b.gifts[0], today: "" }, { ...p.gifts[0], today: "" }); assert.deepEqual(b.today, p.today); assert.deepEqual(b.today.shares.map((x) => x.minutes), [20]);
   assert.deepEqual([p.minutes_today, p.knit_today, b.minutes_today, b.knit_today], [20, 20, 65, 20]);
   assert.deepEqual([broke.chip, broke.finish, broke.sheet.warn, broke.forecast, broke.front, broke.sheet.facts], [paused.chip, paused.finish, paused.sheet.warn, paused.forecast, paused.front, paused.sheet.facts]);
@@ -1431,7 +1431,7 @@ await test("C3 r1 page: today's bars and 'left today' count the knitting, the da
   const words = (e) => pageOf([entry("a", "Hat", e)]).replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
   assert.match(words(broke), /Knitting pace 20 min knit today, 1 h 05 min total including the wait · 40 min daily target across gift goals .*Today's knitting 20 min knit 1 h 05 min total including the wait Time by project Hat 20 min 20 min left across gift goals Daily target: 40 min/); assert.doesNotMatch(words(paused), / total|the wait/);
   // Added back (all of it counts): one number again.
-  const back = one(make(65)); assert.deepEqual([back.gifts[0].today.startsWith("65 of "), back.knit_today, back.today.shares[0].minutes], [true, 65, 65]);
+  const back = one(make(65)); assert.deepEqual([back.gifts[0].today.startsWith("65 min knit · "), back.knit_today, back.today.shares[0].minutes], [true, 65, 65]);
   // A timer left on with no tap: nothing knitted, and no page that says nothing was saved.
   const idle = est(scarfInput({ sessions: [session({ id: "i", session_date: DAY, minutes: 45, speed_minutes: 0 })] })), i = one(idle);
   assert.deepEqual([i.today.shares, i.minutes_today, i.gifts[0].bar], [[], 45, 0]); assert.doesNotMatch(words(idle), /Nothing saved yet|No sittings/);

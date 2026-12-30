@@ -147,7 +147,7 @@ await test("a section that lists its rounds: fixed length, the project page for 
 await test("changed on another screen: Before, Saved now and Your draft for every field that differs, and a way to take the saved ones", () => {
   const base = read(), saved = read({ measure_amount: 61, estimate_repeats: 44 });
   const words = wordsOf(editor({ read: saved, draft: structure({ measure_amount: 62 }), view: { name: "changed", base, saved } }));
-  assert.match(words, /This section changed .* Length Before 60 Saved now 61 Your draft 62 About how many repeats Before About 40 repeats Saved now About 44 repeats Your draft About 40 repeats/);
+  assert.match(words, /This section changed .* Length Before 60 in Saved now 61 in Your draft 62 in About how many repeats Before About 40 repeats Saved now About 44 repeats Your draft About 40 repeats/);
   assert.match(words, /Use saved Preview mine$/);
 });
 
@@ -179,7 +179,7 @@ await test("Undo after Save returns to where the edit started, not to the pane t
 
 await test("on two screens the setup question and its preview keep to the left one, never across the fold", () => {
   const css = readFileSync(new URL("../src/components/craft/craft-setup.css", import.meta.url), "utf8");
-  assert.match(css, /@media \(horizontal-viewport-segments: 2\) \{\s*\.craft-screen\.craft-setup \{[^}]*max-width: env\(viewport-segment-width 0 0, 50vw\);[^}]*margin-left: 0;/);
+  assert.match(css, /@media \(horizontal-viewport-segments: 2\) \{\s*\.craft-screen\.craft-setup \{[^}]*margin: 0;[^}]*padding-right: calc\(100vw - env\(viewport-segment-width 0 0, 50vw\)/, "the paper runs under both screens, the words stay on the left one");
 });
 
 // ── Fix round 1 ──────────────────────────────────────────────────────────────

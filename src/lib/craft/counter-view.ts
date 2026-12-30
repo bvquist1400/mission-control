@@ -12,9 +12,13 @@ import { switchText } from "@/lib/craft/needles";
 export type CounterIcon = "ruler" | "check" | "pin" | "needle";
 export type CueAction = "reached" | "reach" | "match" | "unmatch" | "check" | "band";
 export interface CounterCue { kind: "measure" | "complete" | "check" | "band" | "next" | "finished"; icon: CounterIcon | null; title: string; text: string | null; action: { label: string; does: CueAction } | null;
-  /** A second, quieter thing the cue offers: Match on the piece's own open section, beside Mark reached; with a step due
-   * first, Mark reached itself. `then` is the third: Match, while a step is due. */
-  also?: { label: string; does: CueAction }; then?: { label: string; does: CueAction } }
+  /** A second, quieter thing the cue offers: Match on the piece's own open section, beside Mark reached. */
+  also?: { label: string; does: CueAction } }
+/**
+ * While a step is due, Mark reached in a row of its own, apart from the step's card (Done on a step must never read as the
+ * way to finish the section): what it ends and at what length ("Foot · 8 in from back of heel"), with Match when offered.
+ */
+export interface MeasureRow { text: string; written: string | null; action: { label: string; does: CueAction }; also?: { label: string; does: CueAction } }
 export interface CounterModel {
   finished: boolean; word: RowWord;
   /** "Round", "Row · Wrong side", "Repeats completed", "Finished". */
@@ -24,6 +28,8 @@ export interface CounterModel {
   instruction: string; long: boolean;
   stitches: string | null; needles: string | null;
   cue: CounterCue;
+  /** Only while a step is due before a round of a section that ends at a measurement. */
+  measure: MeasureRow | null;
   /** `finish` = the listed section's last round. */
   primary: { label: string; does: "next" | "undo" };
   /** The section's count a tap on − or + sets; null = the button is off. */
@@ -81,21 +87,28 @@ function measureParts(said: SaidLength): { target: string; rest: string } {
   return /^(long|tall|high|wide|deep|around|across)$/i.test(rest) ? { target: `${target} ${rest.toLowerCase()}`, rest: "" } : { target, rest };
 }
 
-/** A measured section's cue: "Measure 3 in" / "Above the thumb gap · Mitten 1 reached at 20". */
-function measureCue(view: CraftView): CounterCue {
+/** The measuring cue's bold words: "Measure 3 in" ("Measure" alone when nothing says how long). Edit section's preview says them too. */
+export const measureTitle = (said: SaidLength) => (said.text ? `Measure ${measureParts(said).target}` : "Measure");
+
+/** The section on the counter with its saved length (Edit section) in the step's words. */
+function openLength(view: CraftView): SaidLength {
   const facts = view.current_facts;
   const segment = view.segments.find((entry) => entry.id === view.active_part?.measure?.segment_id);
-  // The saved length (Edit section) is what the cue says; the step's words keep the rest.
-  const said = saidLength(facts?.measure?.text ?? segment?.measure_text ?? null, facts?.measure ? facts.measure.amount : segment?.measure_amount, facts?.measure ? facts.measure.unit : segment?.measure_unit);
+  return saidLength(facts?.measure?.text ?? segment?.measure_text ?? null, facts?.measure ? facts.measure.amount : segment?.measure_amount, facts?.measure ? facts.measure.unit : segment?.measure_unit);
+}
+
+/** A measured section's cue: "Measure 3 in" / "Above the thumb gap · Mitten 1 reached at 20". */
+function measureCue(view: CraftView): CounterCue {
+  const facts = view.current_facts, said = openLength(view);
   const text = said.text;
-  const { target, rest } = text ? measureParts(said) : { target: "", rest: "" };
+  const rest = text ? measureParts(said).rest : "";
   const match = facts?.match;
   const rows = match?.repeat_rows ?? 1;
   const guide = match && match.reached_count !== null && match.reached_count !== undefined
     ? `${match.part_name ?? "The other piece"} reached at ${rows > 1 ? repeatCountText(match.reached_count, rows, view.active_part?.row_word === "round" ? "round" : "row") : match.reached_count}` : null;
   const offer = view.match_offer?.side === "to" ? view.match_offer : null;
   const also = offer ? (offer.matched.length ? { label: "Undo match", does: "unmatch" as const } : { label: `Match ${offer.from_name}`, does: "match" as const }) : null;
-  return { kind: "measure", icon: "ruler", title: text ? `Measure ${target}` : "Measure", text: joined([rest && capital(rest), soFarText(facts), guide]) || (text ? null : "Mark reached when it is long enough."),
+  return { kind: "measure", icon: "ruler", title: measureTitle(said), text: joined([rest && capital(rest), soFarText(facts), guide]) || (text ? null : "Mark reached when it is long enough."),
     action: { label: "Mark reached", does: "reached" }, ...(also ? { also } : {}) };
 }
 
@@ -108,9 +121,12 @@ function stepCue(view: CraftView, word: RowWord, named: boolean): CounterCue {
   return { kind: "check", icon: "check", title: due.length > 1 ? `${before} · 1 of ${due.length}` : before, text: `${stepWords(due[0].text)}${whose ? ` (${whose})` : ""}`, action: { label: "Done", does: "check" } };
 }
 
+type ReachStep = { text: string; said?: SaidLength };
+const reachLength = ({ text, said }: ReachStep): SaidLength => said ?? { text, target: null, rest: "", written: null };
 /** A listed section that ends in a measuring step: "Measure 3 in" with Mark reached. */
-function reachCue({ text, said }: { text: string; said?: SaidLength }): CounterCue {
-  const { target, rest } = measureParts(said ?? { text, target: null, rest: "", written: null });
+function reachCue(step: ReachStep): CounterCue {
+  const { text } = step;
+  const { target, rest } = measureParts(reachLength(step));
   return { kind: "measure", icon: "ruler", title: `Measure ${target}`, text: rest ? capital(rest) : measureTarget(text) === measureWords(text) ? null : capital(measureWords(text)), action: { label: "Mark reached", does: "reach" } };
 }
 
@@ -123,19 +139,33 @@ function upNextCue(view: CraftView, word: RowWord, left: number): CounterCue {
   return { kind: "next", icon: "pin", title: `Next · ${next.name}`, text: words, action: null };
 }
 
-function cueOf(view: CraftView, word: RowWord): CounterCue {
+/** "Foot · 8 in from back of heel": the section Mark reached ends, and its length as the cue would say it. */
+function measureRow(name: string, said: SaidLength, cue: CounterCue): MeasureRow {
+  const { target, rest } = said.text ? measureParts(said) : { target: "until it measures", rest: "" };
+  return { text: joined([name, said.written ? target : [target, rest].filter(Boolean).join(" ")]), written: said.written ? rest : null,
+    action: cue.action as MeasureRow["action"], ...(cue.also ? { also: cue.also } : {}) };
+}
+
+/** The one cue, and beside a due step the measurement's own row. */
+function cueOf(view: CraftView, word: RowWord): { cue: CounterCue; measure: MeasureRow | null } {
+  const part = view.active_part;
+  // 083: a listed section that ends in a measuring step can be marked reached too (its preview names the rounds it takes out).
+  const check = view.reach?.check ?? null;
+  const measuring = !part || part.finished ? null : part.measure ? measureCue(view) : check ? reachCue(check) : null;
+  if (!part || !measuring) return { cue: otherCue(view, word), measure: null };
+  if (!view.due_checks.length) return { cue: measuring, measure: null };
+  // A step due before this round ("Cast on 60") has the card, with Done alone; Mark reached, and Match, wait in their own row.
+  const name = part.section?.name || view.reach?.section?.name || part.name;
+  return { cue: stepCue(view, word, false), measure: measureRow(name, part.measure ? openLength(view) : reachLength(check as ReachStep), measuring) };
+}
+
+/** The cue where nothing is being measured. */
+function otherCue(view: CraftView, word: RowWord): CounterCue {
   const part = view.active_part;
   if (!part || part.finished) {
     const after = view.after_last_checks[0];
     if (after) return { kind: "check", icon: "check", title: checkBeforeText(after, part?.id ?? null).replace(/:$/, ""), text: stepWords(after.text), action: { label: "Done", does: "check" } };
     return { kind: "finished", icon: null, title: part && part.row_count === 0 && part.reached_sections > 0 ? "Marked reached · nothing was knitted." : "All sections complete.", text: null, action: null };
-  }
-  // 083: a listed section that ends in a measuring step can be marked reached too (its preview names the rounds it takes out).
-  const measuring = part.measure ? measureCue(view) : view.reach?.check ? reachCue(view.reach.check) : null;
-  if (measuring) {
-    // A step due before this round ("Cast on 60") comes first; Mark reached, and Match, stay one tap away under it.
-    if (!view.due_checks.length) return measuring;
-    return { ...stepCue(view, word, false), also: measuring.action as NonNullable<CounterCue["also"]>, ...(measuring.also ? { then: measuring.also } : {}) };
   }
   const section = part.section;
   const left = section ? Math.max(0, section.count - section.pos) : Math.max(0, part.total_rows - part.current_row);
@@ -157,10 +187,10 @@ function cueOf(view: CraftView, word: RowWord): CounterCue {
 export function counterModel(view: CraftView): CounterModel {
   const part = view.active_part;
   const word: RowWord = part?.row_word === "round" ? "round" : "row";
-  const cue = cueOf(view, word);
+  const { cue, measure: reachRow } = cueOf(view, word);
   if (!part || part.finished) {
     return { finished: true, word, eyebrow: "Finished", number: "✓", numberLabel: "Finished", of: null, bar: null, instruction: part ? "Section complete." : view.parts.length ? "All pieces finished." : "This project has no pieces yet.", long: false,
-      stitches: null, needles: null, cue, primary: { label: "Undo finish", does: "undo" }, minus: null, plus: null };
+      stitches: null, needles: null, cue, measure: null, primary: { label: "Undo finish", does: "undo" }, minus: null, plus: null };
   }
   const facts = view.current_facts, measure = part.measure, section = part.section;
   const row = view.next_rows[0]?.row === part.current_row ? view.next_rows[0] : null;
@@ -171,7 +201,7 @@ export function counterModel(view: CraftView): CounterModel {
   const stitches = stitchesText(facts, units, part.stitch_count);
   const instruction = sentence(roundWords(facts) || row?.words || row?.text || (measure ? "Keep going until it measures." : `${Word(word)} ${section?.n ?? part.current_row}`));
   const done = view.place?.done ?? null;
-  const shared = { finished: false, word, instruction, long: instruction.length > LONG_INSTRUCTION, stitches, needles: view.needles, cue, minus: done !== null && done > 0 ? done - 1 : null };
+  const shared = { finished: false, word, instruction, long: instruction.length > LONG_INSTRUCTION, stitches, needles: view.needles, cue, measure: reachRow, minus: done !== null && done > 0 ? done - 1 : null };
   if (measure) {
     const line = facts ? lineInRepeatText(facts, word) : measure.repeat_rows > 1 ? `${Word(word)} ${measure.row_in_repeat} of ${measure.repeat_rows}` : null;
     return { ...shared, eyebrow: repeatsLabel, number: String(measure.repeats), numberLabel: `${repeatsLabel} ${measure.repeats}`,

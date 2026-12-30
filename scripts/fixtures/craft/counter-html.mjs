@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 
 const text = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, "").replace(/&#x27;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").trim();
 const pick = (html, re) => { const m = html.match(re); return m ? text(m[1]) : null; };
-/** The cue's quiet links: `also`, and `then` when there is a second one. */
-const alsos = (html) => Object.fromEntries([...html.matchAll(/<button[^>]*ck-cue-also[^>]*>([\s\S]*?)<\/button>/g)].map((m, i) => [i ? "then" : "also", text(m[1])]));
+/** The cue's quiet link, when it has one. */
+const alsos = (html) => Object.fromEntries([...html.matchAll(/<button[^>]*ck-cue-also[^>]*>([\s\S]*?)<\/button>/g)].map((m) => ["also", text(m[1])]));
+/** The measurement's own row, there while a step is due: its words, "As written" apart, and its buttons in order. */
+const measureRow = (html) => { const row = html.match(/<div class="ck-measure"[\s\S]*?<\/div><\/div>/)?.[0]; if (!row) return null;
+  return { text: pick(row, /<p>([\s\S]*?)(?:<small>|<\/p>)/), written: pick(row, /<small>([\s\S]*?)<\/small>/), buttons: [...row.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1])) }; };
 
 /** The left pane's own HTML. */
 export function leftPane(html) { const m = html.match(/<section class="ck-pane ck-left"[\s\S]*?<aside class="ck-pane ck-right"/); assert.ok(m, "the counter pane is missing"); return m[0]; }
@@ -25,6 +28,7 @@ export function counter(html) {
     instruction: pick(left, /<h1 class="ck-instruction"[^>]*>([\s\S]*?)<\/h1>/), notes: [...left.matchAll(/<ul class="ck-notes"[\s\S]*?<\/ul>/g)].flatMap((m) => [...m[0].matchAll(/<li>([\s\S]*?)<\/li>/g)].map((li) => text(li[1]))),
     meta: [...(left.match(/<div class="ck-meta">[\s\S]*?<\/div>/)?.[0] ?? "").matchAll(/<span[^>]*>([\s\S]*?)<\/span>/g)].map((m) => text(m[1])),
     cue: { kind: cueHtml.match(/data-kind="([^"]*)"/)?.[1] ?? null, title: pick(cueHtml, /<b>([\s\S]*?)<\/b>/), text: pick(cueHtml, /<\/b><span>([\s\S]*?)<\/span>/), button: pick(cueHtml, /<button(?![^>]*ck-cue-also)[^>]*>([\s\S]*?)<\/button>/), ...alsos(cueHtml) },
+    ...(measureRow(left) ? { measure: measureRow(left) } : {}),
     primary: pick(actions, /<button type="button" class="ck-primary"[^>]*>([\s\S]*?)<\/button>/), primaryOff: /class="ck-primary"[^>]*disabled=""/.test(actions), minusOff: off("Correct count down"), plusOff: off("Correct count up"),
     footnote: pick(left, /<div class="ck-footnote">([\s\S]*?)(?:<aside|$)/),
   };

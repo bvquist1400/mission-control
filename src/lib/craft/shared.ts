@@ -14,7 +14,7 @@
  * - Soonest due first, day by day (pace fixes 4): each day the soonest due project takes its own minutes a day, what is
  *   left goes to the next, and so on (same due date: the one needing fewer minutes first); minutes nobody needs go to
  *   the soonest due project with work left. Once a project is done (or past its date) its minutes go to the others, so
- *   "Sophie gets 56 min a day until Dec 18, then 115". Fits means its work runs out 3 or more days before the due
+ *   "Sophie gets 56 min a day until Dec 18, then 115 min/day". Fits means its work runs out 3 or more days before the due
  *   date, Tight within 2 days of it (the due date included), Short after it (`simulateShared`). A project that gets
  *   less than it needs today shows the rows that fit in what it gets (`rowsWithin`, the same walk as "rows needed").
  * - Past due: listed first, never given time (its daily need can't be worked out); rows only (no stitch counts or
@@ -73,7 +73,7 @@ export interface SharedTime {
   you_days: number;
   tiles: [EstimateTile, EstimateTile];
   warn: { strong: string; rest: string } | null;
-  /** Good news worth saying ("Both fit: Sophie gets 56 min a day until Dec 18, then 115."): only when there is no warning. */
+  /** Good news worth saying ("Both fit: Sophie gets 56 min a day until Dec 18, then 115 min/day."): only when there is no warning. */
   note: { strong: string; rest: string } | null;
   /** The Pace header's chip on this tab; null when no project has a state to show. */
   chip: SharedChip | null;
@@ -418,7 +418,7 @@ export function buildSharedTime(inputs: SharedProjectInput[], today: string): Sh
         const more = line.schedule.length > all.length;
         const until = `until ${anyOpen ? "at least " : ""}${md(run.to)}`;
         return i === 0 ? `${whole(run.minutes)} min a day ${until}`
-          : i < all.length - 1 || more ? `${whole(run.minutes)} ${until}` : `${whole(run.minutes)}`;
+          : `${whole(run.minutes)} min/day${i < all.length - 1 || more ? ` ${until}` : ""}`;
       }).join(", then ") + (line.schedule.length > 3 ? ", and so on" : "");
       note = { strong: anyOpen ? "With time shared: " : `${allOf(counted.length)[0].toUpperCase()}${allOf(counted.length).slice(1)} fit: `, rest: `${changing.map((line) => `${line.name} gets ${runs(line)}`).join("; ")}.` };
     }

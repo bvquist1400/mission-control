@@ -34,6 +34,18 @@ export function Sprig() {
   return <svg className="ck-garter" viewBox="0 0 52 18" fill="currentColor" aria-hidden="true"><path d="M0 9l3-3 3 3-3 3zm11 0 5-5 5 5-5 5zm15 0 8-8 8 8-8 8zm4 0 4 4 4-4-4-4zm16 0 3-3 3 3-3 3z" fillRule="evenodd" /></svg>;
 }
 
+/** "8-inch", "2-1/2-inch", "20-cm": a length written with a hyphen. */
+const HYPHENED = /((?:[0-9]+[-\u2011])?[0-9½¼¾⅓⅔⅛⅜⅝⅞][0-9½¼¾⅓⅔⅛⅜⅝⅞.,/⁄]*[-\u2011](?:inch(?:es)?|in|cm|mm)(?![A-Za-z0-9]))/gi;
+/** The pattern's words letter for letter; "8-inch" stays on one line. */
+export function Words({ text }: { text: string }) {
+  return <>{text.split(HYPHENED).map((piece, i) => (i % 2 ? <i key={i} className="ck-keep">{piece}</i> : piece))}</>;
+}
+/** The needles line may wrap; the icon stays with the size ("US 8 / 5.0 mm"). */
+export function NeedlesLine({ text }: { text: string }) {
+  const at = text.indexOf(" · "), size = at < 0 ? text : text.slice(0, at);
+  return <span className="ck-needles"><i className="ck-keep"><Icon name="needle" />{size}</i>{at < 0 ? null : text.slice(at)}</span>;
+}
+
 /** A Clay dialog: the browser's own (focus stays inside, Escape and a tap outside close it, focus goes back after). */
 export function CraftDialog({ title, open = true, onClose, children }: { title: string; open?: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);

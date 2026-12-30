@@ -6,7 +6,7 @@
  */
 import type { ReactNode, Ref } from "react";
 import type { Notice } from "@/components/craft/CraftCounter";
-import { Icon, type IconName } from "@/components/craft/CraftChrome";
+import { Icon, Words, type IconName } from "@/components/craft/CraftChrome";
 import { hiddenPartsText } from "@/components/craft/CraftScreenMenu";
 import { EarlierSteps } from "@/components/craft/CraftSheets";
 import { CraftTextile } from "@/components/craft/CraftTextile";
@@ -88,7 +88,7 @@ function PatternTab({ view, busy, on, ravelry, link }: Pick<DetailsProps, "view"
               <span className="ck-sec-name">{section.name}{section.state !== "now" && <span className="ck-sr">, {section.state}</span>}</span>
               {section.state === "now" && <span className="ck-tag">Now</span>}<span className="ck-arrow"><Icon name="down" /></span>
             </summary>
-            <div className="ck-sec-in">{section.text.map((line, i) => <p key={i}>{line}</p>)}{section.small.map((line, i) => <small key={i}>{line}</small>)}
+            <div className="ck-sec-in">{section.text.map((line, i) => <p key={i}><Words text={line} /></p>)}{section.small.map((line, i) => <small key={i}>{line}</small>)}
               {section.state === "now" && <NextRows view={view} section={section} />}
               {on.editSection && view.segments.some((segment) => segment.id === section.key) && (
                 <button type="button" className="ck-outline ck-edit-sec" aria-label={`Edit section: ${section.name}`} onClick={() => on.editSection!(section.key)}><Icon name="pen" />Edit section</button>
@@ -119,8 +119,8 @@ function NextRows({ view, section }: { view: CraftView; section: PatternSection 
     <>
       <h3 className="ck-next-head">{section.rows ? `Next ${part.row_word}s` : "Steps coming up"}</h3>
       <ol className="craft-next">{all.map((entry) => entry.kind === "row"
-        ? <li key={entry.id} className="craft-next-row" data-section-start={starts.has(entry.id) ? "" : undefined}>{starts.has(entry.id) && <b className="craft-then-sec">{entry.section}</b>}<span>{entry.word ?? part.row_word} {entry.n ?? entry.row}</span><p>{(entry.row === part.current_row && roundWords(view.current_facts)) || entry.words || entry.text}</p></li>
-        : <li key={`check-${entry.check.id}`} className="craft-next-check">{before(entry.check)} {stepWords(entry.check.text)}</li>)}</ol>
+        ? <li key={entry.id} className="craft-next-row" data-section-start={starts.has(entry.id) ? "" : undefined}>{starts.has(entry.id) && <b className="craft-then-sec">{entry.section}</b>}<span>{entry.word ?? part.row_word} {entry.n ?? entry.row}</span><p><Words text={(entry.row === part.current_row && roundWords(view.current_facts)) || entry.words || entry.text} /></p></li>
+        : <li key={`check-${entry.check.id}`} className="craft-next-check">{before(entry.check)} <Words text={stepWords(entry.check.text)} /></li>)}</ol>
     </>
   );
 }

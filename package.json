@@ -119,7 +119,7 @@
     "test:craft-slice2-app": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-slice2-app.mjs",
     "test:craft-slice2-app-db": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-slice2-app-db.mjs",
     "test:craft-slice2-db": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-slice2-db.mjs",
-    "test:craft-edit": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-edit.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-edit-r2.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-edit-r3.mjs",
+    "test:craft-edit": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-edit.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-edit-r2.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-edit-r3.mjs && node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-edit-r5.mjs",
     "test:craft-kinds": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-kinds.mjs",
     "test:craft-kinds-db": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-kinds-db.mjs",
     "test:craft-086-db": "node --experimental-strip-types --loader ./scripts/alias-loader.mjs scripts/test-craft-086-db.mjs",

@@ -637,11 +637,11 @@ await test("Written once · Convert saves no estimate, and nothing says it is ne
   await noGuess(p, v, "after 5 repeats");
 });
 
-await test("A due step before a measured section · “Cast on 60” shows with Done and Mark reached, then the measure cue", async () => {
+await test("A due step before a measured section · “Cast on 60” has Done alone, Mark reached its own row; then the measure cue", async () => {
   const p = await onceConverted();
   let v = await A.load(p);
   let c = onCounter(v);
-  assert.deepEqual([c.cue.title, c.cue.text, c.cue.button, c.cue.also], ["Before this round", "Cast on 60", "Done", "Mark reached"]);
+  assert.deepEqual([c.cue, c.measure], [{ kind: "check", title: "Before this round", text: "Cast on 60", button: "Done" }, { text: "Cuff · 7 in", written: null, buttons: ["Mark reached"] }]);
   assert.deepEqual(v.due_checks.map((check) => [check.text, check.n]), [["Cast on 60", 1]], "only the step before it: not the measuring step, not the one after");
   assert.match(wordsOf(rightPane(screenHtml(v))), /Before Round 1: Cast on 60/);
   // Only a step the screen can show before a round is taken: not the measuring step, not another task's, not another project's.
@@ -651,7 +651,7 @@ await test("A due step before a measured section · “Cast on 60” shows with 
   await A.posted(p, "check", { item_ids: [v.due_checks[0].id] });
   v = await A.load(p);
   c = onCounter(v);
-  assert.deepEqual([c.cue.title, c.cue.button, c.cue.also, v.due_checks.length], ["Measure 7 in", "Mark reached", undefined, 0]);
+  assert.deepEqual([c.cue.title, c.cue.button, c.measure, v.due_checks.length], ["Measure 7 in", "Mark reached", undefined, 0]);
   v = await A.next(p, v);
   assert.deepEqual([onCounter(v).number, onCounter(v).cue.button], ["1", "Mark reached"], "the step after the measuring step is not due here");
 });
@@ -666,7 +666,7 @@ await test("A due step before a measured section · Next and Undo work; a step p
   assert.equal(onCounter(v).cue.button, "Mark reached", "an old step never hides it");
   v = await A.undoLast(p);
   v = await A.undoLast(p);
-  assert.deepEqual([onCounter(v).number, onCounter(v).cue.button, onCounter(v).cue.also], ["0", "Done", "Mark reached"], "back at the start it is due again");
+  assert.deepEqual([onCounter(v).number, onCounter(v).cue.button, onCounter(v).measure.buttons], ["0", "Done", ["Mark reached"]], "back at the start it is due again");
 });
 
 await test("A due step before a measured section · Mark reached works while it is due; the step is kept, not lost", async () => {
@@ -687,14 +687,14 @@ await test("A due step before a measured section · the second sleeve's “Cast 
   const p = await oneSleeveReached();
   let v = await A.pickPart(p, "Right sleeve");
   let c = onCounter(v);
-  assert.deepEqual([c.cue.text, c.cue.button, c.cue.also, c.cue.then], ["Cast on 60", "Done", "Mark reached", "Match Left sleeve"]);
+  assert.deepEqual([c.cue.text, c.cue.button, c.cue.also, c.measure.buttons], ["Cast on 60", "Done", undefined, ["Match Left sleeve", "Mark reached"]]);
   await A.posted(p, "match", { action: "match", segment_id: v.match_offer.targets[0].segment_id, match_segment_id: v.match_offer.segment_id });
   v = await A.load(p);
-  assert.deepEqual([onCounter(v).cue.button, onCounter(v).cue.also, onCounter(v).cue.then], ["Done", "Mark reached", "Undo match"]);
+  assert.deepEqual([onCounter(v).cue.button, onCounter(v).measure.buttons], ["Done", ["Undo match", "Mark reached"]]);
   await A.posted(p, "match", { action: "unmatch", segment_id: v.match_offer.matched[0].segment_id });
   await A.posted(p, "check", { item_ids: [v.due_checks[0].id] });
   c = onCounter(await A.load(p));
-  assert.deepEqual([c.cue.button, c.cue.also, c.cue.then], ["Mark reached", "Match Left sleeve", undefined]);
+  assert.deepEqual([c.cue.button, c.cue.also, c.measure], ["Mark reached", "Match Left sleeve", undefined]);
 });
 
 A.dropPeople();
