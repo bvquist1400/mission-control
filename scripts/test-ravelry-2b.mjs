@@ -41,11 +41,11 @@ async function test(name, fn) { try { await fn(); passed++; console.log(`ok - ${
 async function quiet(fn) { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } }
 
 // ── A fake Ravelry ───────────────────────────────────────────────────────────
-function fakeRavelry({ project = {}, onUpdate = null, before = null } = {}) {
+function fakeRavelry({ project = {}, onUpdate = null } = {}) {
   const calls = [];
   let current = { ...structuredClone(FX.project), notes: "Public words", private_notes: "", ...project };
   const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-  const fake = { calls, get project() { return current; }, set project(next) { current = next; }, onUpdate, before,
+  const fake = { calls, get project() { return current; }, set project(next) { current = next; }, onUpdate, before: null,
     posts: () => calls.filter((c) => c.method === "POST").map((c) => c.data),
     fetcher: async (url, init = {}) => {
       const u = new URL(url), method = init.method ?? "GET";
@@ -461,7 +461,7 @@ await test("No answer to the write: the check read decides. It landed → done; 
   assert.doesNotMatch(db.tables.notes[0].title, /not checked yet/);
 });
 await test("A write Ravelry answers but doesn't take over is \"Couldn't send\", not \"Up to date\"; no copy, no write", async () => {
-  const fake = fakeRavelry({ onUpdate: (now) => now }), db = fakeDb();
+  fakeRavelry({ onUpdate: (now) => now }); const db = fakeDb();
   await addNote(db, "Ignored"); await settle();
   assert.deepEqual([db.sync("notes").state, db.sync("notes").detail.reason, db.sync("notes").next_try_at], ["failed", "not_applied", null]);
   const none = fakeDb(), clean = fakeRavelry();
@@ -470,7 +470,7 @@ await test("A write Ravelry answers but doesn't take over is \"Couldn't send\", 
   assert.deepEqual([clean.posts().length, none.sync("notes").detail.reason], [0, "copy_failed"]);
 });
 await test("Something else changed with the write: named, with the copy kept on the project's notes; \"seen\" puts it away", async () => {
-  const fake = fakeRavelry({ project: { needle_sizes: sized(8), made_for: "Mom" }, onUpdate: (now, data) => ({ ...now, ...data, needle_sizes: [], made_for: null }) }), db = fakeDb();
+  fakeRavelry({ project: { needle_sizes: sized(8), made_for: "Mom" }, onUpdate: (now, data) => ({ ...now, ...data, needle_sizes: [], made_for: null }) }); const db = fakeDb();
   await addNote(db, "Hi"); await settle();
   const item = (await act(db, { action: "run" })).body.edits.items[0];
   assert.deepEqual([item.state, item.warning.labels], ["idle", "Needles and Made for"]);
