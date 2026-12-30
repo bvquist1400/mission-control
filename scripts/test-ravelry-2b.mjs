@@ -72,26 +72,28 @@ service.setCheckRetryMsForTests(0);
 
 // ── A fake database that marks edits as 088's triggers do ────────────────────
 const PROJECT = "11111111-1111-4111-8111-111111111111", PART1 = "22222222-2222-4222-8222-222222222221", PART2 = "22222222-2222-4222-8222-222222222222";
-const linkRow = (id = 900005, part = null, n = 1) => ({ id: `link-${n}`, user_id: UID, project_id: PROJECT, part_id: part, kind: "ravelry", title: "Scarf", url: `https://www.ravelry.com/projects/testknitter/my-scarf#id=${id}`, sort_order: 0, created_at: "2026-12-01T00:00:00Z" });
+const linkRow = (id = 900005, part = null, n = 1) => ({ id: `link-${n}`, user_id: UID, project_id: PROJECT, part_id: part, kind: "ravelry", title: "Scarf", url: `https://www.ravelry.com/projects/testknitter/my-scarf#id=${id}`, sort_order: 0, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" });
 const partRow = (id, name, order = 0) => ({ id, user_id: UID, project_id: PROJECT, name, sort_order: order, total_rows: 4, row_word: "row", quarters: false, stitch_count: null, created_at: "2026-11-01T00:00:00Z" });
 let clock = Date.parse("2026-12-30T20:00:00Z");
 const oldNote = (n, text) => ({ id: `0000000${n}-0000-4000-8000-000000000000`, user_id: UID, project_id: PROJECT, part_id: null, row: null, text, session_id: null, created_at: `2026-11-0${n}T00:00:00Z` });
 function fakeDb({ gear = "US 8 / 5 mm · 20 sts = 4 in stockinette", row_gauge = null, craft = "knit", links = [linkRow()], notes = [] } = {}) {
   const tables = { projects: [{ id: PROJECT, user_id: UID, name: "Mom's Christmas Scarf", target_date: null }],
     craft_projects: [{ project_id: PROJECT, user_id: UID, craft, gear, row_gauge, active_part_id: null, created_at: "2026-11-01T00:00:00Z" }],
-    craft_parts: [partRow(PART1, "Mitten 1"), partRow(PART2, "Mitten 2", 1)], craft_links: structuredClone(links), craft_notes: structuredClone(notes), craft_ravelry_sync: [], craft_gear_commits: [], notes: [], note_links: [], craft_yarns: [], task_checklist_items: [], tasks: [] };
+    craft_parts: [partRow(PART1, "Mitten 1"), partRow(PART2, "Mitten 2", 1)], craft_links: structuredClone(links), craft_notes: structuredClone(notes), craft_ravelry_sync: [], craft_ravelry_claims: [], craft_gear_commits: [], notes: [], note_links: [], craft_yarns: [], task_checklist_items: [], tasks: [] };
   let seq = 0;
-  const hooks = { fail: null, beforeUpdate: null };
+  const hooks = { fail: null, beforeUpdate: null, target: null };
+  // 088's craft_ravelry_target: a link that lost its piece is not the whole project's, but still one of the links.
+  const projects = () => tables.craft_links.filter((row) => row.url.includes("/projects/"));
   const target = (part) => {
-    const id = (row) => Number(row.url.match(/#id=(\d+)$/)[1]), at = (p) => tables.craft_links.find((row) => row.part_id === p);
-    const hit = (part && at(part)) || at(null) || (!part && tables.craft_links.length === 1 ? tables.craft_links[0] : null);
+    const id = (row) => Number(row.url.match(/#id=(\d+)$/)[1]), at = (p) => projects().filter((row) => row.part_id === p && (p !== null || row.updated_at === row.created_at)).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+    const hit = (part && at(part)) || at(null) || (!part && projects().length === 1 ? projects()[0] : null);
     return hit ? id(hit) : null;
   };
   const mark = (ravelry_id, field, extra) => {
     if (ravelry_id === null) return;
     let row = tables.craft_ravelry_sync.find((r) => r.ravelry_id === ravelry_id && r.field === field);
-    if (!row) { row = { project_id: PROJECT, ravelry_id, field, user_id: UID, rev: 0, was: null, note_ids: [], sent: null, seen: null, sending: null, answer: null, accept: null, warning: null, claimed_until: null }; tables.craft_ravelry_sync.push(row); }
-    Object.assign(row, { state: "waiting", rev: row.rev + 1, edited_at: new Date(clock).toISOString(), tries: 0, next_try_at: null, detail: null, was: row.was ?? extra.was ?? null, note_ids: extra.note ? [...row.note_ids, extra.note] : row.note_ids });
+    if (!row) { row = { project_id: PROJECT, ravelry_id, field, user_id: UID, rev: 0, was: null, note_ids: [], sent: null, seen: null, sending: null, answer: null, accept: null, warning: null }; tables.craft_ravelry_sync.push(row); }
+    Object.assign(row, { state: "waiting", rev: row.rev + 1, edited_at: new Date(clock).toISOString(), tries: 0, next_try_at: null, detail: null, was: extra.gone ? { ...row.was, ...extra.gone } : row.was ?? extra.was ?? null, note_ids: extra.note ? [...row.note_ids, extra.note] : row.note_ids });
   };
   const gearSaved = (row, next) => {
     const was = { gear: row.gear, row_gauge: row.row_gauge };
@@ -106,7 +108,8 @@ function fakeDb({ gear = "US 8 / 5 mm · 20 sts = 4 in stockinette", row_gauge =
       const error = hooks.fail?.(table, op, payload);
       if (error) return { data: null, error };
       if (op === "insert") {
-        const list = (Array.isArray(payload) ? payload : [payload]).map((row) => ({ id: table === "craft_gear_commits" ? ++seq : `${String(++seq).padStart(8, "0")}-1111-4111-8111-000000000000`, created_at: new Date(clock + seq).toISOString(), ...row }));
+        if (table === "craft_ravelry_claims" && tables[table].some((row) => row.user_id === payload.user_id && row.ravelry_id === payload.ravelry_id)) return { data: null, error: { code: "23505", message: "claimed" } };
+        const list = (Array.isArray(payload) ? payload : [payload]).map((row) => ({ id: table === "craft_gear_commits" ? ++seq : `${String(++seq).padStart(8, "0")}-1111-4111-8111-000000000000`, created_at: new Date(clock + seq).toISOString(), ...row })).map((row) => ({ updated_at: row.created_at, ...row }));
         tables[table].push(...list);
         if (table === "craft_notes") for (const row of list) mark(target(row.part_id), "notes", { note: row.id });
         return { data: structuredClone(list), error: null };
@@ -114,13 +117,14 @@ function fakeDb({ gear = "US 8 / 5 mm · 20 sts = 4 in stockinette", row_gauge =
       if (op === "update") hooks.beforeUpdate?.(table, payload);
       const hit = rows();
       if (op === "delete") { tables[table] = tables[table].filter((row) => !hit.includes(row));
-        if (table === "craft_notes") for (const row of hit) for (const s of tables.craft_ravelry_sync) if (s.field === "notes" && s.note_ids.includes(row.id)) mark(s.ravelry_id, "notes", {}); }
+        if (table === "craft_notes") for (const row of hit) for (const s of tables.craft_ravelry_sync) if (s.field === "notes" && s.note_ids.includes(row.id)) {
+          if (s.ravelry_id === target(row.part_id)) mark(s.ravelry_id, "notes", { gone: { [row.id]: row.part_id } }); else s.note_ids = s.note_ids.filter((id) => id !== row.id); } }
       if (op === "update") for (const row of hit) { if (table === "craft_projects") gearSaved(row, payload); else Object.assign(row, structuredClone(payload)); }
       return { data: op === "select" || returning ? structuredClone(hit) : null, error: null };
     };
     const one = (none) => { const out = run(); return Promise.resolve(out.error ? out : out.data?.length ? { data: out.data[0], error: null } : { data: null, error: none }); };
     const q = { select() { returning = true; return q; }, eq(c, v) { conds.push((r) => r[c] === v); return q; }, in(c, v) { conds.push((r) => v.includes(r[c])); return q; }, is(c, v) { conds.push((r) => (r[c] ?? null) === v); return q; },
-      or(text) { const at = text.match(/claimed_until\.lt\.(.+)$/)[1]; conds.push((r) => r.claimed_until === null || Date.parse(r.claimed_until) < Date.parse(at)); return q; },
+      lt(c, v) { conds.push((r) => Date.parse(r[c]) < Date.parse(v)); return q; },
       like(c, p) { const re = new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, "[\\s\\S]*")}$`); conds.push((r) => re.test(r[c] ?? "")); return q; }, gte() { return q; }, order() { return q; }, limit() { return q; },
       insert(v) { op = "insert"; payload = v; return q; }, update(v) { op = "update"; payload = v; return q; }, delete() { op = "delete"; return q; },
       range(a, b) { const out = run(); return Promise.resolve(out.error ? out : { data: out.data.slice(a, b + 1), error: null }); }, single: () => one({ code: "PGRST116", message: "none" }), maybeSingle: () => one(null),
@@ -128,6 +132,7 @@ function fakeDb({ gear = "US 8 / 5 mm · 20 sts = 4 in stockinette", row_gauge =
     return q;
   }
   const rpc = async (name, args) => {
+    if (name === "craft_ravelry_target") { await hooks.target?.(); return { data: target(args.p_part_id), error: null }; }
     if (name === "craft_remove_blockers") return { data: [], error: null };
     if (name === "craft_set_row_gauge") { gearSaved(tables.craft_projects[0], { row_gauge: args.p_rows_per_inch }); return { data: { status: "ok" }, error: null }; }
     if (name === "craft_set_gear_from_ravelry") { tables.craft_projects[0].gear = args.p_gear; for (const s of tables.craft_ravelry_sync) if (s.field !== "notes") Object.assign(s, { state: "idle", rev: s.rev + 1, was: null, sent: null, seen: null, sending: null, answer: null, accept: null, detail: null }); return { data: null, error: null }; }
@@ -198,7 +203,7 @@ await test("Gauge: only the parts that differ are sent; a part the line never na
 });
 
 // ── Baseline's own notes inside a longer text ────────────────────────────────
-const notesPlan = (input) => F.planNotes({ block: "", current: "", sent: null, seen: null, sending: null, accept: null, ...input });
+const notesPlan = ({ sent = null, ...input }) => F.planNotes({ block: "", ids: ["n"], carried: ["n"], current: "", seen: null, sending: null, accept: null, ...input, sent: sent && { ids: ["n"], ...sent } });
 /** Writes `block` into `current` as Ravelry would then hold it. */
 const wrote = (current, block, known = {}) => { const p = notesPlan({ block, current, ...known }); assert.equal(p.kind, "write", JSON.stringify(p)); return { text: p.full, sent: p.sent, seen: p.full }; };
 await test("Notes: word for word after whatever is there, with a blank line and nothing else; changed and removed in place; the rest of the text never changes", () => {
@@ -397,6 +402,76 @@ await test("The first edit of a field Ravelry holds something else in is a quest
   assert.equal(db.sync("needles").state, "changed");
 });
 
+// ── Ravelry stores it a little differently ───────────────────────────────────
+const plain = (now, data) => ({ ...now, ...data, ...(typeof data.private_notes === "string" ? { private_notes: data.private_notes.replace(/\p{Extended_Pictographic}/gu, "").replace(/ +$/gm, "") } : {}) });
+await test("Ravelry drops an emoji: that is said once, later notes add nothing by themselves, and \"Send Baseline's\" replaces what is there instead of adding it again", async () => {
+  const fake = fakeRavelry({ project: { private_notes: "Gift" }, onUpdate: plain }), db = fakeDb();
+  await addNote(db, "Love it 🎉 so far"); await settle();
+  assert.deepEqual([fake.project.private_notes, db.sync("notes").state], ["Gift\n\nLove it  so far", "changed"]);
+  for (const text of ["Two", "Three"]) { await addNote(db, text); await settle(); await act(db, { action: "run", force: true }); }
+  assert.deepEqual([fake.posts().length, db.sync("notes").state], [1, "changed"]);
+  const pick = (stays) => act(db, { action: "keep", ravelry_id: 900005, field: "notes", id: db.sync("notes").detail.id, stays });
+  await pick("baseline");
+  assert.deepEqual([fake.project.private_notes, db.sync("notes").state], ["Gift\n\nLove it  so far\n\nTwo\n\nThree", "changed"], "in its place, once");
+  // The same again changes nothing there: he still gets to pick, and nothing piles up.
+  await pick("baseline"); await addNote(db, "Four"); await settle();
+  assert.deepEqual([fake.project.private_notes, db.sync("notes").state], ["Gift\n\nLove it  so far\n\nTwo\n\nThree", "changed"]);
+  await pick("ravelry"); await addNote(db, "Five"); await settle();
+  assert.deepEqual([fake.project.private_notes, db.sync("notes").state], ["Gift\n\nLove it  so far\n\nTwo\n\nThree\n\nFive", "idle"]);
+});
+await test("A send nobody could check: found by its words, sent again only if the text is as it was before it, else he picks", async () => {
+  const unsure = async (after) => {
+    const fake = fakeRavelry({ project: { private_notes: "Gift" } }), db = fakeDb(); let posted = false;
+    fake.before = (method) => { if (method === "POST") posted = true; else if (posted) return new Response("", { status: 503 }); };
+    await addNote(db, "Maybe"); await settle();
+    assert.equal(db.sync("notes").detail.reason, "unconfirmed");
+    fake.before = null; fake.project = { ...fake.project, private_notes: after };
+    await addNote(db, "More"); await settle();
+    return [fake.project.private_notes, db.sync("notes").state];
+  };
+  assert.deepEqual(await unsure("Gift\n\nMaybe"), ["Gift\n\nMaybe\n\nMore", "idle"]);
+  assert.deepEqual(await unsure("Gift\n\nMaybe\n\nHis own"), ["Gift\n\nMaybe\n\nMore\n\nHis own", "idle"]);
+  assert.deepEqual(await unsure("Gift"), ["Gift\n\nMaybe\n\nMore", "idle"], "it never arrived");
+  assert.deepEqual(await unsure("Gift\n\nMay be"), ["Gift\n\nMay be", "changed"]);
+});
+await test("Landed but never checked, and the next send is refused: the first one's words stay known, so nothing is added twice", async () => {
+  const fake = fakeRavelry(), db = fakeDb(); let posted = false;
+  fake.before = (method) => { if (method === "POST") posted = true; else if (posted) return new Response("", { status: 503 }); };
+  await addNote(db, "One"); await settle();
+  fake.before = (method) => (method === "POST" ? new Response("", { status: 403 }) : null);
+  await addNote(db, "Two"); await settle();
+  assert.deepEqual([db.sync("notes").state, db.sync("notes").sent.text, db.sync("notes").sending], ["failed", "One", null]);
+  fake.before = null; await act(db, { action: "run", force: true });
+  assert.equal(fake.project.private_notes, "One\n\nTwo");
+});
+
+// ── Only the part of the gauge he edited ─────────────────────────────────────
+await test("Gauge: after \"Keep Ravelry's\" a row gauge edit sends the rows only, never the stitches he left on Ravelry; a stitch edit sends them again", async () => {
+  const fake = fakeRavelry({ project: { gauge: 20, gauge_divisor: 4, row_gauge: null, gauge_pattern: null } }), db = fakeDb({ gear: "19 sts = 4 in" });
+  fake.project = { ...fake.project, gauge: 19 };
+  await setGear(db, "20 sts = 4 in"); await settle();
+  assert.deepEqual(fake.posts(), [{ gauge: 20 }]);
+  fake.project = { ...fake.project, gauge: 22 };
+  await setGear(db, "24 sts = 4 in"); await settle();
+  assert.equal(db.sync("gauge").state, "changed");
+  await act(db, { action: "keep", ravelry_id: 900005, field: "gauge", id: db.sync("gauge").detail.id, stays: "ravelry" });
+  await call(db, R.rowGauge.POST, "POST", { rows_per_inch: 7 }); await settle();
+  assert.deepEqual([fake.posts()[1], db.sync("gauge").state], [{ row_gauge: 28 }, "idle"]);
+  await call(db, R.rowGauge.POST, "POST", { rows_per_inch: 8 }); await settle();
+  assert.deepEqual(fake.posts()[2], { row_gauge: 32 }, "still remembered");
+  await setGear(db, "25 sts = 4 in"); await settle();
+  assert.deepEqual([fake.posts()[3], fake.project.gauge], [{ gauge: 25 }, 25]);
+});
+await test("Gauge: a part left alone that differs on Ravelry isn't taken as seen, so a later edit of it is asked; other inches never change what Ravelry's own count means", async () => {
+  const fake = fakeRavelry({ project: { gauge: 22, gauge_divisor: 4, row_gauge: null, gauge_pattern: null } }), db = fakeDb({ gear: "20 sts = 4 in" });
+  await call(db, R.rowGauge.POST, "POST", { rows_per_inch: 7 }); await settle();
+  assert.deepEqual([fake.posts(), db.sync("gauge").state], [[{ row_gauge: 28 }], "idle"]);
+  await setGear(db, "21 sts = 4 in"); await settle();
+  assert.deepEqual([fake.posts().length, db.sync("gauge").state], [1, "changed"]);
+  assert.equal(gaugePlan({ gear: "5 sts = 1 in" }, { gear: "20 sts = 4 in" }, { gauge: 20, row_gauge: 30, gauge_divisor: 4 }).kind, "changed", "30 rows in 4 inches must not become 30 in 1");
+  assert.deepEqual(gaugePlan({ gear: "20 sts = 4 in", row_gauge: 7 }, { gear: "20 sts = 4 in" }).body, { row_gauge: 28, gauge_divisor: 4 }, "the inches go with the rows");
+});
+
 // ── Asking ───────────────────────────────────────────────────────────────────
 await test("Words that can't be read are asked about, with what did read; the pick goes to Ravelry and the line stays as typed; \"Don't send this\" sends nothing", async () => {
   const fake = fakeRavelry({ project: { needle_sizes: sized(8) } }), db = fakeDb({ gear: "US 8" });
@@ -430,15 +505,18 @@ await test("Ravelry down: the edit is saved all the same, the line says Couldn't
   assert.equal(itemOf(await act(db, { action: "run" }), "notes").state, "idle");
   assert.deepEqual(fake.posts(), [{ private_notes: "Saved anyway" }]);
 });
-await test("Refused (4xx, a missing key): nothing was written, the copy is put away; a refusal isn't tried again by itself, and Try again does", async () => {
-  const fake = fakeRavelry(), db = fakeDb();
-  fake.before = (method) => (method === "POST" ? new Response("", { status: 422 }) : null);
-  await addNote(db, "Hm"); await settle();
-  const row = db.sync("notes");
-  assert.deepEqual([row.state, row.detail.reason, row.next_try_at, row.sending, db.tables.notes[0].status], ["failed", "bad_request", null, null, "archived"]);
-  const n = ran(fake); await act(db, { action: "run" }); assert.equal(ran(fake), n);
-  fake.before = null; await act(db, { action: "run", force: true });
-  assert.equal(fake.project.private_notes, "Hm");
+await test("Refused (4xx, a missing or wrong key): nothing was written, the copy is put away; a refusal isn't tried again by itself, and Try again does", async () => {
+  for (const [status, reason] of [[422, "bad_request"], [400, "bad_request"], [401, "key"], [403, "key"], [404, "gone"]]) {
+    const fake = fakeRavelry(), db = fakeDb();
+    fake.before = (method) => (method === "POST" ? new Response("", { status }) : null);
+    await addNote(db, "Hm"); await settle();
+    const row = db.sync("notes");
+    assert.deepEqual([row.state, row.detail.reason, row.next_try_at === null, row.sending, db.tables.notes[0].status], ["failed", reason, reason !== "key", null, "archived"], String(status));
+    assert.doesNotMatch(db.tables.notes[0].title, /not checked yet/, String(status));
+    const n = ran(fake); await act(db, { action: "run" }); assert.equal(ran(fake), n, String(status));
+    fake.before = null; await act(db, { action: "run", force: true });
+    assert.deepEqual([fake.project.private_notes, fake.posts().length], ["Hm", 2], String(status));
+  }
 });
 await test("No answer to the write: the check read decides. It landed → done; it didn't → tried again; can't be read → unconfirmed, checked first next time, never written twice", async () => {
   const lost = () => new Response("", { status: 504 });
@@ -447,7 +525,10 @@ await test("No answer to the write: the check read decides. It landed → done; 
   assert.deepEqual([db.sync("notes").state, fake.posts().length], ["idle", 1]);
   fake = fakeRavelry({ onUpdate: (now) => now }); db = fakeDb();
   fake.after = lost; await addNote(db, "Not landed"); await settle();
-  assert.deepEqual([db.sync("notes").state, db.sync("notes").detail.reason, db.sync("notes").sending], ["failed", "busy", null]);
+  assert.deepEqual([db.sync("notes").state, db.sync("notes").detail.reason, db.sync("notes").sending.value.before], ["failed", "busy", ""], "it may still arrive, so it stays known");
+  fake.after = null; fake.onUpdate = null; fake.project = { ...fake.project, private_notes: "Not landed" };
+  await addNote(db, "Next"); await settle();
+  assert.equal(fake.project.private_notes, "Not landed\n\nNext", "it arrived late: found, not added twice");
   fake = fakeRavelry({ project: { private_notes: "Gift" } }); db = fakeDb();
   let posted = false;
   fake.before = (method) => { if (method === "POST") posted = true; else if (posted) return new Response("", { status: 503 }); };
@@ -492,16 +573,114 @@ await test("An edit made while a send runs is kept: what went is remembered, and
   await settle();
   assert.deepEqual(fake.posts(), [{ needle_sizes: [7], private_notes: "One" }, { needle_sizes: [6], private_notes: "One\n\nTwo" }]);
 });
-await test("One run at a time: a project another server is sending is left alone, and a run cut off is picked up after its time", async () => {
+const claimed = (seconds, token = "other") => ({ user_id: UID, ravelry_id: 900005, token, until: new Date(Date.now() + seconds * 1000).toISOString() });
+await test("One run at a time: a Ravelry project another server is sending to is left alone, and a run cut off is picked up after its time", async () => {
   const fake = fakeRavelry(), db = fakeDb();
   await addNote(db, "x"); planned = [];
-  db.sync("notes").claimed_until = new Date(Date.now() + 60_000).toISOString();
+  db.tables.craft_ravelry_claims = [claimed(60)];
+  await act(db, { action: "run", force: true });
+  assert.deepEqual([ran(fake), db.tables.craft_ravelry_claims[0].token], [0, "other"], "the other run's claim is not let go");
+  db.tables.craft_ravelry_claims = [claimed(-1)];
+  await act(db, { action: "run", force: true });
+  assert.deepEqual([fake.posts().length, db.tables.craft_ravelry_claims.length], [1, 0]);
+});
+await test("Claims have their own token: at the very same moment one run gets it; one that lost it meanwhile writes nothing and leaves the new owner's alone", async () => {
+  const fake = fakeRavelry(), db = fakeDb();
+  const ctx = { supabase: db, userId: UID, projectId: PROJECT, config: config.readRavelryConfig(ENV), client: client.createRavelryClient(config.readRavelryConfig(ENV), fake.fetcher), now: () => clock };
+  await addNote(db, "x"); planned = [];
+  let during = null;
+  fake.before = (method) => { if (method === "POST") during = db.tables.craft_ravelry_claims.map((c) => c.token); };
+  await Promise.all([1, 2, 3].map(() => edits.runRavelryEdits(ctx, { force: true })));
+  assert.deepEqual([fake.posts().length, during.length, db.tables.craft_ravelry_claims.length], [1, 1, 0]);
+  // Another run took over between this one's read and its write.
+  await addNote(db, "y"); planned = [];
+  fake.before = (method) => { if (method === "GET") db.tables.craft_ravelry_claims = [claimed(60)]; };
+  await edits.runRavelryEdits(ctx, { force: true });
+  assert.deepEqual([fake.posts().length, db.tables.craft_ravelry_claims[0].token, db.sync("notes").sending], [1, "other", null]);
+});
+await test("Two craft projects on one Ravelry project: the second waits for the first one's read, write and check, then reads again; neither one's notes are lost", async () => {
+  const fake = fakeRavelry({ project: { private_notes: "Gift" } }), one = fakeDb(), two = fakeDb();
+  two.tables.craft_ravelry_claims = one.tables.craft_ravelry_claims;
+  await addNote(one, "From one"); await addNote(two, "From two"); planned = [];
+  const run = (db) => act(db, { action: "run", force: true });
+  let other = null;
+  // The second craft project's run starts right when the first one is about to write.
+  fake.before = async (method) => { if (method === "POST" && !other) { other = true; two.tables.craft_ravelry_claims = one.tables.craft_ravelry_claims; await run(two); } };
+  await run(one);
+  assert.deepEqual([fake.posts().length, two.sync("notes").state], [1, "waiting"], "nothing in between");
+  two.tables.craft_ravelry_claims = one.tables.craft_ravelry_claims;
+  await run(two);
+  assert.equal(fake.project.private_notes, "Gift\n\nFrom one\n\nFrom two");
+});
+await test("Rows are read again once the project is this run's: what another run sent since isn't sent twice", async () => {
+  const fake = fakeRavelry(), db = fakeDb();
+  await addNote(db, "x"); planned = [];
+  const from = db.from; let sent = false;
+  db.from = (name) => { if (name === "craft_ravelry_claims" && !sent) { sent = true; Object.assign(db.sync("notes"), { state: "idle" }); } return from(name); };
   await act(db, { action: "run", force: true });
   assert.equal(ran(fake), 0);
-  db.sync("notes").claimed_until = new Date(Date.now() - 1000).toISOString();
-  await act(db, { action: "run", force: true });
-  assert.deepEqual([fake.posts().length, db.sync("notes").claimed_until], [1, null]);
 });
+
+// ── Only where its piece is linked now ───────────────────────────────────────
+const relink = (db, n, id) => { db.tables.craft_links = db.tables.craft_links.map((row) => (row.id === `link-${n}` ? linkRow(id, row.part_id, n) : row)); };
+const X = 900005, Y = 900077;
+await test("Relinked before it left: a note for a piece now on another Ravelry project goes to neither, though the old one is still linked to another piece; the next note goes to the new one", async () => {
+  const fake = fakeRavelry(), db = fakeDb({ links: [linkRow(X, PART1, 1), linkRow(X, PART2, 2)] });
+  await addNote(db, "For the old one", PART1);
+  relink(db, 1, Y); await settle();
+  assert.deepEqual([ran(fake), db.sync("notes", X).state], [0, "idle"], "not even read");
+  await addNote(db, "On piece 2", PART2); await settle();
+  assert.deepEqual(fake.posts(), [{ private_notes: "On piece 2" }], "and never taken along later");
+  await addNote(db, "After", PART1); planned = [];
+  assert.deepEqual([db.sync("notes", X).state, db.sync("notes", Y).state, db.sync("notes", Y).note_ids.length], ["idle", "waiting", 1]);
+});
+await test("Relinked after it went: its words on the old project stay unless he says so; removing the note there now changes nothing by itself", async () => {
+  const fake = fakeRavelry(), db = fakeDb({ links: [linkRow(X, PART1, 1), linkRow(X, PART2, 2)] });
+  const first = await addNote(db, "Piece 1", PART1); await addNote(db, "Piece 2", PART2); await settle();
+  assert.equal(fake.project.private_notes, "Piece 1\n\nPiece 2");
+  relink(db, 1, Y);
+  await call(db, R.notes.DELETE, "DELETE", { id: first }); await settle();
+  assert.deepEqual([fake.posts().length, db.sync("notes", X).state], [1, "idle"]);
+  await addNote(db, "More", PART2); await settle();
+  assert.deepEqual([fake.posts().length, db.sync("notes", X).state], [1, "changed"], "taking piece 1's words out is his to say");
+  await act(db, { action: "keep", ravelry_id: X, field: "notes", id: db.sync("notes", X).detail.id, stays: "baseline" });
+  assert.equal(fake.project.private_notes, "Piece 2\n\nMore");
+});
+await test("Unlinked: nothing goes, whether before the run, or between the last read and the write", async () => {
+  for (const when of ["before", "between"]) {
+    const fake = fakeRavelry({ project: { needle_sizes: sized(8) } }), db = fakeDb({ gear: "US 8" });
+    await setGear(db, "US 7"); await addNote(db, "x");
+    if (when === "before") db.tables.craft_links = []; else fake.before = (method, path) => { if (path.startsWith("/projects/")) db.tables.craft_links = []; };
+    await settle();
+    assert.deepEqual([fake.posts().length, db.sync("needles").sending, db.sync("notes").sending, db.tables.craft_ravelry_claims.length], [0, null, null, 0], when);
+    fake.before = null; await act(db, { action: "run", force: true });
+    assert.deepEqual([fake.posts().length, db.sync("needles").state, db.sync("notes").state], [0, "idle", "idle"], when);
+    if (when === "between") assert.ok(db.tables.notes.every((note) => note.status === "archived" && !/not checked yet/.test(note.title)), "the copy is put away");
+  }
+});
+await test("Relinked between the last read and the write: the old project gets nothing", async () => {
+  const fake = fakeRavelry({ project: { needle_sizes: sized(8) } }), db = fakeDb({ gear: "US 8" });
+  await setGear(db, "US 7");
+  fake.before = (method, path) => { if (path.startsWith("/needles/")) relink(db, 1, Y); };
+  await settle(); fake.before = null; await act(db, { action: "run", force: true });
+  assert.deepEqual([fake.posts().length, db.sync("needles", X).state, db.sync("needles", Y)], [0, "idle", undefined]);
+  // A newer link beside the old one (an import half-way): the newer counts.
+  const both = fakeDb({ gear: "US 8" }); await setGear(both, "US 7");
+  both.tables.craft_links.push({ ...linkRow(Y, null, 2), created_at: "2026-12-30T21:00:00Z", updated_at: "2026-12-30T21:00:00Z" });
+  const n = ran(fake); await settle(); assert.equal(ran(fake), n);
+});
+await test("Reset or a removed piece: its link doesn't become the whole project's, so the line keeps its own Ravelry project, or none", async () => {
+  const lose = (db) => { for (const row of db.tables.craft_links) if (row.part_id === PART1) Object.assign(row, { part_id: null, updated_at: "2026-12-15T00:00:00Z" }); };
+  const fake = fakeRavelry({ project: { needle_sizes: sized(8) } }), whole = fakeDb({ gear: "US 8", links: [linkRow(Y, PART1, 2), linkRow(X, null, 1)] });
+  await setGear(whole, "US 7"); lose(whole); await settle();
+  assert.deepEqual([fake.posts(), whole.sync("needles", Y)], [[{ needle_sizes: [7] }], undefined]);
+  const pieces = fakeDb({ gear: "US 8", links: [linkRow(X, PART1, 1), linkRow(Y, PART2, 2)] });
+  await addNote(pieces, "On the piece", PART1); lose(pieces);
+  for (const note of pieces.tables.craft_notes) note.part_id = null;
+  await settle(); await setGear(pieces, "US 7"); await settle();
+  assert.deepEqual([fake.posts().length, pieces.sync("needles", X), pieces.sync("notes", X).state], [1, undefined, "idle"]);
+});
+
 await test("A progress Send that was never checked goes first: the edit waits for it, so its own compare stays true", async () => {
   const fake = fakeRavelry(), db = fakeDb();
   db.tables.notes.push({ id: "copy-1", user_id: UID, title: "Ravelry copy before send · Scarf · Dec 30 · not checked yet", status: "active", created_at: "2026-12-30T00:00:00Z",
@@ -591,7 +770,7 @@ await test("The sheet: both versions with Keep Ravelry's / Send Baseline's, the 
   assert.match(changed, /Used &lt;5&gt;[\s\S]*Used 2[\s\S]*Keep Ravelry&#x27;s<\/button>[\s\S]*Send Baseline&#x27;s<\/button>/);
   const ask = sheet([item("needles", "ask", { ask: { id: "a", words: "US 8 or 7", ids: [8], gauge: null } })]);
   assert.match(ask, /US 8 or 7[\s\S]*<label data-on=""><input type="checkbox" checked=""\/><span>US 8 \/ 5 mm<\/span>[\s\S]*Don&#x27;t send this[\s\S]*Send this size/);
-  assert.match(sheet([item("notes", "failed", { reason: "busy" })]), /Ravelry didn&#x27;t answer\. Baseline tries again by itself\.[\s\S]*Try again/);
+  assert.match(sheet([item("notes", "failed", { reason: "busy" })]), /Ravelry didn&#x27;t answer\. Baseline tries again by itself while this page is open\.[\s\S]*Try again/);
   assert.match(sheet([item("notes", "idle", { warning: { labels: "Yarn", note_title: "Ravelry copy" } })]), /this also changed there: Yarn/);
   for (const reason of ["busy", "bad_reply", "unconfirmed", "key", "gone", "not_yours", "bad_request", "bad_value", "not_applied", "copy_failed", "send_first"]) assert.ok(words.EDIT_REASONS[reason], reason);
 });

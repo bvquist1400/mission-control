@@ -25,6 +25,13 @@ export async function editRows(supabase: Client, userId: string, projectId: stri
   }
 }
 
+/** The Ravelry project an edit belongs to as the links stand now, by the rule the marking itself uses (088). */
+export async function ravelryTarget(supabase: Client, userId: string, projectId: string, partId: string | null): Promise<number | null> {
+  const { data, error } = await supabase.rpc("craft_ravelry_target", { p_user_id: userId, p_project_id: projectId, p_part_id: partId as string });
+  if (error) throw error;
+  return data === null ? null : Number(data);
+}
+
 const cut = (text: string) => (text.length > 600 ? `${text.slice(0, 599)}…` : text);
 export function editsView(rows: EditRow[] | null, on: boolean): RavelryEdits | null {
   if (!rows) return null;

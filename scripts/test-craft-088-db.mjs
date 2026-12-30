@@ -4,7 +4,7 @@
 // real routes and runner against a fake Ravelry as a signed-in user. Fake data only, no network. Local only; leaves 088 on.
 //   CRAFT_TEST_* as for test:ravelry-2a-db
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
@@ -59,31 +59,31 @@ INSERT INTO craft_notes (user_id, project_id, text) VALUES ('${owner}','${p}','O
   return { p, parts };
 }
 const rows = (p) => psql(`SELECT coalesce(string_agg(concat_ws(' ', field, ravelry_id, state, rev, coalesce(was->>'gear','-'), cardinality(note_ids)), '; ' ORDER BY field, ravelry_id), '') FROM craft_ravelry_sync WHERE project_id='${p}';`);
-const has = () => psql("SELECT concat_ws(' ', to_regclass('craft_ravelry_sync') IS NOT NULL, (SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname IN ('craft_ravelry_target','craft_ravelry_mark','craft_set_gear_from_ravelry')), (SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_craft_projects_ravelry','trg_craft_notes_ravelry','trg_craft_notes_ravelry_text')));");
+const has = () => psql("SELECT concat_ws(' ', to_regclass('craft_ravelry_sync') IS NOT NULL, to_regclass('craft_ravelry_claims') IS NOT NULL, (SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname IN ('craft_ravelry_target','craft_ravelry_mark','craft_set_gear_from_ravelry')), (SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_craft_projects_ravelry','trg_craft_notes_ravelry','trg_craft_notes_ravelry_text')));");
 const others = () => psql(`SELECT md5(string_agg(x, ',' ORDER BY x)) FROM (SELECT row_to_json(n)::text x FROM craft_notes n UNION ALL SELECT row_to_json(c)::text FROM craft_projects c UNION ALL SELECT row_to_json(l)::text FROM craft_links l
   UNION ALL SELECT proname || md5(prosrc) || coalesce(proacl::text,'') FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname LIKE 'craft_%' AND proname NOT IN ('craft_ravelry_target','craft_ravelry_mark','craft_set_gear_from_ravelry')
-  UNION ALL SELECT tablename || policyname || coalesce(qual,'') || coalesce(with_check,'') FROM pg_policies WHERE schemaname='public' AND tablename <> 'craft_ravelry_sync') t;`);
+  UNION ALL SELECT tablename || policyname || coalesce(qual,'') || coalesce(with_check,'') FROM pg_policies WHERE schemaname='public' AND tablename NOT IN ('craft_ravelry_sync','craft_ravelry_claims')) t;`);
 async function seen(there = true) {
   for (let i = 0; i < 60; i++) { const { error } = await admin.from("craft_ravelry_sync").select("field").limit(1); if (Boolean(error) !== there) return; await new Promise((r) => setTimeout(r, 250)); }
   throw new Error("the API never caught up with 088");
 }
-if (has() !== "t 3 3") psql(UP);
+if (has() !== "t t 3 3") psql(UP);
 await seen();
 const A = await user(), B = await user();
 process.env.RAVELRY_OWNER_ID = A.id;
 
 await test("088 · rollback takes off its table, functions and triggers and nothing else; re-apply and second runs of both are clean; nothing old is queued", async () => {
   const { p } = seed(A.id);
-  psql(DOWN); assert.equal(has(), "f 0 0");
+  psql(DOWN); assert.equal(has(), "f f 0 0");
   const before = others();
   psql(DOWN); assert.equal(others(), before);
-  psql(UP); assert.equal(has(), "t 3 3");
+  psql(UP); assert.equal(has(), "t t 3 3");
   assert.equal(others(), before, "no other row, function, grant or policy changed");
   assert.equal(psql("SELECT count(*) FROM craft_ravelry_sync;"), "0", "no backfill");
   psql(`UPDATE craft_projects SET gear='US 7' WHERE project_id='${p}';`);
   const one = rows(p);
   psql(UP); assert.equal(rows(p), one, "a second run keeps what is waiting");
-  assert.equal(has(), "t 3 3");
+  assert.equal(has(), "t t 3 3");
   await seen();
 });
 await test("088 · without it (a rolled-back database) an edit is saved as before", () => {
@@ -97,13 +97,20 @@ await test("088 · grants, RLS and ownership like its neighbours: signed-in owne
   assert.equal(psql("SELECT string_agg(grantee || ':' || p, ' ' ORDER BY grantee) FROM (SELECT grantee, string_agg(privilege_type, ',' ORDER BY privilege_type) p FROM information_schema.role_table_grants WHERE table_name='craft_ravelry_sync' AND grantee IN ('anon','authenticated','service_role','PUBLIC') GROUP BY grantee) t;"), "authenticated:DELETE,INSERT,SELECT,UPDATE service_role:DELETE,INSERT,SELECT,UPDATE");
   assert.equal(psql("SELECT relrowsecurity || ' ' || (SELECT count(*) FROM pg_policies WHERE tablename='craft_ravelry_sync') FROM pg_class WHERE oid='craft_ravelry_sync'::regclass;"), "true 4");
   assert.equal(psql("SELECT bool_or(prosecdef) || ' ' || bool_or(has_function_privilege('anon', oid, 'EXECUTE')) || ' ' || bool_and(has_function_privilege('authenticated', oid, 'EXECUTE')) FROM pg_proc WHERE proname IN ('craft_ravelry_target','craft_ravelry_mark','craft_set_gear_from_ravelry');"), "false false true");
+  assert.equal(psql("SELECT string_agg(grantee || ':' || p, ' ' ORDER BY grantee) FROM (SELECT grantee, string_agg(privilege_type, ',' ORDER BY privilege_type) p FROM information_schema.role_table_grants WHERE table_name='craft_ravelry_claims' AND grantee IN ('anon','authenticated','service_role','PUBLIC') GROUP BY grantee) t;"), "authenticated:DELETE,INSERT,SELECT,UPDATE service_role:DELETE,INSERT,SELECT,UPDATE");
+  const claim = { user_id: A.id, ravelry_id: 42, token: randomUUID(), until: new Date().toISOString() };
+  assert.ok((await B.client.from("craft_ravelry_claims").insert(claim)).error, "not in someone else's name");
+  assert.equal((await A.client.from("craft_ravelry_claims").insert(claim)).error, null);
+  assert.equal((await A.client.from("craft_ravelry_claims").insert({ ...claim, token: randomUUID() })).error.code, "23505", "one at a time");
+  assert.deepEqual((await B.client.from("craft_ravelry_claims").delete().eq("ravelry_id", 42).select("token")).data, []);
+  assert.equal((await A.client.from("craft_ravelry_claims").delete().eq("token", claim.token).select("token")).data.length, 1);
   const { p } = seed(A.id);
   psql(`UPDATE craft_projects SET gear='US 7' WHERE project_id='${p}';`);
   assert.equal((await A.client.from("craft_ravelry_sync").select("field").eq("project_id", p)).data.length, 2);
   assert.deepEqual((await B.client.from("craft_ravelry_sync").select("field").eq("project_id", p)).data, []);
   assert.deepEqual((await B.client.from("craft_ravelry_sync").update({ state: "idle" }).eq("project_id", p).select("field")).data, []);
   assert.ok((await B.client.from("craft_ravelry_sync").insert({ project_id: p, ravelry_id: 1, field: "notes", user_id: B.id })).error, "not on someone else's project");
-  assert.ok((await B.client.rpc("craft_set_gear_from_ravelry", { p_user_id: A.id, p_project_id: p, p_gear: "x" })).error);
+  assert.equal((await B.client.rpc("craft_set_gear_from_ravelry", { p_user_id: A.id, p_project_id: p, p_gear: "x" })).error.code, "42501");
   assert.equal((await B.client.rpc("craft_ravelry_target", { p_user_id: A.id, p_project_id: p, p_part_id: null })).data, null);
 });
 await test("088 · an edit marks only what was edited, once per field; the line before the first unsent edit is kept; another column marks nothing", () => {
@@ -135,6 +142,58 @@ await test("088 · the Ravelry project an edit belongs to: a piece's own, the wh
   psql(`INSERT INTO craft_links (user_id, project_id, kind, title, url, sort_order, created_at) VALUES ('${A.id}','${one.p}','ravelry','No number','https://www.ravelry.com/projects/testknitter/other',0,now());`);
   assert.equal(target(one.p, one.parts[1]), "-");
 });
+await test("088 · a piece removed, or a Reset that has no new piece for it: its link never becomes the whole project's, however new it is; the only link stays the only link", () => {
+  const target = (p, part) => psql(`SELECT coalesce(craft_ravelry_target('${A.id}','${p}',${part ? `'${part}'` : "NULL"})::text,'-');`);
+  for (const lose of [(s) => `DELETE FROM craft_parts WHERE id='${s.parts[0]}';`, (s) => `UPDATE craft_links SET part_id=NULL WHERE part_id='${s.parts[0]}';`]) {
+    const whole = seed(A.id, { links: [[null, 111]] });
+    psql(`INSERT INTO craft_links (user_id, project_id, part_id, kind, title, url, sort_order) VALUES ('${A.id}','${whole.p}','${whole.parts[0]}','ravelry','Newer','${PAGE}222',1);`);
+    psql(lose(whole)); assert.deepEqual([target(whole.p), target(whole.p, whole.parts[1])], ["111", "111"]);
+    const pieces = seed(A.id, { links: [[0, 3], [1, 4]] });
+    psql(lose(pieces)); assert.deepEqual([target(pieces.p), target(pieces.p, pieces.parts[1])], ["-", "4"]);
+    psql(`UPDATE craft_projects SET gear='US 7' WHERE project_id='${pieces.p}';`); assert.equal(rows(pieces.p), "");
+    const one = seed(A.id, { links: [[0, 5]] });
+    psql(lose(one)); assert.deepEqual([target(one.p), target(one.p, one.parts[1])], ["5", "-"]);
+  }
+});
+await test("088 · a piece linked to another Ravelry project: its note, changed, marks the new one only; removed, it leaves the old one as it is; a removed note's piece is kept with the mark", () => {
+  const s = seed(A.id, { links: [[0, 1], [1, 1]] }), note = (part, text) => psql(`INSERT INTO craft_notes (user_id, project_id, part_id, text) VALUES ('${A.id}','${s.p}','${s.parts[part]}','${text}') RETURNING id;`);
+  const [a, b, c] = [note(0, "a"), note(0, "b"), note(1, "c")];
+  assert.equal(rows(s.p), "notes 1 waiting 3 - 3");
+  psql(`DELETE FROM craft_links WHERE part_id='${s.parts[0]}'; INSERT INTO craft_links (user_id, project_id, part_id, kind, title, url, sort_order) VALUES ('${A.id}','${s.p}','${s.parts[0]}','ravelry','Other','${PAGE}2',0);`);
+  psql(`UPDATE craft_notes SET text='a2' WHERE id='${a}';`); assert.equal(rows(s.p), "notes 1 waiting 3 - 3; notes 2 waiting 1 - 1");
+  psql(`UPDATE craft_notes SET text='a3' WHERE id='${a}';`); assert.equal(rows(s.p), "notes 1 waiting 3 - 3; notes 2 waiting 2 - 1", "marked again, not carried twice");
+  psql(`DELETE FROM craft_notes WHERE id='${b}';`); assert.equal(rows(s.p), "notes 1 waiting 3 - 2; notes 2 waiting 2 - 1");
+  psql(`DELETE FROM craft_notes WHERE id='${c}';`); assert.equal(rows(s.p), "notes 1 waiting 4 - 2; notes 2 waiting 2 - 1");
+  assert.equal(psql(`SELECT was->>'${c}' FROM craft_ravelry_sync WHERE project_id='${s.p}' AND ravelry_id=1;`), s.parts[1]);
+});
+/** A second database session that holds a lock until it is ended. */
+async function holding(sql, work) {
+  const name = `hold-${randomUUID().slice(0, 8)}`, child = spawn("docker", ["exec", "-i", container, "psql", "-U", "postgres", "-d", "postgres", "-q"], { stdio: ["pipe", "ignore", "ignore"] });
+  child.stdin.end(`SET application_name='${name}'; BEGIN; ${sql}; SELECT pg_sleep(60); ROLLBACK;`);
+  try {
+    for (let i = 0; psql(`SELECT count(*) FROM pg_stat_activity WHERE application_name='${name}' AND query LIKE '%pg_sleep%' AND wait_event='PgSleep';`) !== "1"; i++) { if (i > 40) throw new Error("the second session never held its lock"); await new Promise((r) => setTimeout(r, 100)); }
+    return await work();
+  } finally { psql(`SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name='${name}';`); }
+}
+await test("088 · a second session that holds the row, or the whole table: the edit is still saved, well inside the API's time limit", async () => {
+  const { p } = seed(A.id);
+  psql(`UPDATE craft_projects SET gear='US 7' WHERE project_id='${p}'; INSERT INTO craft_notes (user_id, project_id, text) VALUES ('${A.id}','${p}','first');`);
+  const before = rows(p); let n = 0;
+  for (const lock of [`SELECT 1 FROM craft_ravelry_sync WHERE project_id='${p}' FOR UPDATE`, "LOCK TABLE craft_ravelry_sync IN ACCESS EXCLUSIVE MODE"]) {
+    await holding(lock, async () => {
+      const gear = `US 6 try ${++n}`, at = Date.now();
+      const line = await A.client.from("craft_projects").update({ gear }).eq("project_id", p).select("gear");
+      assert.deepEqual([line.error, line.data?.[0]?.gear], [null, gear], lock);
+      const note = await A.client.from("craft_notes").insert({ user_id: A.id, project_id: p, text: `kept ${n}` }).select("id").single();
+      assert.equal(note.error, null, lock);
+      const gone = await A.client.from("craft_notes").delete().eq("id", note.data.id).select("id");
+      assert.deepEqual([gone.error, gone.data?.length], [null, 1], lock);
+      assert.ok(Date.now() - at < 7000, `three edits took ${Date.now() - at} ms`);
+    });
+  }
+  assert.equal(rows(p), before, "saved, only not queued");
+  psql(`UPDATE craft_projects SET gear='US 5' WHERE project_id='${p}';`); assert.notEqual(rows(p), before, "the next one marks as usual");
+});
 await test("088 · marking never stops an edit: with the table out of the way the edit is still saved; deleting the project takes its rows along", () => {
   const { p } = seed(A.id);
   const saved = psql(`BEGIN; ALTER TABLE craft_ravelry_sync RENAME TO gone; UPDATE craft_projects SET gear='US 7' WHERE project_id='${p}'; INSERT INTO craft_notes (user_id, project_id, text) VALUES ('${A.id}','${p}','kept'); SELECT gear || (SELECT count(*) FROM craft_notes WHERE project_id='${p}') FROM craft_projects WHERE project_id='${p}'; ROLLBACK;`);
@@ -149,6 +208,7 @@ const sizes = fx("needle_sizes").needle_sizes;
 function fakeRavelry(extra = {}) {
   const fake = { posts: [], down: false, project: { ...fx("project").project, private_notes: "Gift", needle_sizes: sizes.filter((s) => s.id === 8), ...extra } };
   http.setRavelryFetchForTests(async (target, init = {}) => {
+    await fake.gate?.();
     if (fake.down) return new Response("", { status: 503 });
     const path = new URL(target).pathname, reply = (body) => new Response(JSON.stringify(body), { status: 200 });
     if (path === "/needles/sizes.json") return reply({ needle_sizes: sizes });
@@ -214,6 +274,27 @@ await test("088 with the app: two runs at once make one write", async () => {
   await setGear(p, "US 7"); planned = [];
   await Promise.all([1, 2, 3].map(() => call(R.edits.POST, "POST", p, { action: "run", force: true })));
   assert.equal(fake.posts.length, 1);
+});
+await test("088 with the app: two craft projects on one Ravelry project, sent at the same moment: one write at a time, and both notes are there in the end", async () => {
+  const one = seed(A.id), two = seed(A.id), fake = fakeRavelry(); let inside = 0, most = 0;
+  fake.gate = async () => { most = Math.max(most, ++inside); await new Promise((r) => setTimeout(r, 40)); inside--; };
+  for (const [s, text] of [[one, "From one"], [two, "From two"]]) assert.equal((await call(R.notes.POST, "POST", s.p, { text })).status, 201);
+  planned = []; await new Promise((r) => setTimeout(r, 400));
+  const run = (s) => call(R.edits.POST, "POST", s.p, { action: "run", force: true });
+  await Promise.all([run(one), run(two)]);
+  assert.equal(most, 1, "their calls never overlap");
+  await run(one); await run(two);
+  assert.deepEqual([fake.posts.length, fake.project.private_notes.split("\n\n").sort()], [2, ["From one", "From two", "Gift"]]);
+  assert.equal(psql("SELECT count(*) FROM craft_ravelry_claims;"), "0", "nothing left behind");
+});
+await test("088 with the app: relinked or unlinked while an edit waits: the old Ravelry project gets nothing, and what waited is settled", async () => {
+  for (const next of [`INSERT INTO craft_links (user_id, project_id, kind, title, url, sort_order) SELECT user_id, project_id, 'ravelry', 'Other', '${PAGE}900077', 0 FROM craft_projects WHERE project_id=`, ""]) {
+    const { p } = seed(A.id), fake = fakeRavelry();
+    await setGear(p, "US 7"); assert.equal((await call(R.notes.POST, "POST", p, { text: "x" })).status, 201);
+    psql(`DELETE FROM craft_links WHERE project_id='${p}'; ${next ? `${next}'${p}';` : ""}`);
+    await settle();
+    assert.deepEqual([fake.posts.length, rows(p).match(/idle/g)?.length, rows(p).includes("900077")], [0, 3, false], rows(p));
+  }
 });
 for (const id of users.reverse()) { const { error } = await admin.auth.admin.deleteUser(id); if (error) { failed++; console.error("cleanup failed", error.message); } }
 console.log(`\ntest:craft-088-db: ${passed} passed, ${failed} failed`);

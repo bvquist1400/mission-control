@@ -954,11 +954,32 @@ export type Database = {
           },
         ]
       }
+      craft_ravelry_claims: {
+        Row: {
+          ravelry_id: number
+          token: string
+          until: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          ravelry_id: number
+          token: string
+          until: string
+          user_id: string
+        }
+        Update: {
+          ravelry_id?: number
+          token?: string
+          until?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       craft_ravelry_sync: {
         Row: {
           accept: Json | null
           answer: Json | null
-          claimed_until: string | null
           created_at: string
           detail: Json | null
           edited_at: string
@@ -982,7 +1003,6 @@ export type Database = {
         Insert: {
           accept?: Json | null
           answer?: Json | null
-          claimed_until?: string | null
           created_at?: string
           detail?: Json | null
           edited_at?: string
@@ -1005,7 +1025,6 @@ export type Database = {
         Update: {
           accept?: Json | null
           answer?: Json | null
-          claimed_until?: string | null
           created_at?: string
           detail?: Json | null
           edited_at?: string

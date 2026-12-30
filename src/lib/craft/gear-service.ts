@@ -22,7 +22,7 @@ import {
 } from "@/lib/craft/gear";
 import { ravelryAvailableFor, ravelryEditsOn } from "@/lib/ravelry/config";
 import { ravelryPartsText } from "@/lib/ravelry/fields";
-import { buildRavelryState, ravelryLinkRows } from "@/lib/ravelry/state";
+import { ravelryTarget } from "@/lib/ravelry/edits-view";
 
 type Client = SupabaseClient<Database>;
 const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
@@ -95,8 +95,7 @@ export async function readCraftGear(supabase: Client, userId: string, projectId:
 async function goesToRavelry(supabase: Client, userId: string, projectId: string): Promise<boolean> {
   if (!ravelryAvailableFor(userId) || !ravelryEditsOn()) return false;
   try {
-    const links = buildRavelryState(true, await ravelryLinkRows(supabase, userId, projectId), []).links;
-    return links.some((link) => link.part_id === null) || links.length === 1;
+    return await ravelryTarget(supabase, userId, projectId, null) !== null;
   } catch { return false; }
 }
 const withRavelry = async (summary: string, supabase: Client, userId: string, projectId: string, change: GearChange, before: string | null) => {

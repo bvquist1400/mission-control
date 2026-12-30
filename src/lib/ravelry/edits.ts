@@ -13,18 +13,17 @@ import { pagedSelect } from "@/lib/supabase/batch";
 import { ravelryEditsOn, type RavelryConfig } from "@/lib/ravelry/config";
 import { RavelryError, fieldUpdateBody, type RavelryClient, type RavelryJson } from "@/lib/ravelry/client";
 import {
-  GAUGE_KEYS, NO_GAUGE, gaugeKey, gaugeWords, needleSizes, notesLanded, notesText, planGauge, planNeedles, planNotes, ravelryGauge, ravelryNeedles, ravelryNotes,
-  sameGauge, sameIds, sameNotes, splitGear, type EditField, type FieldUpdate, type GaugeValue, type GearFacts, type NeedleSize, type SentNotes,
+  GAUGE_KEYS, NO_GAUGE, gaugeKey, gaugeKnown, gaugeWords, needleSizes, notesLanded, notesText, planGauge, planNeedles, planNotes, ravelryGauge, ravelryNeedles, ravelryNotes,
+  sameGauge, sameIds, sameNotes, splitGear, type EditField, type FieldUpdate, type GaugeValue, type GearFacts, type NeedleSize, type SendingNotes, type SentNotes,
 } from "@/lib/ravelry/fields";
 import { changedFields, changedLabelsText, readCopyNote, COPY_UNCHECKED } from "@/lib/ravelry/send";
 import { RavelryRefusal, assertOwnProject, checkWaitMs, forgetRavelryReads, saveCopy, sendRunning, settleCopy, uncheckedCopy } from "@/lib/ravelry/service";
-import { buildRavelryState, ravelryLinkRows } from "@/lib/ravelry/state";
-import { editRows, editsView, type AskDetail, type ChangedDetail, type EditRow } from "@/lib/ravelry/edits-view";
+import { editRows, editsView, ravelryTarget, type AskDetail, type ChangedDetail, type EditRow } from "@/lib/ravelry/edits-view";
 
 type Client = SupabaseClient<Database>;
 /** How long after the last edit a send leaves, so edits made close together go as one (the screen's own wait, EDIT_WAIT_MS, is longer). */
 export const QUIET_MS = 20_000;
-/** A run holds its project's fields this long at most; a run cut off half-way is picked up after it. */
+/** A run holds its Ravelry project this long at most, counted again when it writes; a run cut off half-way is picked up after it. */
 const CLAIM_MS = 120_000;
 const RETRY_MINUTES = [1, 5, 15, 60];
 const SIZES_MS = 24 * 60 * 60 * 1000;
@@ -60,40 +59,87 @@ const failure = (ctx: Ctx, row: EditRow, reason: string, extra: Update = {}): Pr
   return patch(ctx, row, { state: "failed", detail: json({ reason }), tries: row.tries + 1, next_try_at: byHand ? null : new Date(ctx.now() + minutes * 60_000).toISOString(), ...extra });
 };
 
+/**
+ * One send at a time per Ravelry project, whichever craft project (or server) it comes from: the claim is a row of its
+ * own with this run's token. Null: another run has it. Only the token's own run keeps it going (`hold`) and lets it go.
+ */
+async function claim(ctx: Ctx, ravelryId: number) {
+  const token = randomUUID(), claims = () => ctx.supabase.from("craft_ravelry_claims"), until = () => new Date(ctx.now() + CLAIM_MS).toISOString();
+  const over = await claims().delete().eq("user_id", ctx.userId).eq("ravelry_id", ravelryId).lt("until", new Date(ctx.now()).toISOString());
+  if (over.error) throw over.error;
+  const { error } = await claims().insert({ user_id: ctx.userId, ravelry_id: ravelryId, token, until: until() });
+  if (error?.code === "23505") return null;
+  if (error) throw error;
+  return {
+    /** Still this run's? Then its time starts again. */
+    async hold(): Promise<boolean> {
+      const { data, error: lost } = await claims().update({ until: until() }).eq("user_id", ctx.userId).eq("ravelry_id", ravelryId).eq("token", token).select("token");
+      if (lost) throw lost;
+      return Boolean(data?.length);
+    },
+    async release() {
+      const { error: kept } = await claims().delete().eq("user_id", ctx.userId).eq("ravelry_id", ravelryId).eq("token", token);
+      if (kept) console.error("Ravelry edits: the claim wasn't released", kept.code ?? "");
+    },
+  };
+}
+type Claim = NonNullable<Awaited<ReturnType<typeof claim>>>;
+
 /** Runs what is waiting for this project. Nothing waiting, not due yet, switched off, or already running elsewhere: does nothing. */
 export async function runRavelryEdits(ctx: Ctx, { force = false, quietMs = QUIET_MS }: { force?: boolean; quietMs?: number } = {}): Promise<void> {
   if (!ravelryEditsOn()) return;
-  const rows = await editRows(ctx.supabase, ctx.userId, ctx.projectId);
-  if (!rows?.some(isPending)) return;
-  const linked = new Set(buildRavelryState(true, await ravelryLinkRows(ctx.supabase, ctx.userId, ctx.projectId), []).links.map((link) => link.project.ravelry_id));
+  const read = async (id?: number) => (await editRows(ctx.supabase, ctx.userId, ctx.projectId) ?? []).filter((row) => isPending(row) && (id === undefined || row.ravelry_id === id));
+  const due = (rows: EditRow[]) => {
+    const now = ctx.now();
+    if (force || !rows.length) return rows.length > 0;
+    return !rows.some((row) => row.state === "waiting" && Date.parse(row.edited_at) > now - quietMs)
+      && rows.some((row) => (row.next_try_at ? Date.parse(row.next_try_at) <= now : row.state === "waiting"));
+  };
+  const rows = await read();
   for (const id of new Set(rows.map((row) => row.ravelry_id))) {
-    if (!linked.has(id)) continue;
-    const group = rows.filter((row) => row.ravelry_id === id), pending = group.filter(isPending), now = ctx.now();
-    if (!force) {
-      if (pending.some((row) => row.state === "waiting" && Date.parse(row.edited_at) > now - quietMs)) continue;
-      if (!pending.some((row) => (row.state === "waiting" ? !row.next_try_at || Date.parse(row.next_try_at) <= now : row.next_try_at !== null && Date.parse(row.next_try_at) <= now))) continue;
-    }
-    if (!pending.length) continue;
-    const stamp = new Date(now + CLAIM_MS).toISOString();
-    const mine = () => table(ctx).update({ claimed_until: null }).eq("user_id", ctx.userId).eq("project_id", ctx.projectId).eq("ravelry_id", id).eq("claimed_until", stamp);
-    const { data: claimed, error } = await table(ctx).update({ claimed_until: stamp }).eq("user_id", ctx.userId).eq("project_id", ctx.projectId).eq("ravelry_id", id)
-      .or(`claimed_until.is.null,claimed_until.lt.${new Date(now).toISOString()}`).select("*");
-    if (error) throw error;
+    if (!due(rows.filter((row) => row.ravelry_id === id))) continue;
+    const mine = await claim(ctx, id);
+    if (!mine) continue;
     try {
-      if (claimed && claimed.length >= group.length) await runOne(ctx, id, (claimed as unknown as EditRow[]).filter(isPending));
-    } finally {
-      const released = await mine();
-      if (released.error) console.error("Ravelry edits: the claim wasn't released", released.error.code ?? "");
-    }
+      // Read again: another run may have sent these since.
+      const pending = await read(id);
+      if (due(pending)) await runOne(ctx, id, pending, mine);
+    } finally { await mine.release(); }
   }
 }
 const isPending = (row: EditRow) => row.state === "waiting" || row.state === "failed";
 
-type Outcome = { row: EditRow; body: FieldUpdate; wanted: unknown; landed: (project: RavelryJson) => { sent: unknown; seen: unknown } | false; current: unknown };
+type NoteRow = { id: string; text: string; created_at: string; part_id: string | null };
+interface Here { notes: NoteRow[]; carried: string[]; gear: boolean }
+/** What of this Ravelry project's waiting edits still belongs to it, as the links and pieces stand now. */
+async function belongs(ctx: Ctx, ravelryId: number, rows: EditRow[]): Promise<Here> {
+  const { supabase, userId, projectId } = ctx, targets = new Map<string | null, boolean>();
+  const toHere = async (part: string | null) => {
+    if (!targets.has(part)) targets.set(part, await ravelryTarget(supabase, userId, projectId, part) === ravelryId);
+    return targets.get(part)!;
+  };
+  const row = rows.find((entry) => entry.field === "notes"), gone = (row?.was ?? {}) as Record<string, string | null>;
+  const notes = row ? await pagedSelect<NoteRow>((from, to) => supabase.from("craft_notes").select("id, text, created_at, part_id").eq("user_id", userId).eq("project_id", projectId).order("id").range(from, to)) : [];
+  const carried: string[] = [];
+  for (const id of row?.note_ids ?? []) {
+    const note = notes.find((entry) => entry.id === id);
+    if (await toHere(note ? note.part_id : gone[id] ?? null)) carried.push(id);
+  }
+  return { notes, carried, gear: rows.some((entry) => entry.field !== "notes") && await toHere(null) };
+}
 
-async function runOne(ctx: Ctx, ravelryId: number, rows: EditRow[]): Promise<void> {
-  if (!rows.length) return;
+type Outcome = { row: EditRow; body: FieldUpdate; wanted: unknown; known?: Update; landed: (project: RavelryJson) => { sent: unknown; seen: unknown } | false; current: unknown };
+
+async function runOne(ctx: Ctx, ravelryId: number, pending: EditRow[], mine: Claim): Promise<void> {
   const { supabase, userId, projectId, client } = ctx;
+  // Linked elsewhere (or nowhere) since: this edit was written for another Ravelry project, so it isn't sent at all.
+  const here = await belongs(ctx, ravelryId, pending), rows: EditRow[] = [];
+  for (const row of pending) {
+    if (row.field === "notes" ? here.carried.length : here.gear) rows.push(row);
+    else await patch(ctx, row, { state: "idle", ...(row.field === "notes" ? { note_ids: row.note_ids.filter((id) => here.notes.some((note) => note.id === id)) } : {}), was: null, answer: null, accept: null, detail: null, tries: 0, next_try_at: null });
+  }
+  if (!rows.length) return;
+  const notes = here.notes;
   const failAll = async (reason: string) => { for (const row of rows) await failure(ctx, row, reason); };
   // A % Send that runs or was never checked compares every field with its own copy: this waits for it.
   if (sendRunning(userId) || await uncheckedCopy(supabase, userId, projectId, ravelryId)) {
@@ -103,8 +149,6 @@ async function runOne(ctx: Ctx, ravelryId: number, rows: EditRow[]): Promise<voi
   const craft = await supabase.from("craft_projects").select("craft, gear, row_gauge").eq("user_id", userId).eq("project_id", projectId).single();
   if (craft.error) throw craft.error;
   const facts: GearFacts = { gear: craft.data.gear ?? null, row_gauge: craft.data.row_gauge === null || craft.data.row_gauge === undefined ? null : Number(craft.data.row_gauge) };
-  const notes = rows.some((row) => row.field === "notes")
-    ? await pagedSelect<{ id: string; text: string; created_at: string }>((from, to) => supabase.from("craft_notes").select("id, text, created_at").eq("user_id", userId).eq("project_id", projectId).order("id").range(from, to)) : [];
 
   let project: RavelryJson, sizes: NeedleSize[] = [];
   try {
@@ -125,7 +169,7 @@ async function runOne(ctx: Ctx, ravelryId: number, rows: EditRow[]): Promise<voi
     const { data, error } = await supabase.from("notes").select("id, title, body_markdown").eq("user_id", userId).eq("id", id).maybeSingle();
     if (error) throw error;
     const copy = data ? readCopyNote(String(data.body_markdown)) : null;
-    if (!data || !copy) continue;
+    if (!data || !copy || !String(data.title).endsWith(COPY_UNCHECKED)) continue;
     const named = othersChanged(copy.project, project, sending.flatMap((entry) => entry.keys));
     const title = await settleCopy(supabase, userId, { id, title: String(data.title) }, named !== null);
     if (named) warning = json({ labels: named, note_title: title });
@@ -133,7 +177,7 @@ async function runOne(ctx: Ctx, ravelryId: number, rows: EditRow[]): Promise<voi
 
   const outcomes: Outcome[] = [];
   for (const row of rows) {
-    const outcome = await planRow(ctx, row, { project, facts, notes, sizes, crochet: craft.data.craft === "crochet" });
+    const outcome = await planRow(ctx, row, { project, facts, notes, carried: here.carried, sizes, crochet: craft.data.craft === "crochet" });
     if (outcome) outcomes.push(outcome);
   }
   if (warning) await table(ctx).update({ warning }).eq("user_id", userId).eq("project_id", projectId).eq("ravelry_id", ravelryId).eq("field", rows[0].field);
@@ -152,15 +196,25 @@ async function runOne(ctx: Ctx, ravelryId: number, rows: EditRow[]): Promise<voi
     console.error("Ravelry edits: the copy wasn't saved", (error as { code?: string })?.code ?? "");
     return failWrites("copy_failed");
   }
+  if (!await mine.hold()) { await settleCopy(supabase, userId, copy, false); return; }
   // Written down before it leaves: whatever happens next, the next run knows what may be on Ravelry.
-  for (const { row, wanted, body: own } of outcomes) {
-    const { error } = await table(ctx).update({ sending: json({ value: wanted, keys: Object.keys(own), copy } satisfies Sending) }).eq("user_id", userId).eq("project_id", projectId).eq("ravelry_id", ravelryId).eq("field", row.field);
+  for (const { row, wanted, known, body: own } of outcomes) {
+    const { error } = await table(ctx).update({ ...known, sending: json({ value: wanted, keys: Object.keys(own), copy } satisfies Sending) }).eq("user_id", userId).eq("project_id", projectId).eq("ravelry_id", ravelryId).eq("field", row.field);
     if (error) { await settleCopy(supabase, userId, copy, false); throw error; }
   }
   const unsent = async (reason: string) => {
     await settleCopy(supabase, userId, copy, false);
     for (const { row } of outcomes) if (!await failure(ctx, row, reason, { sending: null })) await table(ctx).update({ sending: null }).eq("user_id", userId).eq("project_id", projectId).eq("ravelry_id", ravelryId).eq("field", row.field);
   };
+
+  // The last look before it leaves. Linked elsewhere since the first one: nothing goes, and the next run sorts it out.
+  const still = await belongs(ctx, ravelryId, rows);
+  if (still.gear !== here.gear || still.carried.join() !== here.carried.join()) {
+    await settleCopy(supabase, userId, copy, false);
+    for (const { row } of outcomes) await table(ctx).update({ sending: null }).eq("user_id", userId).eq("project_id", projectId).eq("ravelry_id", ravelryId).eq("field", row.field);
+    return;
+  }
+  if (!await mine.hold()) return;
 
   let answered = true;
   try { await client.updateFields(ravelryId, body); }
@@ -182,28 +236,36 @@ async function runOne(ctx: Ctx, ravelryId: number, rows: EditRow[]): Promise<voi
   for (const { row, landed, current, wanted } of outcomes) {
     const done = landed(after), shows = currentOf(row.field, after);
     if (done) await finish(ctx, row, facts, notes, { sent: json(done.sent), seen: json(done.seen) });
-    else if (shows !== null && !same(row.field, shows, current)) await patch(ctx, row, { state: "changed", sending: null, accept: null, detail: json(changedDetail(row.field, shows, wantedOf(row.field, wanted), sizes)), tries: 0, next_try_at: null });
-    else await failure(ctx, row, answered ? "not_applied" : "busy", { sending: null });
+    else if (shows === null) await failure(ctx, row, "unconfirmed");
+    else if (!same(row.field, shows, current) || (answered && row.accept !== null)) {
+      // Not as Baseline wrote it. For the notes, what was written stays known: nothing more goes there until he picks.
+      const sending = row.field === "notes" ? json({ value: { ...(wanted as SendingNotes), before: null }, keys: Object.keys(body), copy } satisfies Sending) : null;
+      await patch(ctx, row, { state: "changed", accept: null, detail: json(changedDetail(row.field, shows, wantedOf(row.field, wanted), sizes)), tries: 0, next_try_at: null });
+      await table(ctx).update({ sending }).eq("user_id", userId).eq("project_id", projectId).eq("ravelry_id", ravelryId).eq("field", row.field);
+    }
+    // No answer and nothing to see: it may still arrive, so it stays known. Answered: it wasn't taken over.
+    else if (!answered) await failure(ctx, row, "busy");
+    else await failure(ctx, row, "not_applied", { sending: null });
   }
   if (named) await table(ctx).update({ warning: json({ labels: named, note_title: title }) }).eq("user_id", userId).eq("project_id", projectId).eq("ravelry_id", ravelryId).eq("field", outcomes[0].row.field);
 }
 
 /** What one waiting field needs. Everything but a write is settled here. */
-async function planRow(ctx: Ctx, row: EditRow, now: { project: RavelryJson; facts: GearFacts; notes: { id: string; text: string; created_at: string }[]; sizes: NeedleSize[]; crochet: boolean }): Promise<Outcome | null> {
-  const { project, facts, notes, sizes, crochet } = now;
+async function planRow(ctx: Ctx, row: EditRow, now: { project: RavelryJson; facts: GearFacts; notes: NoteRow[]; carried: string[]; sizes: NeedleSize[]; crochet: boolean }): Promise<Outcome | null> {
+  const { project, facts, notes, carried, sizes, crochet } = now;
   const was = row.was as unknown as GearFacts | null, sending = (row.sending as unknown as Sending | null)?.value ?? null;
   const done = (sent: unknown, seen: unknown) => finish(ctx, row, facts, notes, { sent: json(sent), seen: json(seen) });
   const ask = (detail: Omit<AskDetail, "id">) => patch(ctx, row, { state: "ask", sending: null, detail: json({ id: randomUUID(), ...detail }), tries: 0, next_try_at: null });
-  const differs = (ravelry: unknown, wanted: unknown) => patch(ctx, row, { state: "changed", sending: null, accept: null, detail: json(changedDetail(row.field, ravelry, wanted, sizes)), tries: 0, next_try_at: null });
+  const differs = (ravelry: unknown, wanted: unknown) => patch(ctx, row, { state: "changed", ...(row.field === "notes" ? {} : { sending: null }), accept: null, detail: json(changedDetail(row.field, ravelry, wanted, sizes)), tries: 0, next_try_at: null });
 
   if (row.field === "notes") {
     const current = ravelryNotes(project);
     if (current === null) { await failure(ctx, row, "bad_reply"); return null; }
-    const block = notesText(notes.filter((note) => row.note_ids.includes(note.id)));
-    const plan = planNotes({ block, current, sent: row.sent as unknown as SentNotes | null, seen: row.seen as string | null, sending: sending as { full: string; sent: SentNotes | null } | null, accept: row.accept as string | null });
+    const own = notes.filter((note) => carried.includes(note.id));
+    const plan = planNotes({ block: notesText(own), ids: own.map((note) => note.id), carried, current, sent: row.sent as unknown as SentNotes | null, seen: row.seen as string | null, sending: sending as SendingNotes | null, accept: row.accept as string | null });
     if (plan.kind === "settled") { await done(plan.sent, current); return null; }
     if (plan.kind === "changed") { await differs(plan.ravelry, plan.wanted); return null; }
-    return { row, body: { private_notes: plan.full }, wanted: { full: plan.full, sent: plan.sent }, current,
+    return { row, body: { private_notes: plan.full }, wanted: { full: plan.full, sent: plan.sent, before: current } satisfies SendingNotes, known: { sent: json(plan.own) }, current,
       landed: (after) => { const text = ravelryNotes(after), sent = text === null ? false : notesLanded(text, plan); return sent === false ? false : { sent, seen: text }; } };
   }
   if (row.field === "needles") {
@@ -218,10 +280,11 @@ async function planRow(ctx: Ctx, row: EditRow, now: { project: RavelryJson; fact
   }
   const current = ravelryGauge(project);
   if (current === null) { await failure(ctx, row, "bad_reply"); return null; }
-  const plan = planGauge({ now: facts, was, current, sizes, crochet, last: row.sent as unknown as GaugeValue | null, seen: row.seen as unknown as GaugeValue | null, sending: sending as GaugeValue | null,
+  const last = row.sent as unknown as GaugeValue | null, seen = row.seen as unknown as GaugeValue | null;
+  const plan = planGauge({ now: facts, was, current, sizes, crochet, last, seen, sending: sending as GaugeValue | null,
     accept: row.accept as unknown as GaugeValue | null, answer: row.answer as unknown as { for: string; value: GaugeValue } | null });
   if (plan.kind === "unedited") { await finish(ctx, row, facts, notes, {}); return null; }
-  if (plan.kind === "settled") { await done(plan.wanted, current); return null; }
+  if (plan.kind === "settled") { const known = gaugeKnown(current, plan.wanted, {}, last, seen); await done(known.sent, known.seen); return null; }
   if (plan.kind === "ask") {
     await ask({ words: [splitGear(facts.gear).gauge || (facts.row_gauge === null ? facts.gear : null), facts.row_gauge !== null ? `row gauge ${facts.row_gauge} per inch` : null].filter(Boolean).join(" · "), gauge: plan.partial });
     return null;
@@ -230,7 +293,7 @@ async function planRow(ctx: Ctx, row: EditRow, now: { project: RavelryJson; fact
   return { row, body: plan.body, wanted: plan.wanted, current, landed: (after) => {
     const value = ravelryGauge(after);
     const shows = value && sameGauge({ ...value, ...Object.fromEntries(GAUGE_KEYS.filter((key) => !(key in plan.body)).map((key) => [key, null])) } as GaugeValue, { ...NO_GAUGE, ...plan.body } as GaugeValue);
-    return value && shows ? { sent: plan.wanted, seen: value } : false;
+    return value && shows ? gaugeKnown(value, plan.wanted, plan.body, last, seen) : false;
   } };
 }
 

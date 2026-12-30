@@ -219,23 +219,41 @@ export function planGauge(input: Known<GaugeValue> & { sizes: readonly NeedleSiz
   const wanted = read.value;
   // A gauge gone from a line whose other words don't read either may still be in it: asked, not cleared.
   if (wanted.gauge === null && wanted.row_gauge === null && answer?.for !== gaugeKey(now) && (!was || splitGear(was.gear).gauge) && !readNeedles(splitGear(now.gear).needles, input.sizes, input.crochet).sure) return { kind: "ask", partial: NO_GAUGE };
-  const before = last ?? (was ? (() => { const old = gaugeOf(was, null, current, answer, null); return old.sure ? old.value : null; })() : null);
+  // Nothing of Baseline's there after "Keep Ravelry's": what Ravelry has is its own.
+  const before = last ?? (seen ? NO_GAUGE : was ? (() => { const old = gaugeOf(was, null, current, answer, null); return old.sure ? old.value : null; })() : null);
+  // Only the parts this edit changed go; one he left as it was, or kept Ravelry's of, isn't sent along. All of them when he
+  // picked or filled in the whole gauge, or when the line before doesn't read.
+  const line = was ? readGauge(splitGear(was.gear).gauge) : null, whole = was ? gaugeOf(was, null, current, null, last) : null;
+  const old = accept || answer?.for === gaugeKey(now) ? null : whole?.sure ? whole.value : line?.sure ? line.value : null;
+  const edited = (key: keyof GaugeValue) => !old || !sameKey(old[key], wanted[key]) || (sending !== null && !sameKey(sending[key], wanted[key]));
   const body: FieldUpdate = {};
   let changed = false;
   for (const key of GAUGE_KEYS) {
     // A part the line never had (and has not now) is Ravelry's own: left alone.
     if (wanted[key] === null && (before === null || before[key] === null)) continue;
     if (sameKey(current[key], wanted[key])) continue;
+    // The inches go with a count that goes.
+    if (!edited(key) && !(key === "gauge_divisor" && ((body.gauge ?? null) !== null || (body.row_gauge ?? null) !== null))) continue;
     const known = [accept?.[key], sending?.[key], seen ? seen[key] : before?.[key]].filter((value) => value !== undefined) as (number | string | null)[];
     if (!known.some((value) => sameKey(value, current[key])) && (seen || current[key] !== null)) changed = true;
     Object.assign(body, { [key]: wanted[key] });
   }
   if (!Object.keys(body).length) return { kind: "settled", wanted };
+  // Other inches would change what a count on Ravelry that isn't sent means.
+  if (!accept && "gauge_divisor" in body && (["gauge", "row_gauge"] as const).some((key) => !(key in body) && current[key] !== null && !sameKey(current[key], wanted[key]))) changed = true;
   return changed ? { kind: "changed", ravelry: current, wanted } : { kind: "write", wanted, body };
 }
 
-/** What Baseline put in the private notes: its own words, where they start in the whole text, and the blank line it added before them. */
-export interface SentNotes { text: string; at: number; glue: string }
+/** What Baseline knows of Ravelry's gauge after a send (or when nothing was left to send). A part that stands otherwise there and wasn't sent stays as it was known: not Baseline's, and not seen. */
+export function gaugeKnown(shows: GaugeValue, wanted: GaugeValue, body: FieldUpdate, last: GaugeValue | null, seen: GaugeValue | null): { sent: GaugeValue; seen: GaugeValue } {
+  const pick = (now: GaugeValue, then: GaugeValue | null) => Object.fromEntries(GAUGE_KEYS.map((key) => [key, key in body || sameKey(shows[key], wanted[key]) ? now[key] : then?.[key] ?? null])) as unknown as GaugeValue;
+  return { sent: pick(wanted, last), seen: pick(shows, seen) };
+}
+
+/** What Baseline put in the private notes: its own words, where they start in the whole text, the blank line it added before them, and which notes they are. */
+export interface SentNotes { text: string; at: number; glue: string; ids: string[] }
+/** A write of the notes whose outcome isn't sure: the whole text, Baseline's part of it, and the text before it (null: it came out differently, so the text before proves nothing). */
+export interface SendingNotes { full: string; sent: SentNotes | null; before: string | null }
 /** The notes Baseline carries, word for word, oldest first, a blank line between two. */
 export const notesText = (notes: readonly { id: string; text: string; created_at: string }[]) =>
   [...notes].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id)).map((note) => note.text).join("\n\n");
@@ -248,39 +266,50 @@ function locate(text: string, own: string, at: number | null): number | null {
   for (let from = text.indexOf(own); from >= 0; from = text.indexOf(own, from + 1)) if (whole(from)) places.push(from);
   return places.length === 1 ? places[0] : null;
 }
-export type NotesPlan = { kind: "settled"; sent: SentNotes | null } | { kind: "changed"; ravelry: string; wanted: string } | { kind: "write"; full: string; sent: SentNotes | null };
+export type NotesPlan = { kind: "settled"; sent: SentNotes | null } | { kind: "changed"; ravelry: string; wanted: string }
+  /** `own`: Baseline's words as they stand there now, which this write replaces. */
+  | { kind: "write"; full: string; sent: SentNotes | null; own: SentNotes | null };
 
-export function planNotes(input: { block: string; current: string; sent: SentNotes | null; seen: string | null; sending: { full: string; sent: SentNotes | null } | null; accept: string | null }): NotesPlan {
-  const { current, seen, sending } = input;
+/** `ids`: the notes in `block`. `carried`: those and the removed ones, as far as they belong to this Ravelry project now. */
+export function planNotes(input: { block: string; ids: string[]; carried: string[]; current: string; sent: SentNotes | null; seen: string | null; sending: SendingNotes | null; accept: string | null }): NotesPlan {
+  const { current, seen, sending, ids } = input;
   const crlf = current.includes("\r\n"), lines = (text: string) => (crlf ? text.replace(/\r?\n/g, "\r\n") : text);
   const block = lines(input.block);
-  // A send that was never checked and did land: its words are the ones to look for.
-  const landed = sending !== null && sameNotes(current, sending.full);
-  const own = landed ? sending.sent : input.sent;
-  const place = own ? locate(current, lines(own.text), landed || (seen !== null && sameNotes(current, seen)) ? own.at : null) : null;
-  const put = (head: string, tail: string, glue: string): NotesPlan => {
-    if (block) return { kind: "write", full: `${head}${block}${tail}`, sent: { text: input.block, at: head.length, glue } };
+  // An earlier write whose outcome isn't sure: the text is as it was before it, or its words are there, or nobody can tell.
+  const missed = sending !== null && sending.before !== null && sameNotes(current, sending.before);
+  const landed = sending !== null && !missed && (sameNotes(current, sending.full) || (sending.sent !== null && locate(current, lines(sending.sent.text), null) !== null));
+  const unsure = sending !== null && !missed && !landed;
+  const own = landed || unsure ? sending!.sent : input.sent, base = landed || unsure ? sending!.full : seen;
+  const picked = input.accept !== null && sameNotes(input.accept, current);
+  const place = own && !unsure ? locate(current, lines(own.text), base !== null && sameNotes(current, base) ? own.at : null) : null;
+  const put = (head: string, tail: string, glue: string, there: SentNotes | null): NotesPlan => {
+    if (block) return { kind: "write", full: `${head}${block}${tail}`, sent: { text: input.block, at: head.length, glue, ids }, own: there };
     // Taken out again: with the blank line that came with it, so the text is as it was before.
     const before = glue && head.endsWith(glue) ? head.slice(0, -glue.length) : head;
-    return { kind: "write", full: before ? before + tail : tail.replace(/^(?:[ \t]*\r?\n)+/, ""), sent: null };
+    return { kind: "write", full: before ? before + tail : tail.replace(/^(?:[ \t]*\r?\n)+/, ""), sent: null, own: there };
   };
   const append = (): NotesPlan => {
     const gap = !current.trim() ? "" : /\n[ \t]*\r?\n$/.test(current) ? "" : current.endsWith("\n") ? "\n" : "\n\n";
-    return put(current.trim() ? current + lines(gap) : "", "", lines(gap));
+    return put(current.trim() ? current + lines(gap) : "", "", lines(gap), own);
   };
-  if (!own) return block ? append() : { kind: "settled", sent: null };
-  if (place !== null) {
-    if (lines(own.text) === block) return { kind: "settled", sent: { ...own, at: place } };
-    return put(current.slice(0, place), current.slice(place + lines(own.text).length), own.glue);
+  if (!own && !unsure) return block ? append() : { kind: "settled", sent: null };
+  if (own && place !== null) {
+    if (lines(own.text) === block) return { kind: "settled", sent: { ...own, at: place, ids } };
+    // Words of a note whose piece is linked elsewhere now stand among them: taking those out is his to say.
+    if (!picked && own.ids.some((id) => !input.carried.includes(id))) return { kind: "changed", ravelry: current, wanted: input.block };
+    return put(current.slice(0, place), current.slice(place + lines(own.text).length), own.glue, { ...own, at: place });
   }
   if (!block && !current.trim()) return { kind: "settled", sent: null };
-  if (input.accept !== null && sameNotes(input.accept, current)) {
+  if (picked) {
     // He picked Baseline's: its words go back where they stood when the text around them is as it was; else at the end.
-    if (seen !== null) {
-      const text = lines(flat(seen)), at = locate(text, lines(own.text), own.at), now = current.trimEnd();
+    if (own && base !== null) {
+      const text = lines(flat(base)), at = locate(text, lines(own.text), own.at), now = current.trimEnd();
       if (at !== null) {
         const head = text.slice(0, at), tail = text.slice(at + lines(own.text).length);
-        if (now.length >= head.length + tail.length && now.startsWith(head) && now.endsWith(tail)) return put(head, tail, own.glue);
+        if (now.length >= head.length + tail.length && now.startsWith(head) && now.endsWith(tail)) {
+          const left = now.slice(head.length, now.length - tail.length);
+          return put(head, tail, own.glue, left ? { ...own, text: left, at: head.length } : null);
+        }
       }
     }
     return block ? append() : { kind: "settled", sent: null };

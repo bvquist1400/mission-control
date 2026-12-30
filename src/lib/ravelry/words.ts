@@ -24,8 +24,8 @@ export const ravelryRetryable = (reason: string | null | undefined) => reason ==
 export const EDIT_WAIT_MS = 35_000;
 /** Ravelry 2b: why an edit is still here, by reason. */
 export const EDIT_REASONS: Record<string, string> = {
-  busy: "Ravelry didn't answer. Baseline tries again by itself.",
-  bad_reply: "Ravelry sent back something Baseline couldn't read. It tries again by itself.",
+  busy: "Ravelry didn't answer. Baseline tries again by itself while this page is open.",
+  bad_reply: "Ravelry sent back something Baseline couldn't read. It tries again by itself while this page is open.",
   unconfirmed: "Sent, but Ravelry couldn't be read to check it. Baseline checks before it sends anything again.",
   key: "Ravelry didn't accept the key. Check it in Vercel.",
   gone: "That Ravelry project is gone. Link another.",
