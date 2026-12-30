@@ -31,7 +31,7 @@ export function editsStatus(edits: RavelryEdits | null | undefined, items: Ravel
   if (changed.length) return { state: "pick", text: `${names(changed)} changed on Ravelry`, button: "Pick one" };
   if (ask.length) return { state: "pick", text: `Can't read the ${names(ask).toLowerCase()}`, button: "Fill in" };
   const pending = items.filter((item) => item.state === "waiting" || item.state === "failed");
-  if (pending.length && !edits.on) return { state: "off", text: "Edits not sent: turned off", button: null };
+  if (pending.length && !edits.on) return { state: "off", text: "Not sent, turned off", button: null };
   if (pending.some((item) => item.state === "failed")) return { state: "failed", text: "Couldn't send", button: "See why" };
   if (pending.length) return { state: "waiting", text: "Waiting", button: null };
   if (items.some((item) => item.warning)) return { state: "other", text: "Something else changed too", button: "See" };

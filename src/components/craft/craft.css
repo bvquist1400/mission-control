@@ -292,11 +292,15 @@
 /* Ravelry 2b: the edits that go by themselves: their place on the Ravelry line, and their sheet. */
 .rv-edits { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
 .rv-edits[data-state="failed"] .rv-pct { color: var(--danger); }
-.rv-edit { display: block; }
+.rv-sheet .rv-edit { display: block; }
+.rv-sheet > :is(.rv-edit, .rv-alarm, .rv-confirm) { margin-top: 14px; }
 .rv-words { margin-top: 4px; max-height: 30vh; overflow-y: auto; font-size: 15px; line-height: 1.45; color: var(--foreground); white-space: pre-wrap; overflow-wrap: anywhere; }
 .rv-picks { display: flex; flex-wrap: wrap; gap: 8px; }
 .rv-picks > button { flex: 1 1 140px; }
 .rv-picks > p { flex-basis: 100%; }
 .rv-sizes { max-height: 34vh; }
+.rv-sizes label { justify-content: flex-start; gap: 12px; }
+.rv-sizes input { position: static; width: 20px; height: 20px; opacity: 1; accent-color: var(--foreground); }
 .rv-gauge { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .rv-gauge .rv-wide { grid-column: 1 / -1; }
+.rv-gauge .craft-toggle > button { border: 1px solid var(--stroke); }

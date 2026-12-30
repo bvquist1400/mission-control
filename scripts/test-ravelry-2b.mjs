@@ -581,7 +581,7 @@ await test("The line: Up to date, Waiting, Couldn't send, changed on Ravelry, ca
   assert.equal(line([item("needles", "waiting"), item("notes", "failed")]), "|Edits: |Couldn&#x27;t send|See why|");
   assert.equal(line([item("needles", "failed"), item("notes", "changed")]), "|Edits: |Notes changed on Ravelry|Pick one|");
   assert.equal(line([item("needles", "ask"), item("gauge", "ask")]), "|Edits: |Can&#x27;t read the needles and gauge|Fill in|");
-  assert.equal(line([item("notes", "waiting")], false), "|Edits: |Edits not sent: turned off|");
+  assert.equal(line([item("notes", "waiting")], false), "|Edits: |Not sent, turned off|");
   assert.equal(line([item("needles", "idle", { sent: false })]), "");
   assert.equal(line([item("needles", "waiting", { ravelry_id: 5 })]), "", "another Ravelry project's edits are not this line's");
 });

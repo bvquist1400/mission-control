@@ -32,7 +32,7 @@ Baseline 7a6176f8, migration 088. To be folded into CLAUDE.md later. Releases B 
 - **Notes.** Word for word, a blank line apart, after what is already in the private notes. Baseline finds its own text by
   exact words and place; if they were changed, moved among twins or are gone, that is `changed`, never a guess.
 - **Off switch.** Set `RAVELRY_AUTO_SEND` to `off` in Vercel (Production) and redeploy. Every automatic send stops, taps
-  included; edits still save and wait, and the line says "Edits not sent: turned off". Remove it and redeploy: what
+  included; edits still save and wait, and the line says "Edits: Not sent, turned off". Remove it and redeploy: what
   waited goes when each craft page is next opened. Progress Send is not affected.
 - **Who.** Only `RAVELRY_OWNER_ID`, from the browser or through the assistant's OAuth sign-in (`ravelryEditGate`). An edit
   by a machine key or bearer token is saved and waits for the page. The edits route itself takes only his browser session.
