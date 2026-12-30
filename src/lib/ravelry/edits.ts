@@ -13,7 +13,7 @@ import { pagedSelect } from "@/lib/supabase/batch";
 import { ravelryEditsOn, type RavelryConfig } from "@/lib/ravelry/config";
 import { RavelryError, fieldUpdateBody, type RavelryClient, type RavelryJson } from "@/lib/ravelry/client";
 import {
-  GAUGE_KEYS, NO_GAUGE, gaugeKey, gaugeKnown, gaugeWords, needleSizes, notesLanded, notesText, planGauge, planNeedles, planNotes, ravelryGauge, ravelryNeedles, ravelryNotes,
+  GAUGE_KEYS, NO_GAUGE, gaugeKey, gaugeKnown, gaugeWords, needleSizes, notesLanded, notesStored, notesText, planGauge, planNeedles, planNotes, ravelryGauge, ravelryNeedles, ravelryNotes,
   sameGauge, sameIds, sameNotes, splitGear, type EditField, type FieldUpdate, type GaugeValue, type GearFacts, type NeedleSize, type SendingNotes, type SentNotes,
 } from "@/lib/ravelry/fields";
 import { changedFields, changedLabelsText, readCopyNote, COPY_UNCHECKED } from "@/lib/ravelry/send";
@@ -135,8 +135,14 @@ async function runOne(ctx: Ctx, ravelryId: number, pending: EditRow[], mine: Cla
   // Linked elsewhere (or nowhere) since: this edit was written for another Ravelry project, so it isn't sent at all.
   const here = await belongs(ctx, ravelryId, pending), rows: EditRow[] = [];
   for (const row of pending) {
+    if (row.field === "notes") {
+      // A dropped note never comes back by itself, also when its piece is linked back. One that went stays known.
+      const went = [...((row.sent as unknown as SentNotes | null)?.ids ?? []), ...(((row.sending as unknown as Sending | null)?.value as SendingNotes | undefined)?.sent?.ids ?? [])];
+      const kept = row.note_ids.filter((id) => here.carried.includes(id) || (went.includes(id) && here.notes.some((note) => note.id === id)));
+      if (kept.length < row.note_ids.length) { await patch(ctx, row, { note_ids: kept }); row.note_ids = kept; }
+    }
     if (row.field === "notes" ? here.carried.length : here.gear) rows.push(row);
-    else await patch(ctx, row, { state: "idle", ...(row.field === "notes" ? { note_ids: row.note_ids.filter((id) => here.notes.some((note) => note.id === id)) } : {}), was: null, answer: null, accept: null, detail: null, tries: 0, next_try_at: null });
+    else await patch(ctx, row, { state: "idle", was: null, answer: null, accept: null, detail: null, tries: 0, next_try_at: null });
   }
   if (!rows.length) return;
   const notes = here.notes;
@@ -239,8 +245,9 @@ async function runOne(ctx: Ctx, ravelryId: number, pending: EditRow[], mine: Cla
     else if (shows === null) await failure(ctx, row, "unconfirmed");
     else if (!same(row.field, shows, current) || (answered && row.accept !== null)) {
       // Not as Baseline wrote it. For the notes, what was written stays known: nothing more goes there until he picks.
-      const sending = row.field === "notes" ? json({ value: { ...(wanted as SendingNotes), before: null }, keys: Object.keys(body), copy } satisfies Sending) : null;
-      await patch(ctx, row, { state: "changed", accept: null, detail: json(changedDetail(row.field, shows, wantedOf(row.field, wanted), sizes)), tries: 0, next_try_at: null });
+      const stored = row.field === "notes" && answered ? notesStored(shows as string, wanted as SendingNotes) : null;
+      const sending = row.field === "notes" ? json({ value: { ...(wanted as SendingNotes), altered: true, stored } satisfies SendingNotes, keys: Object.keys(body), copy } satisfies Sending) : null;
+      await patch(ctx, row, { state: "changed", accept: null, detail: json({ ...changedDetail(row.field, shows, wantedOf(row.field, wanted), sizes), lost: row.field === "notes" && !stored }), tries: 0, next_try_at: null });
       await table(ctx).update({ sending }).eq("user_id", userId).eq("project_id", projectId).eq("ravelry_id", ravelryId).eq("field", row.field);
     }
     // No answer and nothing to see: it may still arrive, so it stays known. Answered: it wasn't taken over.
@@ -256,7 +263,7 @@ async function planRow(ctx: Ctx, row: EditRow, now: { project: RavelryJson; fact
   const was = row.was as unknown as GearFacts | null, sending = (row.sending as unknown as Sending | null)?.value ?? null;
   const done = (sent: unknown, seen: unknown) => finish(ctx, row, facts, notes, { sent: json(sent), seen: json(seen) });
   const ask = (detail: Omit<AskDetail, "id">) => patch(ctx, row, { state: "ask", sending: null, detail: json({ id: randomUUID(), ...detail }), tries: 0, next_try_at: null });
-  const differs = (ravelry: unknown, wanted: unknown) => patch(ctx, row, { state: "changed", ...(row.field === "notes" ? {} : { sending: null }), accept: null, detail: json(changedDetail(row.field, ravelry, wanted, sizes)), tries: 0, next_try_at: null });
+  const differs = (ravelry: unknown, wanted: unknown, lost = false) => patch(ctx, row, { state: "changed", ...(row.field === "notes" ? {} : { sending: null }), accept: null, detail: json({ ...changedDetail(row.field, ravelry, wanted, sizes), lost }), tries: 0, next_try_at: null });
 
   if (row.field === "notes") {
     const current = ravelryNotes(project);
@@ -264,9 +271,10 @@ async function planRow(ctx: Ctx, row: EditRow, now: { project: RavelryJson; fact
     const own = notes.filter((note) => carried.includes(note.id));
     const plan = planNotes({ block: notesText(own), ids: own.map((note) => note.id), carried, current, sent: row.sent as unknown as SentNotes | null, seen: row.seen as string | null, sending: sending as SendingNotes | null, accept: row.accept as string | null });
     if (plan.kind === "settled") { await done(plan.sent, current); return null; }
-    if (plan.kind === "changed") { await differs(plan.ravelry, plan.wanted); return null; }
-    return { row, body: { private_notes: plan.full }, wanted: { full: plan.full, sent: plan.sent, before: current } satisfies SendingNotes, known: { sent: json(plan.own) }, current,
-      landed: (after) => { const text = ravelryNotes(after), sent = text === null ? false : notesLanded(text, plan); return sent === false ? false : { sent, seen: text }; } };
+    if (plan.kind === "changed") { await differs(plan.ravelry, plan.wanted, plan.lost); return null; }
+    const wanted: SendingNotes = { full: plan.full, sent: plan.sent, before: current };
+    return { row, body: { private_notes: plan.full }, wanted, known: { sent: json(plan.own) }, current,
+      landed: (after) => { const text = ravelryNotes(after), sent = text === null ? false : notesLanded(text, wanted, plan.own); return sent === false ? false : { sent, seen: text }; } };
   }
   if (row.field === "needles") {
     const current = ravelryNeedles(project);

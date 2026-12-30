@@ -25,7 +25,8 @@ export interface RavelryEditView {
   sent: boolean;
   edited_at: string; next_try_at: string | null; reason: string | null;
   ask: { id: string; words: string; ids: number[]; gauge: { gauge: number | null; row_gauge: number | null; gauge_divisor: number | null; gauge_pattern: string | null } | null } | null;
-  changed: { id: string; ravelry: string; baseline: string } | null;
+  /** lost: which words there are Baseline's can't be told, so Baseline's can't be sent in their place. */
+  changed: { id: string; ravelry: string; baseline: string; lost?: boolean } | null;
   /** Other fields that changed on Ravelry with a send, in words, and the saved copy's title. */
   warning: { labels: string; note_title: string } | null;
 }

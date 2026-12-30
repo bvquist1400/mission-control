@@ -76,8 +76,14 @@ CREATE TABLE IF NOT EXISTS craft_ravelry_claims (
 COMMENT ON TABLE craft_ravelry_claims IS
   'Ravelry 2b (088): the send now running to a Ravelry project. One at a time, whichever craft project it comes from.';
 ALTER TABLE craft_ravelry_claims ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Users can use own craft_ravelry_claims" ON craft_ravelry_claims;
-CREATE POLICY "Users can use own craft_ravelry_claims" ON craft_ravelry_claims FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users can view own craft_ravelry_claims" ON craft_ravelry_claims;
+DROP POLICY IF EXISTS "Users can insert own craft_ravelry_claims" ON craft_ravelry_claims;
+DROP POLICY IF EXISTS "Users can update own craft_ravelry_claims" ON craft_ravelry_claims;
+DROP POLICY IF EXISTS "Users can delete own craft_ravelry_claims" ON craft_ravelry_claims;
+CREATE POLICY "Users can view own craft_ravelry_claims" ON craft_ravelry_claims FOR SELECT USING (auth.uid() = user_id);
+CREATE POLICY "Users can insert own craft_ravelry_claims" ON craft_ravelry_claims FOR INSERT WITH CHECK (auth.uid() = user_id);
+CREATE POLICY "Users can update own craft_ravelry_claims" ON craft_ravelry_claims FOR UPDATE USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+CREATE POLICY "Users can delete own craft_ravelry_claims" ON craft_ravelry_claims FOR DELETE USING (auth.uid() = user_id);
 REVOKE ALL ON craft_ravelry_claims FROM anon, PUBLIC, authenticated, service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON craft_ravelry_claims TO authenticated, service_role;
 

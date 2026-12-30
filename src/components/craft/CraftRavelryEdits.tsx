@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
 import { ravelryCall } from "@/components/craft/CraftRavelry";
 import type { RavelryEditView, RavelryEdits, RavelryLinkView, RavelryState } from "@/lib/ravelry/types";
-import { EDIT_REASONS, EDIT_WAIT_MS } from "@/lib/ravelry/words";
+import { EDIT_LOST, EDIT_REASONS, EDIT_WAIT_MS } from "@/lib/ravelry/words";
 
 type Fetcher = typeof fetch;
 const NAMES = { needles: "Needles", gauge: "Gauge", notes: "Notes" } as const;
@@ -111,13 +111,13 @@ export function RavelryEditsSheet({ projectId, state, link, crochet, onClose, on
         <p className="craft-sheet-sub">Needles, gauge and notes you edit here go to Ravelry &ldquo;{link.project.title}&rdquo; by themselves. Notes go to the private notes.</p>
         {items.map((item) => item.changed && (
           <section className="rv-card rv-edit" key={item.changed.id} aria-label={`${nameOf(item, crochet)} changed on Ravelry`}>
-            <div><p className="rv-v">{item.field === "notes" ? "These notes were changed on Ravelry" : `The ${nameOf(item, crochet).toLowerCase()} on Ravelry ${item.field === "needles" && !crochet ? "are" : "is"} not what Baseline last knew`}</p><p className="rv-s">Which one stays?</p></div>
+            <div><p className="rv-v">{item.field === "notes" ? "These notes were changed on Ravelry" : `The ${nameOf(item, crochet).toLowerCase()} on Ravelry ${item.field === "needles" && !crochet ? "are" : "is"} not what Baseline last knew`}</p><p className="rv-s">{item.changed.lost ? EDIT_LOST : "Which one stays?"}</p></div>
             <div><p className="rv-k">On Ravelry</p><p className="rv-words">{item.changed.ravelry}</p></div>
             <div><p className="rv-k">In Baseline</p><p className="rv-words">{item.changed.baseline || "nothing"}</p></div>
             <div className="rv-picks">
               <Button type="button" variant="secondary" size="lg" disabled={off} onClick={() => { void act("keep", { action: "keep", ...target(item), id: item.changed!.id, stays: "ravelry" }); }}>Keep Ravelry&apos;s</Button>
-              <Button type="button" variant="primary" size="lg" disabled={off} aria-busy={busy === "use" || undefined} onClick={() => { void act("use", { action: "keep", ...target(item), id: item.changed!.id, stays: "baseline" }); }}>{busy === "use" ? "Sending…" : "Send Baseline's"}</Button>
-              <p className="craft-sheet-hint">Keep Ravelry&apos;s sends nothing, and nothing changes in Baseline.{item.field === "notes" ? " Send Baseline's puts these notes back; anything else in the private notes stays." : ""}</p>
+              {!item.changed.lost && <Button type="button" variant="primary" size="lg" disabled={off} aria-busy={busy === "use" || undefined} onClick={() => { void act("use", { action: "keep", ...target(item), id: item.changed!.id, stays: "baseline" }); }}>{busy === "use" ? "Sending…" : "Send Baseline's"}</Button>}
+              <p className="craft-sheet-hint">Keep Ravelry&apos;s sends nothing, and nothing changes in Baseline.{item.field === "notes" && !item.changed.lost ? " Send Baseline's puts these notes back; anything else in the private notes stays." : ""}</p>
             </div>
           </section>
         ))}

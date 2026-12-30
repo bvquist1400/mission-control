@@ -234,13 +234,24 @@ await test("Notes: found by place when the same words stand twice, across Window
   for (const current of ["Used 2 skeins and a bit", "Used 3 skeins", "", "I Used 2 skeins"]) assert.equal(notesPlan({ block: "Used 4 skeins", current, ...known }).kind, "changed", JSON.stringify(current));
   assert.equal(notesPlan({ block: "", current: "", ...known }).kind, "settled", "gone on both sides");
 });
-await test("Notes: \"Send Baseline's\" puts them where they stood when the text around is as it was, else at the end; nothing Ravelry has is dropped but Baseline's own altered words", () => {
+await test("Notes: \"Send Baseline's\" replaces only words known to be Baseline's, keeps every other character, and adds them only where none of them can be; else nothing goes and it says so", () => {
   const known = { sent: { text: "Used 2 skeins", at: 6, glue: "\n\n" }, seen: "Top.\n\nUsed 2 skeins\n\nEnd." };
-  const inPlace = "Top.\n\nUsed 5 skeins!\n\nEnd.";
-  assert.equal(notesPlan({ block: "Used 3 skeins", current: inPlace, accept: inPlace, ...known }).full, "Top.\n\nUsed 3 skeins\n\nEnd.");
-  const rewritten = "All new words";
-  assert.equal(notesPlan({ block: "Used 3 skeins", current: rewritten, accept: rewritten, ...known }).full, "All new words\n\nUsed 3 skeins");
-  assert.equal(notesPlan({ block: "Used 3 skeins", current: "Changed again", accept: rewritten, ...known }).kind, "changed", "Ravelry moved on since he was shown it");
+  const pick = (current, extra = {}) => { const p = notesPlan({ block: "Used 3 skeins", current, accept: current, ...known, ...extra }); return p.kind === "write" ? p.full : `${p.kind} ${p.lost}`; };
+  assert.equal(pick("Top.\n\nEnd."), "Top.\n\nUsed 3 skeins\n\nEnd.", "he took them out: they go back where they stood");
+  // His own words stand there, or may: rewritten, a line added, taken out with something else changed, all new.
+  for (const current of ["Top.\n\nUsed 5 skeins!\n\nEnd.", "Top.\n\nUsed 5 skeins!\n\nWash cold\n\nEnd.", "Top.\n\nWash cold\n\nEnd.", "Top, new.\n\nEnd.", "All new words"]) assert.equal(pick(current), "changed true", current);
+  assert.equal(notesPlan({ block: "Used 3 skeins", current: "Changed again", accept: "All new words", ...known }).kind, "changed", "Ravelry moved on since he was shown it");
+  // What Ravelry made of a write, read right after it, is Baseline's too: found exactly, wherever it stands now.
+  const sending = { full: "Gift\n\nRow 12 🧶", sent: { text: "Row 12 🧶", at: 6, glue: "\n\n", ids: ["n"] }, before: "Gift", altered: true, stored: { text: "Row 12", at: 6, glue: "\n\n", ids: ["n"] } }, on = { sent: null, seen: null, sending };
+  assert.equal(pick("Heading\n\nGift\n\nRow 12\n\nWash cold", on), "Heading\n\nGift\n\nUsed 3 skeins\n\nWash cold");
+  assert.equal(pick("Heading\n\nGift\n\nRow 12 done", on), "changed true");
+  assert.equal(pick("Gift", on), "Gift\n\nUsed 3 skeins", "he took it out");
+  assert.equal(pick("Heading\n\nGift\n\nRow 12", { ...on, sending: { ...sending, stored: null } }), "changed true", "not known which are Baseline's: never a second copy");
+});
+await test("Notes: what Ravelry made of a write is only taken as Baseline's when the text around it is as written and no line came in", () => {
+  const sending = { full: "Top\n\nLove 🎉\n\nEnd", sent: { text: "Love 🎉", at: 5, glue: "\n\n", ids: ["n"] }, before: "Top\n\nEnd" };
+  assert.deepEqual(F.notesStored("Top\r\n\r\nLove\r\n\r\nEnd", sending), { text: "Love", at: 5, glue: "\n\n", ids: ["n"] });
+  for (const after of ["Top\n\nLove\n\nWash cold\n\nEnd", "New top\n\nLove\n\nEnd", "Tip\n\nLove\n\nEnd", "Top\n\nLove\n\nEnt", "Top\n\nEnd", "Top\n\nLove\n\nLast"]) assert.equal(F.notesStored(after, sending), null, after);
 });
 
 // ── The client ───────────────────────────────────────────────────────────────
@@ -375,9 +386,14 @@ await test("He picks Baseline's: it goes (the rest of the notes stay); he picks 
   const kept = await act(db, { action: "keep", ravelry_id: 900005, field: "needles", id: needles.changed.id, stays: "ravelry" });
   assert.deepEqual([kept.status, itemOf(kept, "needles").state, fake.posts().length], [200, "idle", 1]);
   assert.equal(db.tables.craft_projects[0].gear, "US 6", "nothing changes in Baseline");
+  // He rewrote Baseline's words there: they are his now, so nothing is replaced and nothing is added twice.
+  assert.equal(notes.changed.lost, true);
   const used = await act(db, { action: "keep", ravelry_id: 900005, field: "notes", id: notes.changed.id, stays: "baseline" });
-  assert.equal(itemOf(used, "notes").state, "idle", JSON.stringify(used.body));
-  assert.deepEqual(fake.posts()[1], { private_notes: "Used 2 skeins\n\nBlocked" });
+  assert.deepEqual([itemOf(used, "notes").state, itemOf(used, "notes").changed.lost, fake.posts().length], ["changed", true, 1]);
+  // He takes them out: now they can go back.
+  fake.project = { ...fake.project, private_notes: "" };
+  for (let i = 0; i < 2; i++) await act(db, { action: "keep", ravelry_id: 900005, field: "notes", id: db.sync("notes").detail.id, stays: "baseline" });
+  assert.deepEqual([db.sync("notes").state, fake.posts()[1]], ["idle", { private_notes: "Used 2 skeins\n\nBlocked" }]);
   await setGear(db, "US 4"); await settle();
   assert.deepEqual(fake.posts()[2], { needle_sizes: [4] });
   // Notes after "Keep Ravelry's": only the new one is added, below Ravelry's text.
@@ -433,6 +449,57 @@ await test("A send nobody could check: found by its words, sent again only if th
   assert.deepEqual(await unsure("Gift\n\nMaybe\n\nHis own"), ["Gift\n\nMaybe\n\nMore\n\nHis own", "idle"]);
   assert.deepEqual(await unsure("Gift"), ["Gift\n\nMaybe\n\nMore", "idle"], "it never arrived");
   assert.deepEqual(await unsure("Gift\n\nMay be"), ["Gift\n\nMay be", "changed"]);
+});
+const pickNotes = (db, stays = "baseline") => act(db, { action: "keep", ravelry_id: 900005, field: "notes", id: db.sync("notes").detail.id, stays });
+await test("\"Send Baseline's\" never takes his own lines out: after a send that never arrived, a dropped emoji, or his edit of Baseline's words", async () => {
+  // Never arrived, never checked; he writes a line.
+  let fake = fakeRavelry({ project: { private_notes: "Gift" } }), db = fakeDb(), posted = false;
+  fake.before = (m) => { if (m === "POST") posted = true; return posted ? new Response("", { status: 503 }) : null; };
+  await addNote(db, "Used 2 skeins"); await settle();
+  fake.before = null; fake.project = { ...fake.project, private_notes: "Gift\n\nWash cold, lay flat" };
+  await act(db, { action: "run", force: true }); assert.equal(db.sync("notes").state, "changed");
+  await pickNotes(db);
+  assert.deepEqual([fake.project.private_notes, db.sync("notes").state, db.sync("notes").detail.lost], ["Gift\n\nWash cold, lay flat", "changed", true]);
+  // No answer, and by the check read his own line stands there: it isn't taken for what Ravelry made of the note.
+  fake = fakeRavelry({ project: { private_notes: "Gift" } }); db = fakeDb();
+  const his = fake; fake.before = (m) => { if (m !== "POST") return null; his.project = { ...his.project, private_notes: "Gift\n\nWash cold" }; return new Response("", { status: 503 }); };
+  await addNote(db, "Used 2 skeins"); await settle(); fake.before = null;
+  await pickNotes(db); assert.deepEqual([fake.project.private_notes, db.sync("notes").detail.lost], ["Gift\n\nWash cold", true]);
+  // A dropped emoji, then his line below: only what Ravelry made of the note is replaced.
+  fake = fakeRavelry({ project: { private_notes: "Gift" }, onUpdate: plain }); db = fakeDb();
+  await addNote(db, "Row 12 done 🧶"); await settle();
+  fake.project = { ...fake.project, private_notes: `${fake.project.private_notes}\n\nWash cold, lay flat` };
+  await addNote(db, "Bound off"); await settle(); await pickNotes(db);
+  assert.deepEqual([fake.project.private_notes, fake.posts().length], ["Gift\n\nRow 12 done\n\nBound off\n\nWash cold, lay flat", 2]);
+  // His edit of Baseline's words and his line below.
+  fake = fakeRavelry({ project: { private_notes: "Gift" } }); db = fakeDb();
+  await addNote(db, "Used 2 skeins"); await settle();
+  fake.project = { ...fake.project, private_notes: "Gift\n\nUsed 3 skeins\n\nWash cold, lay flat" };
+  await addNote(db, "Bound off"); await settle(); await pickNotes(db);
+  assert.deepEqual([fake.project.private_notes, fake.posts().length], ["Gift\n\nUsed 3 skeins\n\nWash cold, lay flat", 1]);
+});
+await test("Never a second copy: with the text around an altered or unchecked note changed, it is replaced where it is sure, else nothing goes, however often he taps; Keep Ravelry's lets the next note go", async () => {
+  for (const [change, want] of [[(t) => `Heading\n\n${t}`, "Heading\n\nGift\n\nLove it\n\nTwo"], [(t) => `Heading\n\n${t} so much`, null]]) {
+    const fake = fakeRavelry({ project: { private_notes: "Gift" }, onUpdate: plain }), db = fakeDb();
+    await addNote(db, "Love it 🎉"); await settle();
+    const now = change(fake.project.private_notes); fake.project = { ...fake.project, private_notes: now };
+    await addNote(db, "Two"); await settle();
+    for (let i = 0; i < 3; i++) if (db.sync("notes").state === "changed") await pickNotes(db);
+    assert.equal(fake.project.private_notes, want ?? now);
+    if (want) continue;
+    assert.deepEqual([db.sync("notes").state, db.sync("notes").detail.lost], ["changed", true]);
+    await pickNotes(db, "ravelry"); await addNote(db, "Three"); await settle();
+    assert.equal(fake.project.private_notes, `${now}\n\nThree`);
+  }
+});
+await test("His own line with the same words is never taken for Baseline's after a send that didn't arrive", async () => {
+  const fake = fakeRavelry({ project: { private_notes: "Row 5" } }), db = fakeDb();
+  fake.before = (m) => (m === "POST" ? new Response("", { status: 503 }) : null);
+  const note = await addNote(db, "Row 5"); await settle();
+  assert.equal(db.sync("notes").state, "failed", "not \"up to date\" because his words are there");
+  fake.before = null; fake.project = { ...fake.project, private_notes: "Row 5\n\nWash cold" };
+  await act(db, { action: "run", force: true }); await call(db, R.notes.DELETE, "DELETE", { id: note }); await settle();
+  assert.deepEqual([fake.project.private_notes, fake.posts().length], ["Row 5\n\nWash cold", 1]);
 });
 await test("Landed but never checked, and the next send is refused: the first one's words stay known, so nothing is added twice", async () => {
   const fake = fakeRavelry(), db = fakeDb(); let posted = false;
@@ -558,6 +625,12 @@ await test("Something else changed with the write: named, with the copy kept on 
   assert.equal(db.tables.notes[0].status, "active");
   assert.equal(itemOf(await act(db, { action: "seen", ravelry_id: 900005, field: "notes" }), "notes").warning, null);
 });
+await test("Not his Ravelry project: read, never written, and it says so", async () => {
+  const fake = fakeRavelry({ project: { user: { id: 1, username: "someone-else" }, needle_sizes: sized(8) } }), db = fakeDb({ gear: "US 8" });
+  await setGear(db, "US 7"); await addNote(db, "Mine"); await settle(); await act(db, { action: "run", force: true });
+  assert.deepEqual([fake.posts().length, db.sync("needles").detail.reason, db.sync("notes").detail.reason, db.sync("notes").next_try_at, db.tables.notes.length], [0, "not_yours", "not_yours", null, 0]);
+  assert.ok(words.EDIT_REASONS.not_yours);
+});
 await test("A field missing from Ravelry's reply is not an empty field: nothing is written", async () => {
   const fake = fakeRavelry(), db = fakeDb();
   delete fake.project.private_notes; delete fake.project.needle_sizes;
@@ -633,6 +706,20 @@ await test("Relinked before it left: a note for a piece now on another Ravelry p
   assert.deepEqual(fake.posts(), [{ private_notes: "On piece 2" }], "and never taken along later");
   await addNote(db, "After", PART1); planned = [];
   assert.deepEqual([db.sync("notes", X).state, db.sync("notes", Y).state, db.sync("notes", Y).note_ids.length], ["idle", "waiting", 1]);
+});
+await test("A dropped note stays dropped: linked back, with another piece's note going, it doesn't come along; one that went before is still known", async () => {
+  const fake = fakeRavelry(), db = fakeDb({ links: [linkRow(X, PART1, 1), linkRow(X, PART2, 2)] });
+  await addNote(db, "Went", PART1); await settle();
+  await addNote(db, "Dropped", PART1);
+  relink(db, 1, Y); await settle(); relink(db, 1, X);
+  await addNote(db, "New", PART2); await settle();
+  assert.equal(fake.project.private_notes, "Went\n\nNew");
+  // The same when the other piece's note waits in the same run.
+  await addNote(db, "Dropped too", PART1); await addNote(db, "Goes", PART2);
+  relink(db, 1, Y); await settle(); relink(db, 1, X);
+  if (db.sync("notes").state === "changed") await act(db, { action: "keep", ravelry_id: X, field: "notes", id: db.sync("notes").detail.id, stays: "baseline" });
+  await addNote(db, "Last", PART2); await settle();
+  assert.equal(fake.project.private_notes, "Went\n\nNew\n\nGoes\n\nLast");
 });
 await test("Relinked after it went: its words on the old project stay unless he says so; removing the note there now changes nothing by itself", async () => {
   const fake = fakeRavelry(), db = fakeDb({ links: [linkRow(X, PART1, 1), linkRow(X, PART2, 2)] });
@@ -768,6 +855,9 @@ await test("The sheet: both versions with Keep Ravelry's / Send Baseline's, the 
   const sheet = (items) => renderToStaticMarkup(createElement(ui.RavelryEditsSheet, { projectId: PROJECT, state: screen(items), link, crochet: false, onClose() {}, onEdits() {}, initialSizes: SIZES.map(({ id, text }) => ({ id, text })) }));
   const changed = sheet([item("notes", "changed", { changed: { id: "c", ravelry: "Used <5>", baseline: "Used 2" } })]);
   assert.match(changed, /Used &lt;5&gt;[\s\S]*Used 2[\s\S]*Keep Ravelry&#x27;s<\/button>[\s\S]*Send Baseline&#x27;s<\/button>/);
+  const lost = sheet([item("notes", "changed", { changed: { id: "c", ravelry: "Used <5>", baseline: "Used 2", lost: true } })]);
+  assert.match(lost, /Baseline can&#x27;t tell which of these words on Ravelry are its own, so it adds and removes nothing\.[\s\S]*Keep Ravelry&#x27;s<\/button>/);
+  assert.doesNotMatch(lost, /Send Baseline&#x27;s|puts these notes back/);
   const ask = sheet([item("needles", "ask", { ask: { id: "a", words: "US 8 or 7", ids: [8], gauge: null } })]);
   assert.match(ask, /US 8 or 7[\s\S]*<label data-on=""><input type="checkbox" checked=""\/><span>US 8 \/ 5 mm<\/span>[\s\S]*Don&#x27;t send this[\s\S]*Send this size/);
   assert.match(sheet([item("notes", "failed", { reason: "busy" })]), /Ravelry didn&#x27;t answer\. Baseline tries again by itself while this page is open\.[\s\S]*Try again/);

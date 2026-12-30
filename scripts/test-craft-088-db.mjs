@@ -98,10 +98,13 @@ await test("088 · grants, RLS and ownership like its neighbours: signed-in owne
   assert.equal(psql("SELECT relrowsecurity || ' ' || (SELECT count(*) FROM pg_policies WHERE tablename='craft_ravelry_sync') FROM pg_class WHERE oid='craft_ravelry_sync'::regclass;"), "true 4");
   assert.equal(psql("SELECT bool_or(prosecdef) || ' ' || bool_or(has_function_privilege('anon', oid, 'EXECUTE')) || ' ' || bool_and(has_function_privilege('authenticated', oid, 'EXECUTE')) FROM pg_proc WHERE proname IN ('craft_ravelry_target','craft_ravelry_mark','craft_set_gear_from_ravelry');"), "false false true");
   assert.equal(psql("SELECT string_agg(grantee || ':' || p, ' ' ORDER BY grantee) FROM (SELECT grantee, string_agg(privilege_type, ',' ORDER BY privilege_type) p FROM information_schema.role_table_grants WHERE table_name='craft_ravelry_claims' AND grantee IN ('anon','authenticated','service_role','PUBLIC') GROUP BY grantee) t;"), "authenticated:DELETE,INSERT,SELECT,UPDATE service_role:DELETE,INSERT,SELECT,UPDATE");
+  for (const name of ["craft_ravelry_sync", "craft_ravelry_claims"]) assert.equal(psql(`SELECT (SELECT relrowsecurity FROM pg_class WHERE oid='${name}'::regclass) || ' ' || string_agg(cmd, ',' ORDER BY cmd) FROM pg_policies WHERE tablename='${name}';`), "true DELETE,INSERT,SELECT,UPDATE", `${name}: the four policies`);
   const claim = { user_id: A.id, ravelry_id: 42, token: randomUUID(), until: new Date().toISOString() };
   assert.ok((await B.client.from("craft_ravelry_claims").insert(claim)).error, "not in someone else's name");
   assert.equal((await A.client.from("craft_ravelry_claims").insert(claim)).error, null);
   assert.equal((await A.client.from("craft_ravelry_claims").insert({ ...claim, token: randomUUID() })).error.code, "23505", "one at a time");
+  assert.deepEqual((await B.client.from("craft_ravelry_claims").select("token")).data, []);
+  assert.deepEqual((await B.client.from("craft_ravelry_claims").update({ until: claim.until }).eq("ravelry_id", 42).select("token")).data, []);
   assert.deepEqual((await B.client.from("craft_ravelry_claims").delete().eq("ravelry_id", 42).select("token")).data, []);
   assert.equal((await A.client.from("craft_ravelry_claims").delete().eq("token", claim.token).select("token")).data.length, 1);
   const { p } = seed(A.id);

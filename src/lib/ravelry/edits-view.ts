@@ -14,7 +14,7 @@ export type EditRow = Omit<Stored, "field" | "state"> & { field: EditField; stat
 /** Words that couldn't be read, with what did read. */
 export interface AskDetail { id: string; words: string; ids?: number[]; gauge?: GaugeValue }
 /** The field changed on Ravelry: its value there (kept whole for the answer) and both in words. */
-export interface ChangedDetail { id: string; ravelry: unknown; ravelry_words: string; baseline_words: string }
+export interface ChangedDetail { id: string; ravelry: unknown; ravelry_words: string; baseline_words: string; lost?: boolean }
 
 export async function editRows(supabase: Client, userId: string, projectId: string): Promise<EditRow[] | null> {
   try {
@@ -40,7 +40,7 @@ export function editsView(rows: EditRow[] | null, on: boolean): RavelryEdits | n
     return {
       ravelry_id: Number(row.ravelry_id), field: row.field, state: row.state, sent: row.seen !== null, edited_at: row.edited_at, next_try_at: row.next_try_at, reason: detail?.reason ?? null,
       ask: row.state === "ask" && detail?.id ? { id: detail.id, words: cut(detail.words ?? ""), ids: detail.ids ?? [], gauge: detail.gauge ?? null } : null,
-      changed: row.state === "changed" && detail?.id ? { id: detail.id, ravelry: cut(detail.ravelry_words ?? ""), baseline: cut(detail.baseline_words ?? "") } : null,
+      changed: row.state === "changed" && detail?.id ? { id: detail.id, ravelry: cut(detail.ravelry_words ?? ""), baseline: cut(detail.baseline_words ?? ""), lost: detail.lost === true } : null,
       warning: row.warning as unknown as RavelryEditView["warning"],
     };
   }) };

@@ -37,6 +37,9 @@ export const EDIT_REASONS: Record<string, string> = {
   send_first: "A progress send isn't checked yet. Open Send and tap Check again.",
 };
 
+/** Ravelry 2b: the private notes changed, and which words there are Baseline's can't be told: nothing is replaced and nothing is added twice. */
+export const EDIT_LOST = "Baseline can't tell which of these words on Ravelry are its own, so it adds and removes nothing. Put the notes right on ravelry.com, then tap Keep Ravelry's. Your next note goes as usual.";
+
 /** Small print on the Send sheet (plan §1). */
 export const SEND_SMALL_PRINT = "Only the progress bar (and status if you pick one) changes. Your Ravelry notes, yarn and photos are not touched.";
 

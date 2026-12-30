@@ -252,78 +252,108 @@ export function gaugeKnown(shows: GaugeValue, wanted: GaugeValue, body: FieldUpd
 
 /** What Baseline put in the private notes: its own words, where they start in the whole text, the blank line it added before them, and which notes they are. */
 export interface SentNotes { text: string; at: number; glue: string; ids: string[] }
-/** A write of the notes whose outcome isn't sure: the whole text, Baseline's part of it, and the text before it (null: it came out differently, so the text before proves nothing). */
-export interface SendingNotes { full: string; sent: SentNotes | null; before: string | null }
+/**
+ * A write of the notes that isn't settled: the whole text, Baseline's part of it, and the text before it. `altered`: the
+ * check read showed it differently; `stored` is then what Ravelry made of Baseline's part, when that is sure.
+ */
+export interface SendingNotes { full: string; sent: SentNotes | null; before: string; altered?: boolean; stored?: SentNotes | null }
 /** The notes Baseline carries, word for word, oldest first, a blank line between two. */
 export const notesText = (notes: readonly { id: string; text: string; created_at: string }[]) =>
   [...notes].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id)).map((note) => note.text).join("\n\n");
 
-/** Where `own` stands in `text`, as whole lines: at `at` when that still holds, else its only place; null when gone, altered or not unique. */
-function locate(text: string, own: string, at: number | null): number | null {
-  const whole = (from: number) => text.startsWith(own, from) && (from === 0 || text[from - 1] === "\n") && (from + own.length === text.length || /^[ \t]*(?:\r?\n|$)/.test(text.slice(from + own.length)));
-  if (at !== null && whole(at)) return at;
+/** Every place where `own` stands in `text` as whole lines. */
+function placesOf(text: string, own: string): number[] {
   const places: number[] = [];
-  for (let from = text.indexOf(own); from >= 0; from = text.indexOf(own, from + 1)) if (whole(from)) places.push(from);
-  return places.length === 1 ? places[0] : null;
+  for (let from = text.indexOf(own); from >= 0; from = text.indexOf(own, from + 1)) {
+    if ((from === 0 || text[from - 1] === "\n") && (from + own.length === text.length || /^[ \t]*(?:\r?\n|$)/.test(text.slice(from + own.length)))) places.push(from);
+  }
+  return places;
 }
-export type NotesPlan = { kind: "settled"; sent: SentNotes | null } | { kind: "changed"; ravelry: string; wanted: string }
+/** Where `own` stands in `text`: at `at` when that still holds, else its only place; null when gone, altered or not unique. */
+function locate(text: string, own: string, at: number | null): number | null {
+  const places = placesOf(text, own);
+  return at !== null && places.includes(at) ? at : places.length === 1 ? places[0] : null;
+}
+/**
+ * Did an earlier write arrive? Yes: the text is as it was written, or its words stand there once and weren't his before.
+ * No: the text is as it was before it, or the words it was to replace still stand. Anything else: nobody can tell.
+ */
+function arrived(text: string, sending: SendingNotes, old: SentNotes | null): boolean | null {
+  const lf = (value: string) => value.replace(/\r\n/g, "\n"), now = lf(text), before = lf(sending.before), words = sending.sent && lf(sending.sent.text), was = old && lf(old.text);
+  if (sameNotes(now, sending.full)) return true;
+  if (!sending.altered && sameNotes(now, before)) return false;
+  const at = was ? locate(before, was, old.at) : null, his = was && at !== null ? before.slice(0, at) + before.slice(at + was.length) : before;
+  if (!sending.altered && was && !words?.includes(was) && placesOf(now, was).length === 1 && !placesOf(his, was).length) return false;
+  return words && placesOf(now, words).length === 1 && !placesOf(his, words).length ? true : null;
+}
+/** The text with Baseline's part taken out, and the blank line that came with it: as it was before. */
+const without = (head: string, tail: string, glue: string) => {
+  const before = glue && head.endsWith(glue) ? head.slice(0, -glue.length) : head;
+  return before ? before + tail : tail.replace(/^(?:[ \t]*\r?\n)+/, "");
+};
+export type NotesPlan = { kind: "settled"; sent: SentNotes | null }
+  /** `lost`: which words there are Baseline's can't be told, so "Send Baseline's" has nothing it may replace. */
+  | { kind: "changed"; ravelry: string; wanted: string; lost: boolean }
   /** `own`: Baseline's words as they stand there now, which this write replaces. */
   | { kind: "write"; full: string; sent: SentNotes | null; own: SentNotes | null };
 
-/** `ids`: the notes in `block`. `carried`: those and the removed ones, as far as they belong to this Ravelry project now. */
+/**
+ * `ids`: the notes in `block`. `carried`: those and the removed ones, as far as they belong to this Ravelry project now.
+ * The rule: a write replaces only words known to be Baseline's (its own, found exactly, or what the check read showed
+ * Ravelry had made of them) and keeps every other character. It adds them only where none of them can be. Else: he is asked.
+ */
 export function planNotes(input: { block: string; ids: string[]; carried: string[]; current: string; sent: SentNotes | null; seen: string | null; sending: SendingNotes | null; accept: string | null }): NotesPlan {
-  const { current, seen, sending, ids } = input;
+  const { current, sending, ids } = input;
   const crlf = current.includes("\r\n"), lines = (text: string) => (crlf ? text.replace(/\r?\n/g, "\r\n") : text);
-  const block = lines(input.block);
-  // An earlier write whose outcome isn't sure: the text is as it was before it, or its words are there, or nobody can tell.
-  const missed = sending !== null && sending.before !== null && sameNotes(current, sending.before);
-  const landed = sending !== null && !missed && (sameNotes(current, sending.full) || (sending.sent !== null && locate(current, lines(sending.sent.text), null) !== null));
-  const unsure = sending !== null && !missed && !landed;
-  const own = landed || unsure ? sending!.sent : input.sent, base = landed || unsure ? sending!.full : seen;
-  const picked = input.accept !== null && sameNotes(input.accept, current);
-  const place = own && !unsure ? locate(current, lines(own.text), base !== null && sameNotes(current, base) ? own.at : null) : null;
-  const put = (head: string, tail: string, glue: string, there: SentNotes | null): NotesPlan => {
-    if (block) return { kind: "write", full: `${head}${block}${tail}`, sent: { text: input.block, at: head.length, glue, ids }, own: there };
-    // Taken out again: with the blank line that came with it, so the text is as it was before.
-    const before = glue && head.endsWith(glue) ? head.slice(0, -glue.length) : head;
-    return { kind: "write", full: before ? before + tail : tail.replace(/^(?:[ \t]*\r?\n)+/, ""), sent: null, own: there };
-  };
-  const append = (): NotesPlan => {
+  const block = lines(input.block), picked = input.accept !== null && sameNotes(input.accept, current);
+  const changed = (lost: boolean): NotesPlan => ({ kind: "changed", ravelry: current, wanted: input.block, lost });
+  const put = (head: string, tail: string, glue: string, own: SentNotes | null): NotesPlan => (block
+    ? { kind: "write", full: `${head}${block}${tail}`, sent: { text: input.block, at: head.length, glue, ids }, own } : { kind: "write", full: without(head, tail, glue), sent: null, own });
+  const replace = (own: SentNotes, at: number) => put(current.slice(0, at), current.slice(at + lines(own.text).length), own.glue, { ...own, at });
+
+  let landed = sending ? arrived(current, sending, input.sent) : false;
+  if (landed === null) {
+    // Nothing more by itself until he picks; then only what is sure.
+    const stored = sending!.stored ?? null, at = stored ? locate(current, lines(stored.text), null) : null, back = sameNotes(current, sending!.before);
+    if (!picked || (at === null && !back)) return changed(at === null && !back);
+    if (at !== null) return replace(stored!, at);
+    landed = false;
+  }
+  const own = landed ? sending!.sent : input.sent, base = landed ? sending!.full : sending ? sending.before : input.seen;
+  if (!own) {
+    if (!block) return { kind: "settled", sent: null };
     const gap = !current.trim() ? "" : /\n[ \t]*\r?\n$/.test(current) ? "" : current.endsWith("\n") ? "\n" : "\n\n";
-    return put(current.trim() ? current + lines(gap) : "", "", lines(gap), own);
-  };
-  if (!own && !unsure) return block ? append() : { kind: "settled", sent: null };
-  if (own && place !== null) {
+    return put(current.trim() ? current + lines(gap) : "", "", lines(gap), null);
+  }
+  const place = locate(current, lines(own.text), base !== null && sameNotes(current, base) ? own.at : null);
+  if (place !== null) {
     if (lines(own.text) === block) return { kind: "settled", sent: { ...own, at: place, ids } };
     // Words of a note whose piece is linked elsewhere now stand among them: taking those out is his to say.
-    if (!picked && own.ids.some((id) => !input.carried.includes(id))) return { kind: "changed", ravelry: current, wanted: input.block };
-    return put(current.slice(0, place), current.slice(place + lines(own.text).length), own.glue, { ...own, at: place });
+    return !picked && own.ids.some((id) => !input.carried.includes(id)) ? changed(false) : replace(own, place);
   }
   if (!block && !current.trim()) return { kind: "settled", sent: null };
-  if (picked) {
-    // He picked Baseline's: its words go back where they stood when the text around them is as it was; else at the end.
-    if (own && base !== null) {
-      const text = lines(flat(base)), at = locate(text, lines(own.text), own.at), now = current.trimEnd();
-      if (at !== null) {
-        const head = text.slice(0, at), tail = text.slice(at + lines(own.text).length);
-        if (now.length >= head.length + tail.length && now.startsWith(head) && now.endsWith(tail)) {
-          const left = now.slice(head.length, now.length - tail.length);
-          return put(head, tail, own.glue, left ? { ...own, text: left, at: head.length } : null);
-        }
-      }
-    }
-    return block ? append() : { kind: "settled", sent: null };
-  }
-  return { kind: "changed", ravelry: current, wanted: input.block };
+  // He took them out, and nothing else changed: "Send Baseline's" puts them back where they stood.
+  const text = base === null ? null : lines(base), at = text === null ? null : locate(text, lines(own.text), own.at);
+  const head = at === null ? "" : text!.slice(0, at), tail = at === null ? "" : text!.slice(at + lines(own.text).length);
+  const out = at !== null && sameNotes(current, without(head, tail, own.glue));
+  return picked && out ? (block ? put(head, tail, own.glue, null) : { kind: "settled", sent: null }) : changed(!out);
 }
-/** After a send: Baseline's words stand where they were put (Ravelry may trim the text's end). */
-export const notesLanded = (after: string, plan: { full: string; sent: SentNotes | null }): SentNotes | null | false => {
-  if (sameNotes(after, plan.full)) return plan.sent ? { ...plan.sent } : null;
-  if (!plan.sent) return false;
-  const text = after.includes("\r\n") ? plan.sent.text.replace(/\r?\n/g, "\r\n") : plan.sent.text;
-  const at = locate(after, text, null);
-  return at === null ? false : { ...plan.sent, at };
+/** After a write: where Baseline's words stand now (Ravelry may trim the text's end), or false. */
+export const notesLanded = (after: string, sending: SendingNotes, old: SentNotes | null): SentNotes | null | false => {
+  if (arrived(after, sending, old) !== true) return false;
+  if (!sending.sent) return null;
+  const at = locate(after, after.includes("\r\n") ? sending.sent.text.replace(/\r?\n/g, "\r\n") : sending.sent.text, sending.sent.at);
+  return { ...sending.sent, at: at ?? sending.sent.at };
 };
+/** What Ravelry made of Baseline's words, read right after a write it answered: what stands between the text before and after them, when both are as written and no line came in. */
+export function notesStored(after: string, sending: SendingNotes): SentNotes | null {
+  if (!sending.sent) return null;
+  const lf = (value: string) => value.replace(/\r\n/g, "\n"), head = lf(sending.full.slice(0, sending.sent.at)), words = lf(sending.sent.text), full = lf(sending.full), now = lf(after).trimEnd();
+  const tail = full.slice(head.length + words.length).trimEnd();
+  if (now.length <= head.length + tail.length || !now.startsWith(head) || !now.endsWith(tail)) return null;
+  const text = now.slice(head.length, now.length - tail.length);
+  return text.trim() && text.split("\n").length <= words.split("\n").length && placesOf(now, text).length === 1 ? { ...sending.sent, text, at: head.length } : null;
+}
 
 /** "20 sts × 28 rows = 4 in stockinette", "none". */
 export function gaugeWords(value: GaugeValue): string {
