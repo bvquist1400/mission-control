@@ -162,7 +162,8 @@ function fakeRavelry(extra = {}) {
 let planned = [];
 later.setLaterForTests((work) => planned.push(work), 0);
 service.setCheckRetryMsForTests(0);
-const settle = async () => { const work = planned; planned = []; for (const one of work) await one(); };
+// The container's clock can run a little ahead of this one: an edit must not look newer than now (the app allows 3 s).
+const settle = async () => { await new Promise((r) => setTimeout(r, 400)); const work = planned; planned = []; for (const one of work) await one(); };
 const call = async (handler, method, p, body, who = A) => {
   const r = new NextRequest(`http://localhost/api/craft/${p}/x`, { method, body: JSON.stringify(body), headers: { "content-type": "application/json" } });
   writeInternalAuthContext(r, { supabase: who.client, userId: who.id, user: { id: who.id }, authSource: "session" });
