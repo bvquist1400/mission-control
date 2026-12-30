@@ -2,9 +2,9 @@
 /**
  * Ravelry 1/4 on the craft screen (plan §1, mockup grocery-design-mockups/ravelry-craft): the quiet line under the
  * project name, the Pattern & yarn card (right column; a sheet on the phone, where the column is hidden under 600 px),
- * the Link sheet (pick from his list or paste a link → preview → Link and import) and the Send progress sheet. Nothing
- * reaches Ravelry without a tap: the line and the card read only Baseline's own tables; the list, the preview and the
- * send each call Ravelry once they are opened.
+ * the Link sheet (pick from his list or paste a link → preview → Link and import) and the Send progress sheet. The % and
+ * the status reach Ravelry only on a tap: the line and the card read only Baseline's own tables; the list, the preview
+ * and the send each call Ravelry once they are opened. Needles, gauge and notes go by themselves (CraftRavelryEdits).
  */
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
@@ -16,6 +16,7 @@ import { ravelryPercentText } from "@/lib/ravelry/send";
 import { linkForPart, type RavelryLinkView, type RavelryProjectChoice, type RavelryState } from "@/lib/ravelry/types";
 import { RAVELRY_WORDS, SEND_SMALL_PRINT, ravelryRetryable, type RavelryStatusChoice } from "@/lib/ravelry/words";
 import type { ImportPlan } from "@/lib/ravelry/import";
+import { RavelryEditsLine } from "@/components/craft/CraftRavelryEdits";
 import { toolWord } from "@/lib/craft/needles";
 import { patternNeedsText } from "@/lib/ravelry/yardage";
 
@@ -62,11 +63,13 @@ export function pauseSendOffer({ view, lastSend, offline, away, unanswered }: {
 }
 
 // ── The line under the project name ──────────────────────────────────────────
-export function RavelryLine({ state, view, lastSend, onLink, onSend, onCard }: {
+export function RavelryLine({ state, view, lastSend, onLink, onSend, onCard, onEdits }: {
   state: RavelryState | null | undefined; view: CraftView; lastSend: LastSend | null;
   onLink: () => void; onSend: () => void;
   /** Opens "Pattern & yarn"; left out when the line is already inside that sheet. */
   onCard?: () => void;
+  /** Ravelry 2b: opens "Edits to Ravelry" (why one didn't go, or what Baseline needs to know). */
+  onEdits?: () => void;
 }) {
   if (!state) return null;
   const link = linkForPart(state, view.active_part?.id ?? null);
@@ -85,6 +88,7 @@ export function RavelryLine({ state, view, lastSend, onLink, onSend, onCard }: {
       {link.part_id && <span>· {view.parts.find((part) => part.id === link.part_id)?.name ?? "one piece"}</span>}
       {state.available ? (!sentHere || sentHere.percent !== here) && here !== null && <button type="button" className="rv-go" onClick={onSend}>Send</button>
         : <span>· isn&apos;t set up</span>}
+      <RavelryEditsLine state={state} link={link} crochet={view.craft === "crochet"} onOpen={onEdits} />
       {onCard && <button type="button" className="rv-go rv-card-open" onClick={onCard}>Pattern &amp; yarn</button>}
     </p>
   );
@@ -160,9 +164,9 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
 }
 
 /** The sheet the Ravelry buttons open: the line that holds Send first, then the card. */
-export function RavelryCardSheet(props: Parameters<typeof RavelryCard>[0] & { onClose: () => void; lastSend: LastSend | null; onSend: () => void }) {
+export function RavelryCardSheet(props: Parameters<typeof RavelryCard>[0] & { onClose: () => void; lastSend: LastSend | null; onSend: () => void; onEdits?: () => void }) {
   return <Sheet title="Pattern & yarn" onClose={props.onClose}>
-    <RavelryLine state={props.state} view={props.view} lastSend={props.lastSend} onLink={props.onLink} onSend={props.onSend} />
+    <RavelryLine state={props.state} view={props.view} lastSend={props.lastSend} onLink={props.onLink} onSend={props.onSend} onEdits={props.onEdits} />
     {props.link && <RavelryCard {...props} />}
   </Sheet>;
 }

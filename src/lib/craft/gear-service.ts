@@ -20,6 +20,9 @@ import {
   GearInputError, editedYarn, gearChangeSummary, gearYarnView, parseGearChange, yarnColorText,
   type GearChange, type GearYarnRow,
 } from "@/lib/craft/gear";
+import { ravelryAvailableFor, ravelryEditsOn } from "@/lib/ravelry/config";
+import { ravelryPartsText } from "@/lib/ravelry/fields";
+import { buildRavelryState, ravelryLinkRows } from "@/lib/ravelry/state";
 
 type Client = SupabaseClient<Database>;
 const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
@@ -85,6 +88,22 @@ export async function readCraftGear(supabase: Client, userId: string, projectId:
   return readView(await readState(supabase, userId, projectId));
 }
 
+/**
+ * Ravelry 2b: does this project's needles line go to a linked Ravelry project by itself? The same question 088's trigger
+ * asks (craft_ravelry_target), answered from the links; a failed read only leaves the sentence out.
+ */
+async function goesToRavelry(supabase: Client, userId: string, projectId: string): Promise<boolean> {
+  if (!ravelryAvailableFor(userId) || !ravelryEditsOn()) return false;
+  try {
+    const links = buildRavelryState(true, await ravelryLinkRows(supabase, userId, projectId), []).links;
+    return links.some((link) => link.part_id === null) || links.length === 1;
+  } catch { return false; }
+}
+const withRavelry = async (summary: string, supabase: Client, userId: string, projectId: string, change: GearChange, before: string | null) => {
+  const words = change.kind === "needles" ? ravelryPartsText(before, change.needles) : "";
+  return words && await goesToRavelry(supabase, userId, projectId) ? `${summary}${words}` : summary;
+};
+
 function checkChange(change: GearChange, state: GearState): string {
   if (change.kind === "yarn_add" && change.part_id && !state.parts.some((p) => p.id === change.part_id)) throw new GearRefusal(400, "no_part", GEAR_WORDS.no_part);
   if ((change.kind === "yarn_edit" || change.kind === "yarn_remove") && !state.yarns.some((y) => y.id === change.yarn_id)) throw new GearRefusal(404, "no_yarn", GEAR_WORDS.no_yarn);
@@ -115,7 +134,7 @@ export async function previewCraftGear(supabase: Client, userId: string, project
   const body = parse(raw, ["change"]);
   const change = changeOf(body);
   const state = await readState(supabase, userId, projectId);
-  const summary = checkChange(change, state);
+  const summary = await withRavelry(checkChange(change, state), supabase, userId, projectId, change, state.gear);
   return { token: gearToken(state, change), summary, change, before: readView(state) };
 }
 
@@ -143,7 +162,7 @@ export async function commitCraftGear(supabase: Client, userId: string, projectI
     await supabase.from("craft_gear_commits").delete().eq("user_id", userId).eq("project_id", projectId).eq("id", (record as { id: number }).id);
     throw error;
   }
-  return { saved: true, summary, gear: await readCraftGear(supabase, userId, projectId), view: await loadCraftView(supabase, userId, projectId) };
+  return { saved: true, summary: await withRavelry(summary, supabase, userId, projectId, change, state.gear), gear: await readCraftGear(supabase, userId, projectId), view: await loadCraftView(supabase, userId, projectId) };
 }
 
 async function writeChange(supabase: Client, userId: string, projectId: string, change: GearChange, state: GearState) {

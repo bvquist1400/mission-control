@@ -25,6 +25,7 @@ export interface RavelryRouteContext {
 /** Tests swap the fetch Ravelry calls go through (never the network in tests). */
 let fetcher: typeof fetch | null = null;
 export function setRavelryFetchForTests(next: typeof fetch | null) { fetcher = next; }
+export const ravelryFetch = () => fetcher ?? fetch;
 
 export async function ravelryRoute(request: NextRequest, projectIdRaw: string, handler: (ctx: RavelryRouteContext) => Promise<{ body: unknown; status?: number }>) {
   const json = (body: unknown, status: number) => withCorsHeaders(NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } }), request);

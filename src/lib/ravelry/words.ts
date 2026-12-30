@@ -20,6 +20,23 @@ export const RAVELRY_WORDS: Record<RavelryFailure, string> = {
 /** A failure the person can simply try again (no queue, no auto retry: Retry sends the same thing once). */
 export const ravelryRetryable = (reason: string | null | undefined) => reason === "busy" || reason === "unconfirmed";
 
+/** Ravelry 2b: how long after an edit the screen itself asks for the send (the server's own turn comes first). */
+export const EDIT_WAIT_MS = 35_000;
+/** Ravelry 2b: why an edit is still here, by reason. */
+export const EDIT_REASONS: Record<string, string> = {
+  busy: "Ravelry didn't answer. Baseline tries again by itself.",
+  bad_reply: "Ravelry sent back something Baseline couldn't read. It tries again by itself.",
+  unconfirmed: "Sent, but Ravelry couldn't be read to check it. Baseline checks before it sends anything again.",
+  key: "Ravelry didn't accept the key. Check it in Vercel.",
+  gone: "That Ravelry project is gone. Link another.",
+  not_yours: "That's not one of your projects.",
+  bad_request: "Ravelry refused it, so nothing changed there.",
+  bad_value: "It is too long for Ravelry.",
+  not_applied: "Ravelry took it but shows no change.",
+  copy_failed: "Baseline couldn't save a copy of the Ravelry project first, so nothing was sent.",
+  send_first: "A progress send isn't checked yet. Open Send and tap Check again.",
+};
+
 /** Small print on the Send sheet (plan §1). */
 export const SEND_SMALL_PRINT = "Only the progress bar (and status if you pick one) changes. Your Ravelry notes, yarn and photos are not touched.";
 

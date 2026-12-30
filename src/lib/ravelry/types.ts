@@ -16,11 +16,28 @@ export interface RavelryYarnView {
   from_ravelry: boolean;
 }
 
+/** Ravelry 2b: one field Baseline sends by itself (needles, gauge or notes) of one linked Ravelry project. */
+export interface RavelryEditView {
+  ravelry_id: number; field: "needles" | "gauge" | "notes";
+  /** idle: nothing to send; ask: words Baseline couldn't read; changed: the field changed on Ravelry since the last send. */
+  state: "idle" | "waiting" | "failed" | "changed" | "ask";
+  /** Something of this field has gone to Ravelry (or was found there already) since the edits started. */
+  sent: boolean;
+  edited_at: string; next_try_at: string | null; reason: string | null;
+  ask: { id: string; words: string; ids: number[]; gauge: { gauge: number | null; row_gauge: number | null; gauge_divisor: number | null; gauge_pattern: string | null } | null } | null;
+  changed: { id: string; ravelry: string; baseline: string } | null;
+  /** Other fields that changed on Ravelry with a send, in words, and the saved copy's title. */
+  warning: { labels: string; note_title: string } | null;
+}
+export interface RavelryEdits { on: boolean; items: RavelryEditView[] }
+
 export interface RavelryState {
   /** The key is set and this signed-in user is its owner. False = "Ravelry isn't set up" and no buttons. */
   available: boolean;
   links: RavelryLinkView[];
   yarns: RavelryYarnView[];
+  /** Ravelry 2b: edits that go to Ravelry by themselves; null or absent before migration 088. */
+  edits?: RavelryEdits | null;
 }
 
 /** The link the screen uses: the one on the screen's part, else the whole-project link. */

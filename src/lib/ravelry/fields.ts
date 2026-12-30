@@ -1,0 +1,310 @@
+/**
+ * Ravelry 2b Release A: what an edit in Baseline means for Ravelry's fields (pure, browser-safe). Three fields:
+ *  - needles: the sizes in the needles line → needle_sizes (ids from Ravelry's own size list);
+ *  - gauge: the gauge in the same line, with the row gauge → gauge, row_gauge, gauge_divisor, gauge_pattern;
+ *  - notes: the craft notes, word for word → private_notes, inside whatever else that text holds.
+ * Nothing is guessed: words that don't read one way only come back "ask", and Brent fills them in. A field that changed
+ * on Ravelry since Baseline last put something there comes back "changed", and he picks which stays.
+ */
+type Json = Record<string, unknown>;
+
+export type EditField = "needles" | "gauge" | "notes";
+export const EDIT_FIELDS: readonly EditField[] = ["needles", "gauge", "notes"];
+export interface GaugeValue { gauge: number | null; row_gauge: number | null; gauge_divisor: number | null; gauge_pattern: string | null }
+export const GAUGE_KEYS = ["gauge", "row_gauge", "gauge_divisor", "gauge_pattern"] as const;
+export const NO_GAUGE: GaugeValue = { gauge: null, row_gauge: null, gauge_divisor: null, gauge_pattern: null };
+
+const num = (value: unknown) => {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  return Number.isFinite(n) ? n : null;
+};
+const str = (value: unknown) => (typeof value === "string" && value.trim() ? value.replace(/\s+/g, " ").trim() : null);
+
+// ── Ravelry's size list ──────────────────────────────────────────────────────
+export interface NeedleSize { id: number; us: string | null; mm: number | null; hook: string | null; text: string }
+/** "8 " → "8", "10½" and "10 1/2" → "10.5"; "0", "00" and "000" stay apart. */
+const usKey = (value: string) => { const text = halves(value).trim(); return /^0+$/.test(text) || !/^\d+(\.\d+)?$/.test(text) ? text : String(Number(text)); };
+function halves(text: string) {
+  return text.replace(/(\d)\s*½|(\d)\s+1\/2(?!\d)/g, (_, a, b) => `${a ?? b}.5`).replace(/(\d)\s*¼/g, "$1.25").replace(/(\d)\s*¾/g, "$1.75");
+}
+/** One of Ravelry's needle sizes, from the size list or from a project's own needle_sizes. */
+export function needleSize(entry: unknown, crochet = false): NeedleSize | null {
+  if (!entry || typeof entry !== "object") return null;
+  const e = entry as Json;
+  if (typeof e.id !== "number" || !Number.isInteger(e.id) || e.id <= 0) return null;
+  const us = str(e.us), mm = num(e.metric) ?? num(e.pretty_metric), hook = str(e.hook);
+  const first = crochet && hook ? hook : us ? `US ${us}` : null;
+  return { id: e.id, us, mm, hook, text: [first, mm !== null ? `${mm} mm` : null].filter(Boolean).join(" / ") || str(e.name) || `size ${e.id}` };
+}
+export const needleSizes = (list: unknown, crochet = false): NeedleSize[] =>
+  (Array.isArray(list) ? list : []).map((entry) => needleSize(entry, crochet)).filter((size): size is NeedleSize => size !== null);
+
+// ── Reading the needles line ─────────────────────────────────────────────────
+const N = String.raw`\d+(?:\.\d+)?`;
+const STS = String.raw`(?:sts?\b\.?|stitch(?:es)?\b)`, ROWS = String.raw`(?:rows?\b|rnds?\b\.?|rounds?\b)`;
+const UNIT = String.raw`(?:in\b\.?|inch(?:es)?\b|"|″|”|cm\b)`;
+const US = String.raw`\b[Uu]\.?[Ss]\.?\s*(?:[Ss]ize\s*)?#?\s*(${N})(?![\d.]*\s*[Mm][Mm])`, MM = String.raw`(?<![\d.,-])(${N})\s*[Mm][Mm]\b`;
+const GAUGE_WORDS = new RegExp(String.raw`(?<![A-Za-z])(?:${STS}|${ROWS})|\bgauge\b|\btension\b|=\s*${N}\s*${UNIT}`, "i");
+const GAUGE_START = new RegExp(String.raw`${N}\s*(?:${STS}|${ROWS})`, "i");
+const SIZE_WORDS = new RegExp(String.raw`${US}|${MM}|\b(?:needles?|hooks?|size)\b`, "i");
+const AND = String.raw`\s*(?:x|×|\*|,|/|&|\+|and|by)\s*`;
+const GAUGE = new RegExp(String.raw`^(?:(?<s1>${N})\s*${STS}(?:${AND}(?<r1>${N})\s*${ROWS})?|(?<r2>${N})\s*${ROWS}(?:${AND}(?<s2>${N})\s*${STS})?)`
+  + String.raw`\s*(?:(?:=|per\b|in\b|over\b|to\b|/|:)\s*)?(?:(?<n>${N})\s*(?<unit>${UNIT})|(?<one>(?:the\s+|an?\s+)?inch\b))?\s*(?<rest>.*)$`, "i");
+
+/** "about 20 sts": the number is there, but he isn't sure of it, so neither is Baseline. */
+const ABOUT = /^(?:about|approx\.?|approximately|around|roughly|maybe|ca\.?|~|≈|not)\s*/i, ABOUT_LAST = /(?:^|\s)(?:about|approx\.?|approximately|around|roughly|maybe|ca\.?|~|≈|not)$/i;
+
+export interface GearText { needles: string; gauge: string }
+/** The needles line in its two parts, as typed. "Pattern needs 420 yards" (the import's own words) belongs to neither. */
+export function splitGear(line: string | null | undefined): GearText {
+  const needles: string[] = [], gauge: string[] = [];
+  const tidy = (text: string) => text.replace(/\s+/g, " ").replace(/^[\s,]+|[\s,]+$/g, "");
+  for (const piece of (line ?? "").split(/[·•;\n|]/).map(tidy).filter(Boolean)) {
+    if (/^pattern needs\b/i.test(piece)) continue;
+    if (!GAUGE_WORDS.test(piece)) { needles.push(piece); continue; }
+    // "US 8, 20 sts = 4 in": the sizes before the gauge, and sizes named after a comma, belong to the needles.
+    const start = GAUGE_START.exec(piece)?.index ?? 0;
+    const before = tidy(piece.slice(0, start)), unsure = ABOUT_LAST.exec(before)?.[0] ?? "";
+    const lead = tidy(before.slice(0, before.length - unsure.length).replace(/(?:^|[\s,])(?:my\s+)?(?:gauge|tension)\s*[:=]?$/i, ""));
+    let rest = tidy(`${unsure} ${piece.slice(start)}`);
+    if (/[-–\d./]$/.test(piece.slice(0, start))) { gauge.push(piece); continue; }
+    if (lead) { if (GAUGE_WORDS.test(lead)) rest = piece; else needles.push(lead); }
+    const after = new RegExp(String.raw`,\s*(?=${US}|${MM})`, "i").exec(rest);
+    if (after) { needles.push(tidy(rest.slice(after.index))); rest = tidy(rest.slice(0, after.index)); }
+    // Sizes named inside the gauge ("20 sts = 4 in on US 8"): said to both, so neither reads the line as having none.
+    if (SIZE_WORDS.test(rest)) needles.push(rest);
+    gauge.push(rest);
+  }
+  return { needles: needles.join(" · "), gauge: gauge.join(" · ") };
+}
+
+/** Words beside a size that change nothing about it. Anything else beside one is asked about, never guessed. */
+const PLAIN = new Set(("needle needles hook hooks dpn dpns circular circulars circ circs straight straights double pointed point points single interchangeable tip tips cable cord fixed set of long short "
+  + "and with for the a on my main body cuff cuffs rib ribbing ribbed hem hems neck neckband collar sleeve sleeves brim crown leg legs foot heel toe toes thumb hand edge edging border bind off cast smaller larger magic loop "
+  + "bamboo wood wooden metal steel stainless aluminum aluminium plastic brass birch rosewood ebony carbon lace red "
+  + "addi chiaogoo knitpicks knitter's pride lykke clover boye hiyahiya takumi susan bates karbonz knitpro prym tulip etimo furls").split(" "));
+
+export type Read<V> = { sure: true; value: V } | { sure: false; partial: V };
+/** The sizes a needles text names, as ids from Ravelry's list, or "not sure" with the ones that did read. */
+export function readNeedles(text: string, sizes: readonly NeedleSize[], crochet = false): Read<number[]> {
+  const clean = halves(text);
+  const pattern = new RegExp(`(?:${US})|(?:${MM})${crochet ? String.raw`|(?<![\w-])([A-Z])(?:[-/](${N})(?![\d.]*\s*mm))?(?![\w'’])` : ""}`, "g");
+  interface Token { us?: string; mm?: number; hook?: string; start: number; end: number }
+  const tokens: Token[] = [...clean.matchAll(pattern)].map((m) => ({ start: m.index, end: m.index + m[0].length,
+    ...(m[1] ? { us: usKey(m[1]) } : m[2] ? { mm: Number(m[2]) } : { hook: m[3], ...(m[4] ? { us: usKey(m[4]) } : {}) }) }));
+  // "US 8 / 5 mm", "H-8 (5 mm)": the same size said twice; both must be one entry of the list.
+  const groups: Token[] = [];
+  for (const token of tokens) {
+    const last = groups.at(-1);
+    const joined = last && /^\s*[/(=]?\s*$/.test(clean.slice(last.end, token.start)) && (["us", "mm", "hook"] as const).every((k) => last[k] === undefined || token[k] === undefined);
+    if (joined) Object.assign(last, { ...token, start: last.start }); else groups.push({ ...token });
+  }
+  let sure = true;
+  const ids = new Set<number>();
+  for (const group of groups) {
+    const hits = sizes.filter((size) => (group.us === undefined || (size.us !== null && usKey(size.us) === group.us))
+      && (group.mm === undefined || (size.mm !== null && Math.abs(size.mm - group.mm) < 0.001))
+      && (group.hook === undefined || (size.hook ?? "").toUpperCase().split(/[^A-Z]+/).includes(group.hook)));
+    if (hits.length === 1) ids.add(hits[0].id); else sure = false;
+  }
+  const rest = groups.reduceRight((left, group) => `${left.slice(0, group.start)} ${left.slice(group.end)}`, clean)
+    .replace(new RegExp(String.raw`${N}\s*-?\s*${UNIT}`, "gi"), " ").replace(/\bset of \d+\b|\b\d+\s*(?=dpns?\b|circulars?\b|needles?\b)/gi, " ");
+  if (/[^\sA-Za-z'’.,/()+&·"-]/.test(rest) || (rest.match(/[A-Za-z'’]+/g) ?? []).some((word) => !PLAIN.has(word.toLowerCase().replace(/’/g, "'")))) sure = false;
+  if (!groups.length && text.trim()) sure = false;
+  const value = [...ids].sort((a, b) => a - b);
+  return sure ? { sure, value } : { sure, partial: value };
+}
+
+const INCHES: Record<string, number> = { "1": 1, "2": 2, "4": 4 }, CM: Record<string, number> = { "2.5": 1, "5": 2, "10": 4 };
+/** "20 sts × 28 rows = 4 in stockinette" → Ravelry's four gauge fields. Without its inches a gauge isn't sure. */
+export function readGauge(text: string): Read<GaugeValue> {
+  const words = halves(text).replace(/^(?:my\s+)?(?:gauge|tension)\s*[:=]?\s*/i, "").trim(), clean = words.replace(ABOUT, "");
+  if (!clean) return text.trim() ? { sure: false, partial: NO_GAUGE } : { sure: true, value: NO_GAUGE };
+  const m = GAUGE.exec(clean)?.groups;
+  if (!m) return { sure: false, partial: NO_GAUGE };
+  const stitches = m.s1 ?? m.s2, rows = m.r1 ?? m.r2;
+  const divisor = m.one ? 1 : m.n ? (/cm/i.test(m.unit) ? CM : INCHES)[String(Number(m.n))] ?? null : null;
+  const rest = m.rest.replace(/^(?:in|of|over|on)\s+/i, "").replace(/^[\s,.:-]+/, "").trim();
+  const value: GaugeValue = { gauge: stitches ? Number(stitches) : null, row_gauge: rows ? Number(rows) : null, gauge_divisor: divisor, gauge_pattern: rest || null };
+  const odd = clean !== words || divisor === null || value.gauge === 0 || value.row_gauge === 0 || rest.length > 100 || rest.includes("·") || SIZE_WORDS.test(rest) || GAUGE_START.test(rest);
+  return odd ? { sure: false, partial: { ...value, gauge_pattern: null } } : { sure: true, value };
+}
+
+// ── Ravelry's side ───────────────────────────────────────────────────────────
+const has = (project: Json, key: string) => Object.prototype.hasOwnProperty.call(project, key);
+/** The field as Ravelry shows it, or null when the read doesn't carry it (then nothing is written: missing is not empty). */
+export function ravelryNeedles(project: Json): number[] | null {
+  if (!has(project, "needle_sizes")) return null;
+  if (project.needle_sizes === null) return [];
+  if (!Array.isArray(project.needle_sizes)) return null;
+  const ids = project.needle_sizes.map((entry) => (typeof entry === "number" ? entry : needleSize(entry)?.id ?? null));
+  return ids.some((id) => id === null) ? null : [...new Set(ids as number[])].sort((a, b) => a - b);
+}
+export function ravelryGauge(project: Json): GaugeValue | null {
+  if (!GAUGE_KEYS.every((key) => has(project, key))) return null;
+  return { gauge: num(project.gauge), row_gauge: num(project.row_gauge), gauge_divisor: num(project.gauge_divisor), gauge_pattern: str(project.gauge_pattern) };
+}
+export function ravelryNotes(project: Json): string | null {
+  if (!has(project, "private_notes")) return null;
+  return project.private_notes === null ? "" : typeof project.private_notes === "string" ? project.private_notes : null;
+}
+
+export const sameIds = (a: readonly number[], b: readonly number[]) => a.length === b.length && [...a].sort((x, y) => x - y).join() === [...b].sort((x, y) => x - y).join();
+const sameKey = (a: number | string | null, b: number | string | null) => (typeof a === "number" && typeof b === "number" ? Math.abs(a - b) <= 0.005 : a === b);
+export const sameGauge = (a: GaugeValue, b: GaugeValue) => GAUGE_KEYS.every((key) => sameKey(a[key], b[key]));
+const flat = (text: string) => text.replace(/\r\n/g, "\n").trimEnd();
+export const sameNotes = (a: string, b: string) => flat(a) === flat(b);
+
+// ── What to do with an edited field ──────────────────────────────────────────
+/** `unedited`: the edit was elsewhere in the line, or was taken back before it went. `settled`: Ravelry already has it. */
+export type Plan<V> = { kind: "unedited" } | { kind: "settled"; wanted: V } | { kind: "ask"; partial: V } | { kind: "changed"; ravelry: V; wanted: V }
+  | { kind: "write"; wanted: V; body: FieldUpdate };
+/** Exactly the fields Release A writes. */
+export interface FieldUpdate { needle_sizes?: number[]; gauge?: number | null; row_gauge?: number | null; gauge_divisor?: number | null; gauge_pattern?: string | null; private_notes?: string }
+
+export interface GearFacts { gear: string | null; row_gauge: number | null }
+/** `seen`: the field as Ravelry showed it after Baseline's last send; `sending`: a send not checked yet; `accept`: what Ravelry showed when Brent picked Baseline's. */
+interface Known<V> { seen: V | null; sending: V | null; accept: V | null }
+
+export function planNeedles(input: Known<number[]> & { now: GearFacts; was: GearFacts | null; current: number[]; answer: { for: string; value: number[] } | null;
+  sizes: readonly NeedleSize[]; crochet: boolean }): Plan<number[]> {
+  const { current, seen, sending, accept, answer } = input;
+  const text = splitGear(input.now.gear).needles, before = input.was ? splitGear(input.was.gear).needles : null;
+  if (text === before && !sending && !accept) return { kind: "unedited" };
+  const read = (words: string): Read<number[]> => (answer?.for === words ? { sure: true, value: answer.value } : readNeedles(words, input.sizes, input.crochet));
+  const now = read(text);
+  if (!now.sure) return { kind: "ask", partial: now.partial };
+  // No size in a line whose other words don't read either: that is not "no needles", so nothing is cleared.
+  if (!now.value.length && answer?.for !== text && !readGauge(splitGear(input.now.gear).gauge).sure) return { kind: "ask", partial: [] };
+  const wanted = now.value;
+  if (sameIds(current, wanted)) return { kind: "settled", wanted };
+  const old = before === null ? null : read(before);
+  const known = [accept, sending, seen ?? (old?.sure ? old.value : null)].filter((ids): ids is number[] => ids !== null);
+  if (known.some((ids) => sameIds(ids, current)) || (!seen && !current.length)) return { kind: "write", wanted, body: { needle_sizes: wanted } };
+  return { kind: "changed", ravelry: current, wanted };
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+/** The line's gauge with the row gauge worked in: rows per inch × the gauge's inches. When both name rows and differ, the one just edited counts. */
+function gaugeOf(now: GearFacts, was: GearFacts | null, current: GaugeValue, answer: { for: string; value: GaugeValue } | null, last: GaugeValue | null): Read<GaugeValue> {
+  const text = splitGear(now.gear).gauge;
+  const line = answer?.for === gaugeKey(now) ? { sure: true as const, value: answer.value } : readGauge(text);
+  if (!line.sure || answer?.for === gaugeKey(now)) return line;
+  const value = { ...line.value };
+  if (now.row_gauge === null) return line;
+  const lone = value.gauge === null && value.row_gauge === null;
+  // Only a row gauge: it joins the inches Ravelry already has. Stitches there without inches can't be joined.
+  if (lone && current.gauge !== null && current.gauge_divisor === null) return { sure: false, partial: { ...value, row_gauge: now.row_gauge, gauge_divisor: 1 } };
+  const divisor = value.gauge_divisor ?? current.gauge_divisor ?? 1;
+  const rows = round2(now.row_gauge * divisor);
+  if (value.row_gauge !== null && Math.abs(value.row_gauge - rows) > 0.05) {
+    const before = was ? readGauge(splitGear(was.gear).gauge) : null;
+    const lineMoved = !before?.sure || !sameKey(before.value.row_gauge, value.row_gauge), rowsMoved = !was || was.row_gauge !== now.row_gauge;
+    if (lineMoved === rowsMoved) return { sure: false, partial: { ...value, row_gauge: null } };
+    if (rowsMoved) value.row_gauge = rows;
+    return { sure: true, value };
+  }
+  // Inches Ravelry had by itself stay its own: used for the sum, not claimed as Baseline's (so never cleared later).
+  const theirs = lone && current.gauge_divisor !== null && (last?.gauge_divisor ?? null) === null;
+  return { sure: true, value: { ...value, row_gauge: value.row_gauge ?? rows, gauge_divisor: theirs ? null : divisor } };
+}
+/** What a gauge answer belongs to: the gauge words and the row gauge as they were when he was asked. */
+export const gaugeKey = (facts: GearFacts) => `${splitGear(facts.gear).gauge}|${facts.row_gauge ?? ""}`;
+
+export function planGauge(input: Known<GaugeValue> & { sizes: readonly NeedleSize[]; crochet: boolean; now: GearFacts; was: GearFacts | null; current: GaugeValue; answer: { for: string; value: GaugeValue } | null; last: GaugeValue | null }): Plan<GaugeValue> {
+  const { now, was, current, seen, sending, accept, answer, last } = input;
+  if (was && gaugeKey(now) === gaugeKey(was) && !sending && !accept) return { kind: "unedited" };
+  const read = gaugeOf(now, was, current, answer, last);
+  if (!read.sure) return { kind: "ask", partial: read.partial };
+  const wanted = read.value;
+  // A gauge gone from a line whose other words don't read either may still be in it: asked, not cleared.
+  if (wanted.gauge === null && wanted.row_gauge === null && answer?.for !== gaugeKey(now) && (!was || splitGear(was.gear).gauge) && !readNeedles(splitGear(now.gear).needles, input.sizes, input.crochet).sure) return { kind: "ask", partial: NO_GAUGE };
+  const before = last ?? (was ? (() => { const old = gaugeOf(was, null, current, answer, null); return old.sure ? old.value : null; })() : null);
+  const body: FieldUpdate = {};
+  let changed = false;
+  for (const key of GAUGE_KEYS) {
+    // A part the line never had (and has not now) is Ravelry's own: left alone.
+    if (wanted[key] === null && (before === null || before[key] === null)) continue;
+    if (sameKey(current[key], wanted[key])) continue;
+    const known = [accept?.[key], sending?.[key], seen ? seen[key] : before?.[key]].filter((value) => value !== undefined) as (number | string | null)[];
+    if (!known.some((value) => sameKey(value, current[key])) && (seen || current[key] !== null)) changed = true;
+    Object.assign(body, { [key]: wanted[key] });
+  }
+  if (!Object.keys(body).length) return { kind: "settled", wanted };
+  return changed ? { kind: "changed", ravelry: current, wanted } : { kind: "write", wanted, body };
+}
+
+/** What Baseline put in the private notes: its own words, where they start in the whole text, and the blank line it added before them. */
+export interface SentNotes { text: string; at: number; glue: string }
+/** The notes Baseline carries, word for word, oldest first, a blank line between two. */
+export const notesText = (notes: readonly { id: string; text: string; created_at: string }[]) =>
+  [...notes].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id)).map((note) => note.text).join("\n\n");
+
+/** Where `own` stands in `text`, as whole lines: at `at` when that still holds, else its only place; null when gone, altered or not unique. */
+function locate(text: string, own: string, at: number | null): number | null {
+  const whole = (from: number) => text.startsWith(own, from) && (from === 0 || text[from - 1] === "\n") && (from + own.length === text.length || /^[ \t]*(?:\r?\n|$)/.test(text.slice(from + own.length)));
+  if (at !== null && whole(at)) return at;
+  const places: number[] = [];
+  for (let from = text.indexOf(own); from >= 0; from = text.indexOf(own, from + 1)) if (whole(from)) places.push(from);
+  return places.length === 1 ? places[0] : null;
+}
+export type NotesPlan = { kind: "settled"; sent: SentNotes | null } | { kind: "changed"; ravelry: string; wanted: string } | { kind: "write"; full: string; sent: SentNotes | null };
+
+export function planNotes(input: { block: string; current: string; sent: SentNotes | null; seen: string | null; sending: { full: string; sent: SentNotes | null } | null; accept: string | null }): NotesPlan {
+  const { current, seen, sending } = input;
+  const crlf = current.includes("\r\n"), lines = (text: string) => (crlf ? text.replace(/\r?\n/g, "\r\n") : text);
+  const block = lines(input.block);
+  // A send that was never checked and did land: its words are the ones to look for.
+  const landed = sending !== null && sameNotes(current, sending.full);
+  const own = landed ? sending.sent : input.sent;
+  const place = own ? locate(current, lines(own.text), landed || (seen !== null && sameNotes(current, seen)) ? own.at : null) : null;
+  const put = (head: string, tail: string, glue: string): NotesPlan => {
+    if (block) return { kind: "write", full: `${head}${block}${tail}`, sent: { text: input.block, at: head.length, glue } };
+    // Taken out again: with the blank line that came with it, so the text is as it was before.
+    const before = glue && head.endsWith(glue) ? head.slice(0, -glue.length) : head;
+    return { kind: "write", full: before ? before + tail : tail.replace(/^(?:[ \t]*\r?\n)+/, ""), sent: null };
+  };
+  const append = (): NotesPlan => {
+    const gap = !current.trim() ? "" : /\n[ \t]*\r?\n$/.test(current) ? "" : current.endsWith("\n") ? "\n" : "\n\n";
+    return put(current.trim() ? current + lines(gap) : "", "", lines(gap));
+  };
+  if (!own) return block ? append() : { kind: "settled", sent: null };
+  if (place !== null) {
+    if (lines(own.text) === block) return { kind: "settled", sent: { ...own, at: place } };
+    return put(current.slice(0, place), current.slice(place + lines(own.text).length), own.glue);
+  }
+  if (!block && !current.trim()) return { kind: "settled", sent: null };
+  if (input.accept !== null && sameNotes(input.accept, current)) {
+    // He picked Baseline's: its words go back where they stood when the text around them is as it was; else at the end.
+    if (seen !== null) {
+      const text = lines(flat(seen)), at = locate(text, lines(own.text), own.at), now = current.trimEnd();
+      if (at !== null) {
+        const head = text.slice(0, at), tail = text.slice(at + lines(own.text).length);
+        if (now.length >= head.length + tail.length && now.startsWith(head) && now.endsWith(tail)) return put(head, tail, own.glue);
+      }
+    }
+    return block ? append() : { kind: "settled", sent: null };
+  }
+  return { kind: "changed", ravelry: current, wanted: input.block };
+}
+/** After a send: Baseline's words stand where they were put (Ravelry may trim the text's end). */
+export const notesLanded = (after: string, plan: { full: string; sent: SentNotes | null }): SentNotes | null | false => {
+  if (sameNotes(after, plan.full)) return plan.sent ? { ...plan.sent } : null;
+  if (!plan.sent) return false;
+  const text = after.includes("\r\n") ? plan.sent.text.replace(/\r?\n/g, "\r\n") : plan.sent.text;
+  const at = locate(after, text, null);
+  return at === null ? false : { ...plan.sent, at };
+};
+
+/** "20 sts × 28 rows = 4 in stockinette", "none". */
+export function gaugeWords(value: GaugeValue): string {
+  const counts = [value.gauge !== null ? `${value.gauge} sts` : null, value.row_gauge !== null ? `${value.row_gauge} rows` : null].filter(Boolean).join(" × ");
+  return [counts || null, value.gauge_divisor !== null && counts ? `= ${value.gauge_divisor} in` : null, value.gauge_pattern].filter(Boolean).join(" ") || "none";
+}
+
+/** What a needles line edit takes to Ravelry, for the previews: " The needles and gauge also go to your Ravelry project." or "". */
+export function ravelryPartsText(before: string | null, after: string | null): string {
+  const was = splitGear(before), now = splitGear(after);
+  const parts = [was.needles !== now.needles ? "needles" : null, was.gauge !== now.gauge ? "gauge" : null].filter(Boolean);
+  return parts.length ? ` The ${parts.join(" and ")} also ${parts[0] === "gauge" ? "goes" : "go"} to your Ravelry project, by ${parts[0] === "gauge" ? "itself" : "themselves"}.` : "";
+}

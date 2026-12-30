@@ -6,7 +6,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase.generated";
 import { pagedSelect } from "@/lib/supabase/batch";
-import { ravelryAvailableFor } from "@/lib/ravelry/config";
+import { ravelryAvailableFor, ravelryEditsOn } from "@/lib/ravelry/config";
+import { editRows, editsView } from "@/lib/ravelry/edits-view";
 import { storedRavelryLink } from "@/lib/ravelry/import";
 import type { RavelryLinkView, RavelryState, RavelryYarnView } from "@/lib/ravelry/types";
 import { RAVELRY_YARN_ROLE, patternTitleParts } from "@/lib/ravelry/words";
@@ -52,7 +53,7 @@ export function buildRavelryState(available: boolean, links: LinkRow[], yarns: Y
 }
 
 export async function loadRavelryState(supabase: Client, userId: string, projectId: string, env: Record<string, string | undefined> = process.env): Promise<RavelryState> {
-  const [links, yarns] = await Promise.all([ravelryLinkRows(supabase, userId, projectId), yarnRows(supabase, userId, projectId)]);
-  return buildRavelryState(ravelryAvailableFor(userId, env), links, yarns);
+  const [links, yarns, edits] = await Promise.all([ravelryLinkRows(supabase, userId, projectId), yarnRows(supabase, userId, projectId), editRows(supabase, userId, projectId)]);
+  return { ...buildRavelryState(ravelryAvailableFor(userId, env), links, yarns), edits: editsView(edits, ravelryEditsOn(env)) };
 }
 

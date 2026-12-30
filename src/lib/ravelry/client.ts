@@ -14,11 +14,16 @@
  *   GET  /people/{username}/needles/list.json        his needle library
  *   GET  /people/{username}/queue/list.json          his queue
  *   GET  /people/{username}/favorites/list.json      his favourites
+ * Ravelry 2b Release A adds one read and lets the project update carry six more fields, nothing else:
+ *   GET  /needles/sizes.json                         Ravelry's needle and hook sizes
+ *   POST /projects/{username}/{numeric id}.json      update: ONLY { needle_sizes?, gauge?, row_gauge?, gauge_divisor?,
+ *                                                    gauge_pattern?, private_notes? } (fieldUpdateBody)
  * Failures map to plain kinds (401/403 key, 404 gone, 429/5xx/timeout busy, other 4xx bad_request); no message,
  * log line or error ever carries the key, the Authorization header or a response body.
  */
 import type { RavelryConfig } from "@/lib/ravelry/config";
 import type { RavelryFailure } from "@/lib/ravelry/words";
+import { GAUGE_KEYS, type FieldUpdate } from "@/lib/ravelry/fields";
 
 export const RAVELRY_TIMEOUT_MS = 10_000;
 const USER_AGENT = "Baseline-personal/1.0";
@@ -57,6 +62,36 @@ export function progressUpdateBody(input: { progress: number; project_status_id?
   return body;
 }
 
+/**
+ * Ravelry 2b: the second update body, an allow-list of the needles, the gauge and the private notes. Only the fields
+ * given are sent, each checked; anything else the caller passed is dropped, and an empty update is refused.
+ */
+export const FIELD_UPDATE_KEYS = ["needle_sizes", ...GAUGE_KEYS, "private_notes"] as const;
+export const PRIVATE_NOTES_MAX = 100_000;
+export function fieldUpdateBody(input: FieldUpdate): FieldUpdate {
+  const body: FieldUpdate = {};
+  if (input.needle_sizes !== undefined) {
+    if (!Array.isArray(input.needle_sizes) || input.needle_sizes.length > 40 || !input.needle_sizes.every((id) => Number.isInteger(id) && id > 0)) throw new RangeError("needle_sizes must be a list of size ids");
+    body.needle_sizes = [...input.needle_sizes];
+  }
+  for (const key of ["gauge", "row_gauge", "gauge_divisor"] as const) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (value !== null && (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 10_000)) throw new RangeError(`${key} must be a number over 0, or null`);
+    body[key] = value;
+  }
+  if (input.gauge_pattern !== undefined) {
+    if (input.gauge_pattern !== null && (typeof input.gauge_pattern !== "string" || input.gauge_pattern.length > 200)) throw new RangeError("gauge_pattern must be text, or null");
+    body.gauge_pattern = input.gauge_pattern;
+  }
+  if (input.private_notes !== undefined) {
+    if (typeof input.private_notes !== "string" || input.private_notes.length > PRIVATE_NOTES_MAX) throw new RangeError("private_notes must be text");
+    body.private_notes = input.private_notes;
+  }
+  if (!Object.keys(body).length) throw new RangeError("nothing to update");
+  return body;
+}
+
 const SEGMENT = /^[A-Za-z0-9_-]{1,120}$/;
 const NUMERIC = /^[1-9][0-9]{0,15}$/;
 
@@ -68,6 +103,7 @@ export function isAllowedRavelryRequest(method: string, path: string, username: 
     if (parts.length === 3 && parts[0] === "projects" && parts[1] === u && parts[2] === "list.json") return true;
     if (parts.length === 3 && parts[0] === "projects" && parts[1] === u && parts[2].endsWith(".json") && SEGMENT.test(parts[2].slice(0, -5)) && parts[2] !== "list.json") return true;
     if (parts.length === 2 && parts[0] === "patterns" && parts[1].endsWith(".json") && NUMERIC.test(parts[1].slice(0, -5))) return true;
+    if (parts.length === 2 && parts[0] === "needles" && parts[1] === "sizes.json") return true;
     // Ravelry 2a reads (GET only).
     if (parts.length === 2 && parts[0] === "patterns" && parts[1] === "search.json") return true;
     if (parts.length === 4 && parts[0] === "people" && parts[1] === u && ["stash", "needles", "queue", "favorites"].includes(parts[2]) && parts[3] === "list.json") return true;
@@ -87,7 +123,11 @@ export interface RavelryClient {
   getProject(idOrPermalink: string | number, expectedId?: number | null): Promise<RavelryJson>;
   getPattern(id: number): Promise<RavelryJson>;
   projectStatuses(): Promise<{ id: number; name: string }[]>;
-  /** The one write. The body is rebuilt here from the allow-list, whatever the caller passed. */
+  /** Ravelry's own size list ("knitting", "crochet" or both). */
+  needleSizes(craft: "knitting" | "crochet" | null): Promise<unknown[]>;
+  /** Ravelry 2b: needles, gauge and private notes. The body is rebuilt here from its own allow-list. */
+  updateFields(projectId: number, update: FieldUpdate): Promise<void>;
+  /** The progress write. The body is rebuilt here from the allow-list, whatever the caller passed. */
   updateProgress(projectId: number, update: { progress: number; project_status_id?: number | null }): Promise<RavelryJson>;
   /** Ravelry 2a reads (GET only): the whole JSON answer; the read service picks the fields it shows. */
   searchPatterns(query: URLSearchParams): Promise<RavelryJson>;
@@ -186,6 +226,15 @@ export function createRavelryClient(config: RavelryConfig, fetcher: typeof fetch
     async listNeedles() { return request("GET", `/people/${user}/needles/list.json`); },
     async listQueue(query) { return request("GET", `/people/${user}/queue/list.json${queryText(query)}`); },
     async listFavorites(query) { return request("GET", `/people/${user}/favorites/list.json${queryText(query)}`); },
+    async needleSizes(craft) {
+      const json = await request("GET", `/needles/sizes.json${craft ? `?craft=${craft}` : ""}`);
+      if (!Array.isArray(json.needle_sizes) || !json.needle_sizes.length) throw new RavelryError("bad_reply", 200);
+      return json.needle_sizes;
+    },
+    async updateFields(projectId, update) {
+      if (!Number.isInteger(projectId) || projectId <= 0) throw new RavelryError("bad_request", null);
+      await request("POST", `/projects/${user}/${projectId}.json`, new URLSearchParams({ data: JSON.stringify(fieldUpdateBody(update)) }));
+    },
     async projectStatuses() {
       const json = await request("POST", "/projects/project_statuses.json", new URLSearchParams());
       const list = Array.isArray(json.project_statuses) ? json.project_statuses : [];

@@ -4,6 +4,7 @@ import { isPostgrestNotFound } from "@/lib/supabase/errors";
 import { withCorsHeaders } from "@/lib/cors";
 import { CraftNotFoundError, loadCraftView } from "@/lib/craft/loader";
 import { CraftSetupRefusal, createCraftSetup, loadCraftResetPreview, loadCraftSetupPreview, removeCraftProject, resetCraftProject } from "@/lib/craft/setup-service";
+import { sendEditsLater } from "@/lib/ravelry/edits-later";
 import { GearRefusal, commitCraftGear, previewCraftGear, readCraftGear } from "@/lib/craft/gear-service";
 import {
   CraftWriteError, deleteNote, readBreak, writeAddBack, writeBreak, writeCheck, writeConvert, writeFrog, writeMatch, writeNote, writePart, writeQuietTimer, writeRaiseUndo, writeReach, writeReached, writeRelabel,
@@ -82,6 +83,8 @@ export async function craftWriteRoute(request: NextRequest, kind: CraftWriteKind
     try { body = await request.json(); } catch { return json({ error: "Body must be JSON" }, 400); }
     const { supabase, userId } = auth.context;
     const reply = await WRITERS[kind](supabase, userId, projectId.toLowerCase(), body);
+    // Ravelry 2b: saved. On a linked project these go to Ravelry by themselves, after the reply and a quiet moment.
+    if (kind === "note" || kind === "note_delete" || kind === "row_gauge") sendEditsLater(auth.context, projectId.toLowerCase());
     const created = ((kind === "sittings" || kind === "frog") && !(reply as { duplicate?: boolean }).duplicate) || kind === "note";
     return json(reply, created ? 201 : 200);
   } catch (error) {
@@ -126,7 +129,10 @@ export async function craftGearRoute(request: NextRequest, action: "read" | "pre
     if (action === "read") return json(await readCraftGear(supabase, userId, id), 200);
     let body: unknown;
     try { body = await request.json(); } catch { return json({ error: "Body must be JSON", reason: "bad_body" }, 400); }
-    return json(action === "preview" ? await previewCraftGear(supabase, userId, id, body) : await commitCraftGear(supabase, userId, id, body), 200);
+    if (action === "preview") return json(await previewCraftGear(supabase, userId, id, body), 200);
+    const saved = await commitCraftGear(supabase, userId, id, body);
+    if ((body as { change: { kind?: unknown } }).change.kind === "needles") sendEditsLater(auth.context, id);
+    return json(saved, 200);
   } catch (error) {
     if (error instanceof GearRefusal) return json({ error: error.message, reason: error.reason }, error.status);
     if (isPostgrestNotFound(error as { code: string } | null)) return json({ error: "Craft project not found" }, 404);
