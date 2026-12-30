@@ -1,13 +1,13 @@
 # Pace tracking and work sessions
 
-> Detail behind `CLAUDE.md`. The text under "Rules in short" is a summary; everything below it was moved word for word from `CLAUDE.md` at 47f04c1 and wins when the two differ. "S1", "FR2" and the like are build slices and fix rounds; "above" and "below" may now point at another file here.
+> Detail behind `CLAUDE.md`. The text under "Rules in short" is a summary; everything below it was moved word for word from `CLAUDE.md` at 47f04c1 and wins when the two differ. "S1", "FR2" and the like are build slices and fix rounds; "above" and "below" may now point at another file here. Lines marked "Added 12/30" are newer: they correct or add to it.
 >
 > Read this when: you touch work sessions, forecasts, or anything that locks tasks and sittings together.
 
 ## Rules in short
 
 - Write sessions only through `work_session_create` / `_update` / `_delete` (one RPC each), never with separate PostgREST calls.
-- Lock order: the task rows `FOR NO KEY UPDATE`, all first, in id order. Keep it in any new writer.
+- Lock order: a call that changes an existing sitting locks that sitting first (`FOR UPDATE`), then all the task rows `FOR NO KEY UPDATE` in id order. A new sitting starts with the task rows. Keep it in any new writer.
 - The forecast is computed (`computeForecast()`), never stored, and dates come from the exact numbers, not the rounded ones.
 - A sitting never starts in the future; an end at or before the start is the next day. The rules for a finish date were tightened later: see `craft-estimates.md` (E1).
 
@@ -15,6 +15,9 @@
 
 - Session writes are one RPC each (059): `work_session_create` (session + links + row ticks), `work_session_update` (fields + replacement links), `work_session_delete`. A failure anywhere leaves the previous state; each re-checks that linked rows are in the project. Never write `work_sessions` / `work_session_items` with separate PostgREST calls.
 - Task locks: every session/link write locks the task row(s) it touches `FOR NO KEY UPDATE` (the lock a task UPDATE takes) before reading the task's project; the session RPCs take them all first, in id order (`work_sessions_lock_tasks`), and the move guard runs under the move's own row lock. So a move and a concurrent session/link never both commit, and pace writes can't deadlock each other. Keep this order if you add a writer.
+
+- Added 12/30, corrects the line above: "all first" holds for `work_session_create`. `work_session_update` (059, 074) locks the sitting `FOR UPDATE` before the task rows, `work_session_delete` deletes the sitting before its trigger locks the task, and `craft_frog` (084) and `craft_add_sitting_rows` (076) lock their sittings first too.
+
 - A task with logged sessions or linked rows can't change project (`trg_tasks_guard_project_move`, errcode 55006; `PATCH /api/tasks/[id]` maps it to 409, with no API pre-check). Deleting the project is still allowed (its sessions go with it).
 - Rollback contract: `059_….down.sql` keeps `tasks.actual_minutes` as last rolled up from sessions; the earlier value isn't stored, so it isn't restored (`test:pace-db` pins it).
 - Migration 059: `projects.unit_label` (NULL = no pace tracking) + `pace_settings` (JSONB, validated by `parsePaceSettings()` in `src/lib/pace.ts`); `tasks.unit_count` / `work_type` / `is_sample` (a swatch or test piece: its speeds are always labelled "sample"); checklist rows get `unit_count`, `work_type` (overrides the task's), `completed_at` (trigger: set on tick unless supplied, cleared on untick) and `created_at`. Work types are lowercase slugs (`normalizeWorkType`).

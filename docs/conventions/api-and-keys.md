@@ -8,7 +8,7 @@
 
 - Every route: `requireAuthenticatedRoute()`, `withCorsHeaders()`, an explicit `allowedFields` list on PATCH, a `user_id` filter on every query, only PGRST116 becomes a 404.
 - The FamCal key reaches eligible personal tasks only. A route that joins its allowlist needs the same `famcal_eligible` guard in the same query and `projectTaskForFamcal()` on every task it returns.
-- An ineligible task answers exactly like a missing one. Never show a work name, id or count to that key.
+- An ineligible task answers exactly like a missing one. Never show that key a work name or a work task's id; a hidden task it waits on is one "Another task" placeholder.
 - Two machine keys with the same value fail closed for every caller.
 
 ## API Routes

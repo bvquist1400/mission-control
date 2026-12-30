@@ -19,11 +19,11 @@ npm run dev          # Local dev server
 npm run build        # Production build (runs tsc)
 npx tsc --noEmit     # Type-check without building
 npm run lint         # eslint
-npm run gen:types    # Regenerate supabase.generated.ts (reads the linked project)
+npm run gen:types    # Release-kit check only: reads PRODUCTION, overwrites the types file
 npm run test:<name>  # One suite; there is no "run everything" script
 ```
 
-Suites are listed in `package.json`. Names ending in `-db` need the disposable local stack (`docs/conventions/database.md`, "Local DB test stack"); the rest run offline, except `types-drift` (reads the linked project) and `calendar-api` (reads `.env.local` and calls an app address). By area:
+Suites are listed in `package.json`. Names ending in `-db` need the disposable local stack (`docs/conventions/database.md`, "Local DB test stack"); the rest run offline, except `types-drift` (reads production; a release-kit check) and `calendar-api` (reads `.env.local` and calls an app address). By area:
 
 | Area | Suites (`npm run test:…`) |
 |---|---|
@@ -56,15 +56,16 @@ Implementation (Application) -> Project -> Task
 - Auth with `requireAuthenticatedRoute()`; wrap every response with `withCorsHeaders()`; filter every query by `user_id`.
 - PATCH uses an explicit `allowedFields` list. Validate timestamps with `validateOptionalTimestamp()`. Only PGRST116 becomes a 404 (`isPostgrestNotFound()`); other errors stay 500.
 - Compare secrets with `secureCompare()`, never `===`.
-- The FamCal key sees eligible personal tasks only. Nothing it gets back may carry a work name, id or count.
+- The FamCal key sees eligible personal tasks only. Nothing it gets back may carry a work name or a work task's id.
 - Personal tasks stay out of work reviews and briefs (`src/lib/personal-exclusion.ts`).
 
 **Database**
-- Every table: RLS with the 4-policy pattern (SELECT, INSERT, UPDATE, DELETE); explicit `GRANT ... TO authenticated, service_role`; `updated_at` through `set_updated_at()`.
+- Every table: RLS with the 4-policy pattern (SELECT, INSERT, UPDATE, DELETE); explicit `GRANT ... TO authenticated, service_role`; `updated_at` through `set_updated_at()`. An append-only log (080, 081) keeps the four policies with its write policies set to `false`, and a SELECT-only grant.
+- Every new function that callers can run: SECURITY INVOKER unless there is a stated reason; `SET search_path = public`; a check that a signed-in caller is `p_user_id`; `REVOKE ALL ON FUNCTION … FROM PUBLIC, anon`; then `GRANT EXECUTE` to authenticated, service_role. Without the revoke, Postgres lets everyone run it.
 - Migrations are numbered files in `supabase/migrations/` (the highest number is the latest), each with a rollback in `supabase/rollbacks/`.
-- After a migration, regenerate `src/types/supabase.generated.ts` (never edit it by hand); keep `src/types/database.ts` in step, or `tsc` fails.
-- Many writes are one database function so they stay atomic: work sessions, craft, brief items, cascades, `parent_task_id`. Call the function; don't write those tables directly. Before adding a writer, read that topic's lock order.
-- Never re-run 066 after 077, or 067 after 079, without re-applying the later one.
+- Commit `src/types/supabase.generated.ts` WITH the migration: generate from the test stack, carry over only your changes, keep the file's hosted style (`database.md`). Don't run `gen:types` for this: your migration isn't live in production yet. The release kit runs it and `types-drift` once it is. Keep `src/types/database.ts` in step, or `tsc` fails.
+- Many writes are one database function so they stay atomic: work sessions, craft rows, counts, sittings, setup and Reset, brief item states, cascades, `parent_task_id`. Call the function; don't write those directly. Before adding a writer, read that topic's lock order.
+- Never re-run an old migration on its own: later ones replace its functions (077 over 066, 079 over 067, 086 over 084).
 - Database tests use only `scripts/test-stack/`. Never `--linked`, and never reset or stop another project's stack.
 
 **MCP**
@@ -103,7 +104,7 @@ All in `docs/conventions/`. Rules come first in each file.
 | `portfolio.md` | task owner, `/portfolio`, `/r/*`, hand-back |
 | `pace.md` | work sessions and forecasts |
 | `dependencies-and-dates.md` | task links, the cascade, Undo, plan days |
-| `multi-day-and-child-tasks.md` | `start_at`, Break into tasks, `parent_task_id` |
+| `multi-day-and-child-tasks.md` | `start_at`, late and overdue rules (`isTaskLate`), Break into tasks, `parent_task_id` |
 | `unblock-and-auto-block.md` | what happens when a blocker is done, linked or unlinked |
 | `project-colours.md` | colour squares and the editor |
 | `craft.md` | `/craft`: setup, counter, sittings, Reset, fold layout |
