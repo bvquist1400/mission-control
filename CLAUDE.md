@@ -31,7 +31,7 @@ Suites are listed in `package.json`. Names ending in `-db` need the disposable l
 | Tasks and dates | `task-dependency-links` `task-date-cascade(-db)` `date-cascade-s2(-db)` `task-range(-db)` `task-plan-day-db` `task-due-moves-db` `task-unblocks(-db)` `task-auto-block-db` `break-into-tasks(-db)` `task-parent-db` `task-recurrence` |
 | Screens | `today-board` `today-v2` `today-past-weeks` `today-preview` `multiday-cards` `tasks-list` `task-panel` `task-page` `task-fields` `backlog-speed` `theme` `shell-a11y` `project-colors(-db)` `page-views` `legacy-redirects` |
 | Briefs, Portfolio | `briefs*` `work-digest` `capacity` `portfolio(-db)` `task-handoff` `task-owner-db` `personal-work-reviews` |
-| Craft, pace, Ravelry | `craft*` `pace(-db)` `ravelry` `ravelry-2a-db` |
+| Craft, pace, Ravelry | `craft*` `pace(-db)` `ravelry` `ravelry-2b` `ravelry-2a-db` |
 | Launch | `launch-metrics*` |
 | The rest | `notes` `implementation-notes-ui` `meeting-notes-ui` `task-notes-ui` `intelligence-layer*` `work-intelligence` `mcp-intelligence-artifacts` `project-sections` `task-external-source` `personal-exclusion` `planner-scoring` `date-field` `dependency-picker` `calendar-sanitize` `calendar-api` `sprint-dates` `today-sprint` `week-board` `project-colors-sweep` |
 
@@ -109,7 +109,7 @@ All in `docs/conventions/`. Rules come first in each file.
 | `project-colours.md` | colour squares and the editor |
 | `craft.md` | `/craft`: setup, counter, sittings, Reset, fold layout |
 | `craft-estimates.md` | the Pace section, Today box, shared time |
-| `ravelry.md` | Ravelry, needles and yarn |
+| `ravelry.md` | Ravelry, needles, gauge and yarn, craft notes and links, edits that go to Ravelry by themselves (088) |
 | `launch-metrics.md` | `/launch`, its sync and sources |
 | `page-views.md` | analytics, adding a page |
 | `environment.md` | environment variables, the calendar feed |

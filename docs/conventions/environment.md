@@ -21,7 +21,7 @@
 - `ASC_PRIVATE_KEY`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_APP_ID` — App Store Connect "Sales" TEAM key for the launch page's App Store numbers (the .p8 text, pasted with real or `\n` newlines; the key id; the issuer id; the app's numeric Apple ID). None set = App Store "not connected yet"; some set = `apple_bad_config`. Not the temporary Admin key from the setup script.
 - `LAUNCH_METRICS_ALERT_PROJECT_ID` (optional) — project for the "launch numbers stopped updating" task; without it the task is a standalone personal task
 - `CRON_SECRET` — also authorises the launch-metrics sync crons
-- `RAVELRY_USERNAME`, `RAVELRY_KEY_USER`, `RAVELRY_KEY_PASSWORD`, `RAVELRY_OWNER_ID` — Ravelry personal key (full account access; Vercel Sensitive, server only) and the one Baseline user who may use it; any missing = "Ravelry isn't set up". `RAVELRY_TEST_API_BASE` — local development only (loopback http; ignored in production)
+- `RAVELRY_USERNAME`, `RAVELRY_KEY_USER`, `RAVELRY_KEY_PASSWORD`, `RAVELRY_OWNER_ID` — Ravelry personal key (full account access; Vercel Sensitive, server only) and the one Baseline user who may use it; any missing = "Ravelry isn't set up". `RAVELRY_AUTO_SEND` — `off` stops every automatic send to Ravelry after a redeploy (edits still save and wait); unset = on (`ravelry.md`). `RAVELRY_TEST_API_BASE` — local development only (loopback http; ignored in production)
 
 ## Calendar
 

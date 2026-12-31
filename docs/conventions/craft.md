@@ -6,7 +6,7 @@
 
 ## Rules in short
 
-- Migrations 083 to 087 (interim fix; structure and safe counting; quiet timer; break and match; convert with lines) and their app slices are newer than all the text below and are not described in it. Read the header of each of those migration files first; where they differ from this file, they win.
+- Migrations 083 to 087 (interim fix; structure and safe counting; quiet timer; break and match; convert with lines) and their app slices are newer than all the text below and are not described in it. 088 (needles, gauge and note edits that go to Ravelry) is in `ravelry.md`. Read the header of each of those migration files first; where they differ from this file, they win.
 - Counter, sitting, setup and Reset writes are ONE call each to one `craft_*` function, through `/api/craft/…`, guarded by what the screen last saw (expected row, timer version or fingerprint). A stale write changes nothing and says so. (Notes, needles and yarn are separate, see below and `ravelry.md`.)
 - The current row is derived from the lowest unticked row, never stored.
 - Lock order: sittings first when a call touches them, then the tasks in id order, then the craft project, then the parts in id order, then the timer, then checklist rows by id. Set up, Reset and Remove take `craft_setup_lock` before all of that. Keep it in any new function.
