@@ -63,6 +63,7 @@ export function summary(label) {
   const count = (state) => results.filter((entry) => entry.state === state).length;
   const open = results.filter((entry) => entry.state === "finding");
   console.log(`\n${label}: ${count("ok")} passed, ${count("fail")} failed, ${open.length} findings (rules not met yet)`);
+  if (count("fail")) process.exitCode = 1;
   for (const id of [...new Set(open.map((entry) => entry.id))].sort((a, b) => a.localeCompare(b, "en", { numeric: true }))) {
     const mine = open.filter((entry) => entry.id === id);
     console.log(`  ${id} ${mine[0].severity}: ${mine.length} ${mine.length === 1 ? "test" : "tests"}`);
