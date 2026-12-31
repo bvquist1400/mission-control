@@ -663,7 +663,9 @@ try {
   });
 
   // ── Part 2: API + MCP ──────────────────────────────────────────────────
-  const paceProject = await makeProject(userA, "Pace DB API project", { target_date: "2026-12-05" });
+  const target = new Date(Date.now() + 30 * 86_400_000).toLocaleDateString("en-CA", { timeZone: "America/New_York" }); // 30 days ahead, never past
+  const targetText = new Date(`${target}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  const paceProject = await makeProject(userA, "Pace DB API project", { target_date: target });
   const swatch = await makeTask(userA, paceProject.id, "Step 3: Swatch tree band", { estimated_minutes: 30, status: "Planned" });
   const body = await makeTask(userA, paceProject.id, "Step 11: Tree band 1", { estimated_minutes: 120, status: "Backlog" });
   const swatchRows = [];
@@ -730,7 +732,7 @@ try {
     assert.ok(rows.every((row) => row.is_done && new Date(row.completed_at).toISOString() === "2026-10-04T18:39:00.000Z"));
     assert.equal(await actualMinutes(swatch.id), 61);
     assert.match(summary, /^Colorwork dc 27\.1 s\/stitch \(swatch, 1 session\)/);
-    assert.match(summary, /needs \d+ min\/day to finish by Dec 5/);
+    assert.match(summary, new RegExp(`needs \\d+ min/day to finish by ${targetText}\\b`));
     assert.match(summary, /at 60 min\/day a \d+-stitch width fits/);
   });
 
