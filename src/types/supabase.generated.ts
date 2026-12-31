@@ -954,6 +954,106 @@ export type Database = {
           },
         ]
       }
+      craft_ravelry_claims: {
+        Row: {
+          ravelry_id: number
+          token: string
+          until: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          ravelry_id: number
+          token: string
+          until: string
+          user_id: string
+        }
+        Update: {
+          ravelry_id?: number
+          token?: string
+          until?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      craft_ravelry_sync: {
+        Row: {
+          accept: Json | null
+          answer: Json | null
+          created_at: string
+          detail: Json | null
+          edited_at: string
+          field: string
+          next_try_at: string | null
+          note_ids: string[]
+          project_id: string
+          ravelry_id: number
+          rev: number
+          seen: Json | null
+          sending: Json | null
+          sent: Json | null
+          state: string
+          tries: number
+          updated_at: string
+          user_id: string
+          warning: Json | null
+          was: Json | null
+        }
+        ComputedFields: never
+        Insert: {
+          accept?: Json | null
+          answer?: Json | null
+          created_at?: string
+          detail?: Json | null
+          edited_at?: string
+          field: string
+          next_try_at?: string | null
+          note_ids?: string[]
+          project_id: string
+          ravelry_id: number
+          rev?: number
+          seen?: Json | null
+          sending?: Json | null
+          sent?: Json | null
+          state?: string
+          tries?: number
+          updated_at?: string
+          user_id: string
+          warning?: Json | null
+          was?: Json | null
+        }
+        Update: {
+          accept?: Json | null
+          answer?: Json | null
+          created_at?: string
+          detail?: Json | null
+          edited_at?: string
+          field?: string
+          next_try_at?: string | null
+          note_ids?: string[]
+          project_id?: string
+          ravelry_id?: number
+          rev?: number
+          seen?: Json | null
+          sending?: Json | null
+          sent?: Json | null
+          state?: string
+          tries?: number
+          updated_at?: string
+          user_id?: string
+          warning?: Json | null
+          was?: Json | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "craft_ravelry_sync_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "craft_projects"
+            referencedColumns: ["project_id"]
+          },
+        ]
+      }
       craft_repeat_lines: {
         Row: {
           created_at: string
@@ -4826,6 +4926,10 @@ export type Database = {
         Args: { p_change_id: string; p_user_id: string }
         Returns: Json
       }
+      craft_ravelry_target: {
+        Args: { p_part_id: string; p_project_id: string; p_user_id: string }
+        Returns: number
+      }
       craft_reach: {
         Args: { p_fingerprint: string; p_part_id: string; p_user_id: string }
         Returns: Json
@@ -5026,6 +5130,10 @@ export type Database = {
       craft_set_break: {
         Args: { p_minutes: number; p_project_id: string; p_user_id: string }
         Returns: Json
+      }
+      craft_set_gear_from_ravelry: {
+        Args: { p_gear: string; p_project_id: string; p_user_id: string }
+        Returns: undefined
       }
       craft_set_row_gauge: {
         Args: {

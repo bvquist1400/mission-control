@@ -8,6 +8,8 @@
  * - One change per preview/commit: set the needles line, add a yarn row, edit one, or remove one.
  * - A row added here is typed (role null), so the Ravelry import's "Import again" never replaces it. Editing or
  *   removing a "From Ravelry" row is allowed and keeps its role: Import again still replaces it (the summary says so).
+ * - Ravelry 2b: on a project linked to Ravelry a needles change also goes to that Ravelry project by itself (needle sizes
+ *   and gauge); the summary of its preview says so (ravelryPartsText). Yarn rows don't go.
  * - craft_yarns has no lot column (071): the lot rides in `color` as "<colour> · lot <lot>", the import's own format.
  */
 import { RAVELRY_YARN_ROLE } from "@/lib/ravelry/words";

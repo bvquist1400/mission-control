@@ -19,7 +19,8 @@ import {
   VIEW_REFRESH_MS, checkBatches, clockOffsetMs, frogReason, minutesText, newIdempotencyKey, savedSittingText, sittingRowsAddedText, timerElapsedAt, writeFailureText, type RowWord,
 } from "@/lib/craft/actions";
 import { RavelryCardSheet, RavelryLinkSheet, RavelrySendSheet, hereFor, pauseSendOffer, ravelryCall, sendResultText, type LastSend, type SendResult } from "@/components/craft/CraftRavelry";
-import { linkForPart, type RavelryState } from "@/lib/ravelry/types";
+import { RavelryEditsSheet, useRavelryEdits } from "@/components/craft/CraftRavelryEdits";
+import { linkForPart, type RavelryEdits, type RavelryState } from "@/lib/ravelry/types";
 import { GearSheet, type GearFocus } from "@/components/craft/CraftGear";
 import { percentFor } from "@/lib/ravelry/progress";
 import { CRAFT_TWO_COLUMN_QUERY, watchTwoColumn } from "@/lib/craft/layout";
@@ -89,7 +90,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   const [adjusting, setAdjusting] = useState<AdjustTarget | null>(null);
   const [undoTo, setUndoTo] = useState<number | undefined>(undefined);
   const [undoMode, setUndoMode] = useState<"undo" | "rip">("undo");
-  const [ravelrySheet, setRavelrySheet] = useState<"link" | "again" | "send" | "card" | null>(null);
+  const [ravelrySheet, setRavelrySheet] = useState<"link" | "again" | "send" | "card" | "edits" | null>(null);
   const [lastSend, setLastSend] = useState<LastSend | null>(null);
   const [ravelryBusy, setRavelryBusy] = useState(false);
   const [gearFocus, setGearFocus] = useState<GearFocus | null>(null);
@@ -175,6 +176,10 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
     };
     return attempt();
   }, [sendTo, projectId, hush, fail]);
+
+  // Ravelry 2b: edits of the needles, gauge and notes that are still to go; the screen asks for them while it is open.
+  const acceptEdits = useCallback((edits: RavelryEdits) => setView((now) => (now.ravelry ? { ...now, ravelry: { ...now.ravelry, edits } } : now)), []);
+  useRavelryEdits(projectId, view.ravelry, offline, looks, acceptEdits);
 
   // ── The quiet timer ────────────────────────────────────────────────────────
   const quiet = useMemo(() => createQuietTimer(async (body, to) => {
@@ -628,6 +633,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
   }
   const openTotal = (partId: string | null) => { setTotalPartId(partId); setSheet("total"); };
   const ravelryOpen = Boolean(view.ravelry && (view.ravelry.available || ravelryLink));
+  const editsGo = Boolean(ravelryLink && view.ravelry?.available && view.ravelry.edits?.on);
   const openRavelry = () => setRavelrySheet(ravelryLink ? "card" : "link");
 
   // ── The ⋯ menu: the mock's order, then slice 1's setup lines ───────────────
@@ -706,7 +712,7 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
               onConvert={() => { closeEditor(); setSheet("convert"); }} canSwitchBack={view.conversions_open > 0} />}
             on={{ close: () => setReading(false), tab: showTab, editSection: (segmentId) => editSection(segmentId), checks: (label, ids) => { void markChecks(label, ids); }, addNote: () => setSheet("note"),
               deleteNote: (id) => { void act("note", "notes", { id }, { method: "DELETE" }); }, gear: setGearFocus,
-              ravelryLink: () => setRavelrySheet("link"), ravelrySend: () => setRavelrySheet("send"), ravelry: openRavelry }} />
+              ravelryLink: () => setRavelrySheet("link"), ravelrySend: () => setRavelrySheet("send"), ravelry: openRavelry, ravelryEdits: () => setRavelrySheet("edits") }} />
         </div>
       )}
       {mode === "pace" && <PaceNote offline={offline} retry={retry} notice={message} onDismiss={() => { hush(); setUnsent(null); }} />}
@@ -767,15 +773,16 @@ export function CraftScreen({ view: initial, mode: firstMode = "counter" }: { vi
           say(`${text || "Saved"}. Undo is in the ⋯ menu.`);
         }} />}
       {sheet === "check-first" && <CheckFirstSheet view={view} onClose={close} onYes={() => checkFirst().yes()} onNotYet={() => checkFirst().notYet()} onAnyway={() => checkFirst().anyway()} />}
-      {sheet === "note" && <NoteSheet open onClose={close} part={part} send={send} />}
+      {sheet === "note" && <NoteSheet open onClose={close} part={part} send={send} toRavelry={editsGo} />}
       {ravelrySheet === "link" && <RavelryLinkSheet projectId={projectId} view={view} onClose={() => setRavelrySheet(null)} onLinked={(next) => { accept(next); setRavelrySheet(null); say("Linked to Ravelry. Pattern & yarn imported."); }} />}
       {ravelrySheet === "again" && ravelryLink && <RavelryLinkSheet projectId={projectId} view={view} again={{ ravelry_id: ravelryLink.project.ravelry_id, url: ravelryLink.project.url, part_id: ravelryLink.part_id }}
         onClose={() => setRavelrySheet(null)} onLinked={(next) => { accept(next); setRavelrySheet(null); say("Imported again from Ravelry."); }} />}
       {ravelrySheet === "send" && ravelryLink && <RavelrySendSheet projectId={projectId} view={view} link={ravelryLink} onClose={() => setRavelrySheet(null)} onSent={onRavelrySent} />}
-      {ravelrySheet === "card" && view.ravelry && <RavelryCardSheet state={view.ravelry} view={view} link={ravelryLink} busy={ravelryBusy} lastSend={lastSend} onSend={() => setRavelrySheet("send")} onClose={() => setRavelrySheet(null)}
+      {ravelrySheet === "card" && view.ravelry && <RavelryCardSheet state={view.ravelry} view={view} link={ravelryLink} busy={ravelryBusy} lastSend={lastSend} onSend={() => setRavelrySheet("send")} onEdits={() => setRavelrySheet("edits")} onClose={() => setRavelrySheet(null)}
         onLink={() => setRavelrySheet("link")} onImportAgain={() => setRavelrySheet("again")} onUnlink={() => { void unlinkRavelry(); }}
         onEditGear={(focus) => { setRavelrySheet(null); setGearFocus(focus); }} />}
-      {gearFocus && <GearSheet projectId={projectId} focus={gearFocus} onClose={() => setGearFocus(null)}
+      {ravelrySheet === "edits" && view.ravelry && ravelryLink && <RavelryEditsSheet projectId={projectId} state={view.ravelry} link={ravelryLink} crochet={view.craft === "crochet"} onClose={() => setRavelrySheet(null)} onEdits={acceptEdits} />}
+      {gearFocus && <GearSheet projectId={projectId} focus={gearFocus} toRavelry={editsGo} onClose={() => setGearFocus(null)}
         onSaved={(next, summary) => { accept(next as Screen); say(`✓ Saved. ${summary}`); }} />}
       {part && <BandCloseSheet key={check?.segment_id ?? "none"} check={check} onClose={() => setCheck(null)} part={part} send={send} />}
     </main>

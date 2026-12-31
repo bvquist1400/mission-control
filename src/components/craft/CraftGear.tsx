@@ -4,7 +4,8 @@
  * the needles line with Save, the yarn rows with Edit / Remove each, and Add yarn. Every save is the same two calls
  * the AI assistant makes (preview → commit with its token), so a change made elsewhere since the sheet loaded is
  * refused ("changed … Preview again") instead of overwritten. What Save will do is shown first (gearChangeSummary,
- * the server's own words). No Ravelry call: this edits Baseline's craft tables only.
+ * the server's own words). No Ravelry call here: this edits Baseline's craft tables; on a linked project the needles
+ * and the gauge then go to Ravelry by themselves (Ravelry 2b, src/lib/ravelry/edits.ts).
  */
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
@@ -14,6 +15,7 @@ import {
   GEAR_MAX, YARN_COLOR_MAX, YARN_NAME_MAX, YARN_WEIGHT_MAX, GearInputError, gearChangeSummary, parseGearChange, yarnColorText,
   type GearChange, type GearYarnRow, type GearYarnView,
 } from "@/lib/craft/gear";
+import { ravelryPartsText } from "@/lib/ravelry/fields";
 import { RAVELRY_YARN_ROLE } from "@/lib/ravelry/words";
 
 export interface GearRead { project_id: string; project: string; craft?: string; needles: string | null; yarns: GearYarnView[] }
@@ -69,8 +71,10 @@ export function yarnChange(draft: YarnDraft, row: GearYarnView | null): Record<s
   return { kind: "yarn_edit", yarn_id: row.id, yarn: Object.fromEntries(Object.entries(yarn).filter(([key, v]) => String(v ?? "") !== String(was[key] ?? ""))) };
 }
 
-export function GearSheet({ projectId, focus, initial = null, onClose, onSaved, fetcher = fetch }: {
+export function GearSheet({ projectId, focus, initial = null, onClose, onSaved, fetcher = fetch, toRavelry = false }: {
   projectId: string; focus: GearFocus; initial?: GearRead | null; onClose: () => void;
+  /** Ravelry 2b: the needles line also goes to the linked Ravelry project. */
+  toRavelry?: boolean;
   onSaved: (view: unknown, summary: string) => void; fetcher?: Fetcher;
 }) {
   const [gear, setGear] = useState<GearRead | null>(initial);
@@ -178,7 +182,7 @@ export function GearSheet({ projectId, focus, initial = null, onClose, onSaved, 
                 <label htmlFor="gear-needles">{tool} line<span>{needles.length}/{GEAR_MAX}</span></label>
                 <Input id="gear-needles" value={needles} maxLength={GEAR_MAX} placeholder="e.g. US 8 / 5 mm · 20 sts = 4 in" autoFocus={focus === "needles"} onChange={(e) => setNeedles(e.target.value)} />
               </div>
-              {needlesDraft && (needlesDraft.error ? <p className="craft-sheet-error" role="alert">{needlesDraft.error}</p> : needlesDraft.change && <p className="craft-sheet-preview">{needlesDraft.text}</p>)}
+              {needlesDraft && (needlesDraft.error ? <p className="craft-sheet-error" role="alert">{needlesDraft.error}</p> : needlesDraft.change && <p className="craft-sheet-preview">{needlesDraft.text}{toRavelry && ravelryPartsText(gear.needles, needles)}</p>)}
               {needlesDraft?.change && <div className="rv-links"><Button type="submit" variant="primary" size="sm" disabled={state.busy} aria-busy={state.busy || undefined}>{state.busy ? "Saving…" : `Save ${tool.toLowerCase()}`}</Button></div>}
             </form>
             <div className="rv-card">

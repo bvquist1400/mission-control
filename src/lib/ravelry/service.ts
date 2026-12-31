@@ -42,6 +42,8 @@ export function refusalFor(error: RavelryError): RavelryRefusal {
 export const CACHE_MS = 10 * 60 * 1000;
 const listCache = new Map<string, { at: number; projects: RavelryJson[] }>();
 const importCache = new Map<string, { at: number; project: RavelryJson; pattern: RavelryJson | null }>();
+/** Ravelry 2b: after an automatic send, the cached project and list are no longer what Ravelry shows. */
+export function forgetRavelryReads(config: RavelryConfig) { listCache.delete(config.username); importCache.clear(); }
 export function clearRavelryCaches() { listCache.clear(); importCache.clear(); inFlight.clear(); recentSends.clear(); }
 
 async function projectList(config: RavelryConfig, client: RavelryClient, now: number, fresh = false): Promise<RavelryJson[]> {
@@ -72,7 +74,7 @@ export async function listRavelryProjects(config: RavelryConfig, client: Ravelry
 }
 
 /** Refuse a project that isn't under his username (Ravelry scopes the path, this is a second check). */
-function assertOwnProject(project: RavelryJson, config: RavelryConfig) {
+export function assertOwnProject(project: RavelryJson, config: RavelryConfig) {
   const user = project.user as { username?: unknown } | undefined;
   if (user && typeof user.username === "string" && user.username.toLowerCase() !== config.username.toLowerCase()) throw refuse(403, "not_yours");
 }
@@ -192,8 +194,12 @@ export async function linkAndImport(supabase: Client, userId: string, projectId:
     }
     const mine = craft.gear?.trim() || null;
     if (plan.gear && (!mine || body.gear === "ravelry") && plan.gear !== mine) {
-      const { error } = await supabase.from("craft_projects").update({ gear: plan.gear }).eq("user_id", userId).eq("project_id", projectId);
-      if (error) throw error;
+      // Ravelry 2b: Ravelry's own words, not an edit: 088's function saves them without queueing them back to Ravelry.
+      const { error } = await supabase.rpc("craft_set_gear_from_ravelry", { p_user_id: userId, p_project_id: projectId, p_gear: plan.gear });
+      if (error?.code === "PGRST202") {
+        const plain = await supabase.from("craft_projects").update({ gear: plan.gear }).eq("user_id", userId).eq("project_id", projectId);
+        if (plain.error) throw plain.error;
+      } else if (error) throw error;
     }
   } catch (error) {
     console.error("Ravelry import: a craft write failed", (error as { code?: string })?.code ?? "");
@@ -303,9 +309,12 @@ export async function sendPreview(supabase: Client, userId: string, projectId: s
 }
 
 const inFlight = new Set<string>();
+/** Ravelry 2b: a Send is running for this person on this server; an automatic send waits for it. */
+export const sendRunning = (userId: string) => inFlight.has(userId);
 const recentSends = new Map<string, { at: number; reply: SendReply }>();
 /** FR1: how long to wait before the second try of a check after the write (tests set 0). */
 let checkRetryMs = 400;
+export const checkWaitMs = () => checkRetryMs;
 export function setCheckRetryMsForTests(ms: number) { checkRetryMs = ms; }
 
 type Changed = ChangedField & { before_text: string; after_text: string; before_full: string };
@@ -325,7 +334,7 @@ const withTexts = (changed: ChangedField[]): Changed[] => changed.map((field) =>
   ...field, before_text: copyValueText(field.before), after_text: copyValueText(field.after), before_full: copyValueText(field.before, 20_000),
 }));
 
-async function saveCopy(supabase: Client, userId: string, projectId: string, note: { title: string; body: string }) {
+export async function saveCopy(supabase: Client, userId: string, projectId: string, note: { title: string; body: string }) {
   const { data, error } = await supabase.from("notes").insert({ user_id: userId, title: note.title, body_markdown: note.body, note_type: "working_note", status: "archived", pinned: false })
     .select("id, title").single();
   if (error || !data) throw error ?? new Error("note not saved");
@@ -335,7 +344,7 @@ async function saveCopy(supabase: Client, userId: string, projectId: string, not
 }
 
 /** Mark a copy checked: the "not checked yet" ending comes off; it stays active (on the project's notes) only when needed. */
-async function settleCopy(supabase: Client, userId: string, copy: { id: string; title: string }, active: boolean) {
+export async function settleCopy(supabase: Client, userId: string, copy: { id: string; title: string }, active: boolean) {
   const title = copy.title.endsWith(COPY_UNCHECKED) ? copy.title.slice(0, -COPY_UNCHECKED.length) : copy.title;
   const { error } = await supabase.from("notes").update({ title, status: active ? "active" : "archived" }).eq("user_id", userId).eq("id", copy.id);
   if (error) console.error("Ravelry send: the copy note wasn't updated", error.code ?? "");
@@ -343,7 +352,7 @@ async function settleCopy(supabase: Client, userId: string, copy: { id: string; 
 }
 
 /** The newest copy of THIS Ravelry project whose send was never checked (any server, any earlier tap). */
-async function uncheckedCopy(supabase: Client, userId: string, projectId: string, ravelryId: number) {
+export async function uncheckedCopy(supabase: Client, userId: string, projectId: string, ravelryId: number) {
   const { data: links, error } = await supabase.from("note_links").select("note_id").eq("user_id", userId).eq("entity_type", "project").eq("entity_id", projectId);
   if (error) throw error;
   const ids = [...new Set((links ?? []).map((row) => row.note_id as string))];

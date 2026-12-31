@@ -53,6 +53,26 @@ export function ravelryGate(userId: string | null | undefined, authSource: strin
   return { ok: true, config };
 }
 
+/**
+ * Ravelry 2b: the off switch. RAVELRY_AUTO_SEND=off (or false, 0, no) stops every automatic send of needles, gauge and
+ * notes: no read, no write. Edits still wait, and go once it is on again. The Send button for the % is not part of it.
+ */
+export function ravelryEditsOn(env: Env = process.env): boolean {
+  return !["off", "false", "0", "no"].includes(env.RAVELRY_AUTO_SEND?.trim().toLowerCase() ?? "");
+}
+
+/**
+ * Ravelry 2b: who may set off an automatic send: the owner, signed in through the browser or through the assistant's own
+ * sign-in (mcp_oauth). An edit made with a machine key or a bearer token is saved and waits; the craft page sends it the
+ * next time he opens it. Writes stay limited to `fieldUpdateBody`; no assistant tool writes to Ravelry.
+ */
+export function ravelryEditGate(userId: string | null | undefined, authSource: string | null | undefined, env: Env = process.env):
+  { ok: true; config: RavelryConfig } | { ok: false } {
+  const config = readRavelryConfig(env);
+  if (!config || !ravelryEditsOn(env) || !["session", "mcp_oauth"].includes(authSource ?? "") || !secureCompare((userId ?? "").toLowerCase(), config.ownerId)) return { ok: false };
+  return { ok: true, config };
+}
+
 /** For the screen: may this user see the Ravelry buttons (configured + owner)? No secret leaves the server. */
 export function ravelryAvailableFor(userId: string | null | undefined, env: Env = process.env): boolean {
   const config = readRavelryConfig(env);

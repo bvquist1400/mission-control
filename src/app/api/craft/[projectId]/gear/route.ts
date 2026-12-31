@@ -1,5 +1,7 @@
 import type { NextRequest } from "next/server";
 import { craftGearRoute } from "@/lib/craft/http";
+/** Ravelry 2b: the edit is answered at once; its send to Ravelry runs behind the reply, after a quiet moment. */
+export const maxDuration = 90;
 type Context = { params: Promise<{ projectId: string }> };
 /** Ravelry 2a: the needles line and the yarn rows (typed and From Ravelry), with row ids. */
 export async function GET(request: NextRequest, { params }: Context) {

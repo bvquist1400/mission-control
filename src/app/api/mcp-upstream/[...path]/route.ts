@@ -67,6 +67,9 @@ import * as generateRecurringRoute from '@/app/api/tasks/generate-recurring/rout
 import { requireMcpOauthRoute } from '@/lib/mcp/oauth';
 import { writeInternalAuthContext } from '@/lib/supabase/internal-auth';
 
+// Ravelry 2b: a needles edit made by an assistant goes to Ravelry behind its reply, after a quiet moment (edits-later.ts).
+export const maxDuration = 90;
+
 type StaticHandler = ((request: NextRequest) => Promise<Response>) | undefined;
 type DynamicHandler<TParams extends Record<string, string> = { id: string }> =
   ((request: NextRequest, context: { params: Promise<TParams> }) => Promise<Response>) | undefined;

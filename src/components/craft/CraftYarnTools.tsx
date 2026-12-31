@@ -20,7 +20,7 @@ export interface YarnToolsProps {
   ravelryLink: RavelryLinkView | null; ravelryOpen: boolean; lastSend: LastSend | null; offline: boolean;
   /** The screen's own write: the row gauge saves through it, and its words show in the form. */
   send: Send;
-  on: { gear: (focus: GearFocus) => void; ravelryLink: () => void; ravelrySend: () => void; ravelry: () => void };
+  on: { gear: (focus: GearFocus) => void; ravelryLink: () => void; ravelrySend: () => void; ravelry: () => void; ravelryEdits?: () => void };
 }
 export function CraftYarnTools({ view, ravelryLink: link, ravelryOpen, lastSend, offline, send, on }: YarnToolsProps) {
   const yarns = view.ravelry?.yarns ?? null;
@@ -44,7 +44,7 @@ export function CraftYarnTools({ view, ravelryLink: link, ravelryOpen, lastSend,
       </section>
       {view.ravelry && (
         <section className="ck-tool" aria-label="Ravelry"><h3>Ravelry</h3>
-          <RavelryLine state={view.ravelry} view={view} lastSend={lastSend} onLink={on.ravelryLink} onSend={on.ravelrySend} onCard={on.ravelry} />
+          <RavelryLine state={view.ravelry} view={view} lastSend={lastSend} onLink={on.ravelryLink} onSend={on.ravelrySend} onCard={on.ravelry} onEdits={on.ravelryEdits} />
           {link && ravelryOpen && <div className="ck-tool-row"><button type="button" className="ck-outline" onClick={on.ravelry}><Icon name="yarn" />Ravelry details</button><a className="rv-go" href={link.project.url} target="_blank" rel="noopener noreferrer">View on Ravelry ↗</a></div>}
         </section>
       )}

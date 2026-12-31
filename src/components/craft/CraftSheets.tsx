@@ -885,7 +885,9 @@ export function EarlierSteps({ checks, busy, onDone, defaultOpen = false }: { ch
 }
 
 // ── A note ──────────────────────────────────────────────────────────────────
-export function NoteSheet({ open, onClose, part, send }: { open: boolean; onClose: () => void; part: Part | null; send: Send }) {
+export function NoteSheet({ open, onClose, part, send, toRavelry = false }: { open: boolean; onClose: () => void; part: Part | null; send: Send;
+  /** Ravelry 2b: the note also goes to the linked Ravelry project. */
+  toRavelry?: boolean }) {
   const [text, setText] = useState("");
   const [onRow, setOnRow] = useState(Boolean(part && !part.finished));
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
@@ -912,6 +914,7 @@ export function NoteSheet({ open, onClose, part, send }: { open: boolean; onClos
           <textarea id="craft-note-text" rows={3} maxLength={1000} value={text} placeholder="e.g. extra dc in the turning chain"
             onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(e as unknown as FormEvent); } }} />
         </div>
+        {toRavelry && <p className="craft-sheet-hint">It also goes to your private notes on Ravelry, word for word.</p>}
         <ErrorLine text={state.error} />
         <Actions busy={state.busy} onCancel={onClose} saveLabel="Save note" />
       </form>
