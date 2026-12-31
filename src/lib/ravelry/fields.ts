@@ -276,14 +276,13 @@ function locate(text: string, own: string, at: number | null): number | null {
 }
 /**
  * Did an earlier write arrive? Yes: the text is as it was written, or its words stand there once and weren't his before.
- * No: the text is as it was before it, or the words it was to replace still stand. Anything else: nobody can tell.
+ * No: the text is as it was before it. Anything else: nobody can tell.
  */
 function arrived(text: string, sending: SendingNotes, old: SentNotes | null): boolean | null {
   const lf = (value: string) => value.replace(/\r\n/g, "\n"), now = lf(text), before = lf(sending.before), words = sending.sent && lf(sending.sent.text), was = old && lf(old.text);
   if (sameNotes(now, sending.full)) return true;
   if (!sending.altered && sameNotes(now, before)) return false;
   const at = was ? locate(before, was, old.at) : null, his = was && at !== null ? before.slice(0, at) + before.slice(at + was.length) : before;
-  if (!sending.altered && was && !words?.includes(was) && placesOf(now, was).length === 1 && !placesOf(his, was).length) return false;
   return words && placesOf(now, words).length === 1 && !placesOf(his, words).length ? true : null;
 }
 /** The text with Baseline's part taken out, and the blank line that came with it: as it was before. */

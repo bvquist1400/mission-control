@@ -492,6 +492,15 @@ await test("Never a second copy: with the text around an altered or unchecked no
     assert.equal(fake.project.private_notes, `${now}\n\nThree`);
   }
 });
+await test("Never a second copy by itself: an emoji dropped in the middle of a line, \"Send Baseline's\" that arrives unchecked, then another note: it asks", async () => {
+  const fake = fakeRavelry({ project: { private_notes: "Gift" }, onUpdate: plain }), db = fakeDb(); let posted = false;
+  await addNote(db, "Love it 🎉 so far"); await settle(); await addNote(db, "Bound off"); await settle();
+  fake.before = (m) => { if (m === "POST") posted = true; else if (posted) return new Response("", { status: 503 }); };
+  await pickNotes(db); fake.before = null;
+  assert.deepEqual([fake.project.private_notes, db.sync("notes").detail.reason], ["Gift\n\nLove it  so far\n\nBound off", "unconfirmed"]);
+  await addNote(db, "Washed"); await settle();
+  assert.deepEqual([fake.project.private_notes, db.sync("notes").state, fake.posts().length], ["Gift\n\nLove it  so far\n\nBound off", "changed", 2]);
+});
 await test("His own line with the same words is never taken for Baseline's after a send that didn't arrive", async () => {
   const fake = fakeRavelry({ project: { private_notes: "Row 5" } }), db = fakeDb();
   fake.before = (m) => (m === "POST" ? new Response("", { status: 503 }) : null);
